@@ -96,6 +96,17 @@ def test_doors_split_at_the_door_line_and_every_square_metre_has_one_room(upm: f
 
 
 @pytest.mark.parametrize("upm", UPMS)
+def test_room_inside_a_hall_is_a_hole_of_the_hall(upm: float) -> None:
+    hall, outside, inside = box(0, 0, 9, 6), box(3.9, 1.9, 5.6, 3.6), box(4.0, 2.0, 5.5, 3.5)
+    walls = [_s(item, upm) for item in (hall.buffer(0.2, join_style=2).difference(hall), outside.difference(inside).difference(box(4.3, 1.85, 5.2, 2.05)))]
+    grid = _grid(upm)
+    rooms, _ = door_bounded_rooms([_s(hall, upm), _s(inside, upm)], walls, [_opening("DOOR", (4.75, 1.95), 0.0, 0.9, 0.1, upm)],
+                                  _floor([hall.difference(outside), inside], [], upm, grid), grid, upm)
+    assert len(rooms) == 2 and rooms[0].intersection(rooms[1]).area < 1e-6 * upm * upm
+    assert _areas(rooms, upm) == pytest.approx([1.5 * 1.5 + 0.045, 54.0 - 1.7 * 1.7 + 0.045], abs=0.1)
+
+
+@pytest.mark.parametrize("upm", UPMS)
 def test_each_room_gets_half_of_the_door_reveal(upm: float) -> None:
     walls, openings, cores = _flat_with_hall("DOOR", upm)
     grid = _grid(upm)

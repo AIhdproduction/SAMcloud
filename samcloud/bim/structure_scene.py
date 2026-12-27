@@ -19,10 +19,12 @@ from typing import Any, Callable
 
 
 from samcloud.bim.core.model import BeamElement, BeamParams, ColumnElement, ColumnParams, ParamOrigin, Scene, StairElement
-from samcloud.bim.core.model.elements import FenceElement, FenceParams, PropertyValue, SlabElement, SlabParams, StairParams
+from samcloud.bim.core.model.elements import CeilingElement, CeilingParams, FenceElement, FenceParams, PropertyValue, SlabElement, SlabParams, StairParams
 from samcloud.bim.core.model.scene import Storey
 from shapely.geometry import Polygon
 from samcloud.bim.plan_model import BuildingPlan, PlanRoom
+
+SOFFIT_M = 0.2  # thickness of the floor and the roof of a covered terrace where no band shows it
 
 
 
@@ -52,7 +54,7 @@ def room_ceiling_pieces(
 ) -> list[tuple[Polygon, float, tuple[float, float, float] | None, float | None, bool]]:
     """Ceiling pieces of one room shell (metres): ``[(outline, elevation, plane_normal, plane_offset, measured)]``.
 
-    A ceiling in steps (``room.ceiling_steps``) has one flat piece per plateau.  A two-plane ceiling (``room.ceiling_planes``) is split along the line where both planes meet (ridge for the lower
+    A ceiling in pieces (``room.ceiling_steps``) has one flat piece per plateau and one sloped piece per roof slope.  A two-plane ceiling (``room.ceiling_planes``) is split along the line where both planes meet (ridge for the lower
     envelope, valley for the upper); each part carries its own plane.  Otherwise one piece (flat, one plane or storey).
     """
     if room.ceiling_steps:
@@ -60,7 +62,10 @@ def room_ceiling_pieces(
         for step in room.ceiling_steps:
             part = rest.intersection(Polygon([(float(x) / upm, float(y) / upm) for x, y in step["outline"]]).buffer(0))
             rest = rest.difference(part)
-            pieces.append([part, float(step["z"]) / upm])
+            if not part.is_empty:
+                pieces.append([part, float(step["z"]) / upm, _plane_metric(step["plane"], upm) if step.get("plane") else None])
+        if not pieces:  # moved away by an edit
+            return [(shell, *room_ceiling(room, upm, default_elevation, (shell.representative_point().x, shell.representative_point().y)))]
         for part in getattr(rest, "geoms", [rest]):  # the ceiling over the walls belongs to the plateau beside it
             if not part.is_empty:
                 nearest = max(pieces, key=lambda piece: (-round(piece[0].distance(part), 3), piece[0].buffer(0.02).intersection(part).area))
@@ -68,8 +73,10 @@ def room_ceiling_pieces(
         from samcloud.bim.scene_builder import _polygons, _without_holes
 
         # without spikes and vertices a hair apart: the triangulation of the IFC readers loses whole triangles there
-        clean = [(geometry.buffer(-0.005, join_style=2).buffer(0.005, join_style=2).simplify(0.01), z) for geometry, z in pieces]
-        return [(part, z, None, None, True) for geometry, z in clean for whole in _polygons(geometry.buffer(0)) for part in _without_holes(whole) if part.area >= 0.05]
+        clean = [(geometry.buffer(-0.005, join_style=2).buffer(0.005, join_style=2).simplify(0.01), z, plane) for geometry, z, plane in pieces]
+        return [(part, z if plane is None else plane[0] * part.centroid.x + plane[1] * part.centroid.y + plane[2], None if plane is None else (-plane[0], -plane[1], 1.0),
+                 None if plane is None else plane[2], True)
+                for geometry, z, plane in clean for whole in _polygons(geometry.buffer(0)) for part in _without_holes(whole) if part.area >= 0.05]
     planes = [_plane_metric(plane, upm) for plane in (room.ceiling_planes or []) if len(plane) == 3]
     if room.ceiling_source != "level" and room.ceiling_z is not None and len(planes) == 2:
         (a0, b0, c0), (a1, b1, c1) = planes
@@ -160,15 +167,41 @@ def add_structure_elements(
             properties={"MeasuredConfidence": PropertyValue(value=float(beam.get("confidence") or 0.0), value_type="number")},
         ))
         counts["beams"] += 1
+    for terrace in plan.terraces:  # roofed places outdoors: floor, soffit and band, no space and no walls
+        key = str(terrace["id"])
+        outline = [(float(x) / upm, float(y) / upm) for x, y in terrace["outline"]]
+        soffit = float(terrace["ceiling_z"]) / upm
+        top = max([soffit + SOFFIT_M, *(float(band["z_max"]) / upm for band in terrace["bands"])])
+        scene.add(SlabElement(
+            id=uid("terrace-floor", key), name=f"Terrace floor {key}", tag=f"{key}-F", storey_id=storey.id, building_id=building_id,
+            params=SlabParams(outline=outline, thickness=SOFFIT_M, top_elevation=float(terrace["floor_z"]) / upm), evidence={"terrace": True},
+            param_origin={"outline": ParamOrigin.FITTED, "top_elevation": ParamOrigin.MEASURED, "thickness": ParamOrigin.ASSUMED},
+        ))
+        scene.add(CeilingElement(
+            id=uid("terrace-ceiling", key), name=f"Terrace ceiling {key}", tag=f"{key}-C", storey_id=storey.id, building_id=building_id,
+            params=CeilingParams(outline=outline, elevation=soffit, thickness=top - soffit, trim_to_walls=False), evidence={"terrace": True},
+            param_origin={"outline": ParamOrigin.FITTED, "elevation": ParamOrigin.MEASURED, "thickness": ParamOrigin.ASSUMED},
+        ))
+        for number, band in enumerate(terrace["bands"], 1):
+            (ax, ay), (bx, by) = band["axis"]
+            low, high = float(band["z_min"]) / upm, float(band["z_max"]) / upm
+            scene.add(BeamElement(
+                id=uid("terrace-band", f"{key}-{number}"), name=f"Terrace band {key}-{number}", tag=f"{key}-B{number}", storey_id=storey.id, building_id=building_id,
+                params=BeamParams(start=(float(ax) / upm, float(ay) / upm), end=(float(bx) / upm, float(by) / upm), width=float(band["width_m"]), depth=high - low, bottom_z=low),
+                param_origin={name: ParamOrigin.MEASURED for name in ("start", "end", "depth", "bottom_z")} | {"width": ParamOrigin.ASSUMED},
+            ))
     levels = [elevation] + [float(stair["landing"]["z"]) / upm for stair in plan.stairs if isinstance(stair.get("landing"), dict)]
     for stair in plan.stairs:
         try:
             base, top, risers, riser = snap_flight(float(stair["from_z"]) / upm, float(stair["to_z"]) / upm,
                                                    int(stair["riser_count"]), float(stair["riser_height_m"]), levels)
+            treads = [[(float(x) / upm, float(y) / upm) for x, y in tread] for tread in stair.get("treads") or []]
+            if treads:  # curved / winding: the drawn treads keep their number
+                risers, riser = len(treads) + 1, (top - base) / (len(treads) + 1)
             params = StairParams(
                 start=(float(stair["start"][0]) / upm, float(stair["start"][1]) / upm), direction=float(stair["direction_deg"]),
                 base_offset=base - elevation, width=float(stair["width_m"]), step_count=risers,
-                riser_height=riser, tread_length=float(stair["tread_depth_m"]),
+                riser_height=riser, tread_length=float(stair["tread_depth_m"]), treads=treads,
             )
         except (KeyError, TypeError, ValueError) as error:
             warnings.append(f"stair {stair.get('id')}: invalid parameters ({error}), skipped")
@@ -177,6 +210,7 @@ def add_structure_elements(
         measured_waist = bool(stair.get("waist_measured"))
         scene.add(StairElement(
             id=uid("stair", str(stair["id"])), name=f"Stair {stair['id']}", tag=str(stair["id"]), storey_id=storey.id, building_id=building_id,
+            predefined_type=str(stair["predefined_type"]) if stair.get("predefined_type") else None,
             params=params, evidence={**({"waist_m": waist} if waist > 0 else {}),
                                      # one flight of a stair with landings: it rises part of the storey only
                                      **({"split_flight": True} if "split_from_cluster" in (stair.get("evidence") or {}) else {}),
@@ -203,6 +237,19 @@ def add_structure_elements(
                 warnings.append(f"landing of stair {stair.get('id')}: invalid outline ({error}), skipped")
         for railing in stair.get("railings") or []:
             try:
+                if railing.get("axis"):  # along a curve: the top edge as drawn
+                    bar = railing.get("kind") == "handrail"  # only the bar at the wall
+                    scene.add(FenceElement(
+                        id=uid("railing", f"{stair['id']}/{railing['side']}"), name=f"{'Handrail' if bar else 'Railing'} {railing['side']}", storey_id=storey.id,
+                        building_id=building_id, predefined_type="HANDRAIL" if bar else "GUARDRAIL",
+                        params=FenceParams(axis=[(float(x) / upm, float(y) / upm, float(z) / upm) for x, y, z in railing["axis"]],
+                                           height=HANDRAIL_M if bar else float(railing["height_m"]), thickness=0.05),
+                        param_origin={"height": ParamOrigin.MEASURED if railing.get("measured") else ParamOrigin.ASSUMED, "axis": ParamOrigin.FITTED},
+                        evidence={"landing_of" if str(railing["side"]).startswith("landing") else "stair_id": uid("stair", str(stair["id"])), "side": str(railing["side"]),
+                                  "height_measured": bool(railing.get("measured")), "own_axis": float(railing["height_m"]),
+                                  **({"bridged": [[[float(x) / upm, float(y) / upm] for x, y in gap] for gap in railing["bridged"]]} if railing.get("bridged") else {})}))
+                    counts["railings"] = counts.get("railings", 0) + 1
+                    continue
                 scene.add(flight_railing(uid("railing", f"{stair['id']}/{railing['side']}"), params, elevation, str(railing["side"]),
                                          float(railing["height_m"]), bool(railing.get("measured")), storey.id, building_id,
                                          uid("stair", str(stair["id"]))))
@@ -212,6 +259,7 @@ def add_structure_elements(
     return counts
 
 
+HANDRAIL_M = 0.05  # depth of the bar of a handrail
 FLIGHT_SNAP_RISERS = 1.5  # a flight end this many risers from a floor / landing meets it (the end treads are often unseen)
 
 

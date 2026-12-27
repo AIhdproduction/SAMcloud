@@ -428,7 +428,7 @@ async def test_panel_feedback_buttons_not_better_undoes(tmp_path: Path, monkeypa
         exports = len(jobs)
         user.find(marker="assistant-applied-feedback-not-better").click()
         await _eventually(lambda: [edit["status"] for edit in service.edits()] == ["undone"])
-        assert service.edits()[0]["feedback"]["value"] == "not_better"
+        await _eventually(lambda: (service.edits()[0].get("feedback") or {}).get("value") == "not_better")
         assert load_plan_model(plan_model_path(project, LEVEL_ID)).rooms[1].name == "Schlafen"
         await _eventually(lambda: _has(user, f"assistant-edit-{edit_id}-verdict-not_better"))  # the verdict badge
         await _eventually(lambda: len(jobs) > exports)  # the exports run again after the undo

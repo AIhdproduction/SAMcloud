@@ -17,7 +17,7 @@ and a batch the QA rejects is salvaged edit by edit (:func:`samcloud.assistant.a
 (:func:`samcloud.assistant.agent.run_turn`); every proposal passes the domain QA and is stored through
 :meth:`samcloud.assistant.history.History.accept_with_report` with ``source="ai_review"``: it lands in ``edits.json``,
 is undoable in the UI and is re-applied after recomputes.  The total time limit grows with the project: it is computed
-from the objects and failing checks, capped at eight hours (:func:`time_limit`), and logged before
+from the objects and failing checks, capped at eight hours (24 for very large projects, :func:`time_limit`), and logged before
 the start; ``review_timeout_s`` > 0 is an optional hard override.  When it is hit, the remaining objects count as
 unchecked, the edits made so far stay and the status is ``ok`` with a reason.  Hang protection: the provider's
 per-request timeout and a stall guard (``review_stall_s``, default 600 s without any answer / tool call -> the hung
@@ -244,6 +244,12 @@ _TEXTS: dict[str, dict[str, str]] = {
         "en": "Install Claude Code: `npm install -g @anthropic-ai/claude-code`, then `claude setup-token` "
         "(enter the token in the settings) or start `claude` once and log in.",
     },
+    "cloud_consent": {
+        "de": "{provider} schickt Bilder und Plandaten an einen Cloud-Dienst: bitte in den KI-Einstellungen einmal speichern "
+        "und zustimmen, oder dort einen lokalen Anbieter wählen.",
+        "en": "{provider} sends pictures and plan data to a cloud service: please save the AI settings once and agree, or "
+        "choose a local provider there.",
+    },
     "api_key": {
         "de": "API-Key in den Einstellungen eintragen ({provider}).",
         "en": "Enter the API key in the settings ({provider}).",
@@ -281,6 +287,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "und Punktwolke. Für Fotos in den Einstellungen ein Vision-Modell wählen (Hinweis „Bilder: ja“).",
         "en": "Model {model} has no image understanding – photos are skipped, the AI checks with geometry and "
         'the point cloud only. For photos choose a vision model in the settings (note "images: yes").',
+    },
+    "no_cloud": {
+        "de": "Punktwolke nicht lesbar: Änderungen, die etwas entfernen, werden abgelehnt.",
+        "en": "Point cloud not readable: changes that remove something are refused.",
     },
     "photos_off": {
         "de": "Fotos für die KI-Prüfung ausgeschaltet: nur Punktwolke.",
@@ -358,6 +368,10 @@ class ReviewReport:
     model: str = ""
     scope: str = ""
     focus: str = ""  # the project focus of this run as text (samcloud.assistant.focus)
+    hints: list[str] = field(default_factory=list)  # the user's notes about the place, one per line
+    hint_answers: dict[str, str] = field(default_factory=dict)  # {note number: what the AI says it did}
+    hint_turns: int = 0  # answered requests of the review while there were notes
+    hints_missed: dict[str, int] = field(default_factory=dict)  # {note number: of these, without the whole note}
     turns: int = 0
     applied_edits: int = 0  # element changes written to edits.json and applied
     history_rejected_edits: int = 0
@@ -378,6 +392,10 @@ class ReviewReport:
     elements_total: int = 0
     elements_checked: int = 0
     elements_unchecked: int = 0
+    open_elements: list[str] | None = None  # ids nobody checked yet (None = the review never got that far)
+    cloud_unreadable: bool = False  # the visibility check had no point cloud: removals were refused
+    plan_basis: str = ""  # hash of the automatic plan the ids belong to
+    continued_from: str = ""  # start time of the review this one continued
     geometry_fixed: int = 0
     type_changed: int = 0
     deleted: int = 0
@@ -424,6 +442,7 @@ class ReviewReport:
     # before / after (None without the quality package), the checks that failed, the lessons and the helper scripts
     score_before: float | None = None
     score_after: float | None = None
+    score_incomplete: list[str] = field(default_factory=list)  # checks the time limit cut off: not compared
     # P1c: the two headline values of the scorecard (realism = point cloud + photos, hygiene = formal checks)
     realism_before: float | None = None
     realism_after: float | None = None
@@ -455,6 +474,7 @@ class ReviewReport:
     todo_items: int = 0
     todo: list[dict[str, Any]] = field(default_factory=list)  # {id, issue, priority} of the visual pass
     todo_fixed: int = 0  # todo items whose element the review changed
+    score_incomplete: list[str] = field(default_factory=list)  # quality checks the time limit cut off (start or end)
     check_loop_rollbacks: int = 0  # history edits the check loop took back (an element's realism fell)
     check_loop: list[dict[str, Any]] = field(default_factory=list)  # {turn, label, element, before, after}
     provider_profile: dict[str, Any] = field(default_factory=dict)
@@ -519,8 +539,9 @@ class ReviewReport:
 
     def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
-        if not self.focus:
-            data.pop("focus")
+        for name in ("focus", "hints", "hint_answers", "hint_turns", "hints_missed"):
+            if not data[name]:
+                data.pop(name)
         data["total_tokens"] = self.total_tokens
         data["seconds"] = round(float(self.seconds), 1)
         if self.cost_usd is not None:
@@ -596,6 +617,61 @@ def report_path(project_dir: Path | str, scope: str) -> Path:
     return Path(project_dir) / "reports" / f"ai_review_{safe}.json"
 
 
+def _plan_basis(project: Path, scope: str, domain: Any) -> str:
+    """Hash of the automatic plan below the edits: the ids of an earlier review only count for the same one."""
+    from samcloud.assistant.history import History
+
+    history = History(project, scope, domain.history_backend())
+    return str(history.backend.semantic_hash(history.base_plan() or history.current_plan()))
+
+
+def _earlier_review(project: Path, scope: str, basis: str) -> dict[str, Any] | None:
+    """The last review of this level that got as far as its elements, when it belongs to this very plan."""
+    try:
+        runs = json.loads(report_path(project, scope).read_text(encoding="utf-8"))
+        last = next(run for run in reversed(runs) if isinstance(run.get("open_elements"), list))
+        return last if last.get("plan_basis") == basis else None
+    except (OSError, ValueError, StopIteration, TypeError, AttributeError):
+        return None
+
+
+def _add_hint_answers(report: ReviewReport, answers: dict[str, str]) -> None:
+    for number, answer in answers.items():
+        if number.isdigit() and 0 < int(number) <= len(report.hints):
+            seen = report.hint_answers.get(number, "")
+            if answer not in seen:
+                report.hint_answers[number] = f"{seen}; {answer}".lstrip("; ")[:400]
+
+
+def _join_earlier(report: ReviewReport, earlier: dict[str, Any]) -> None:
+    """The report of a continued review speaks for the whole level: what the earlier part checked and changed counts."""
+    report.continued_from = str(earlier.get("started_at") or "")
+    if report.open_elements is None:  # stopped before the first element: still the same ones
+        report.open_elements = list(earlier["open_elements"])
+        report.elements_total = len(report.open_elements)
+        report.plan_basis = str(earlier.get("plan_basis") or "")
+    for name in ("elements_total", "elements_checked", "geometry_fixed", "type_changed", "deleted", "added", "doubtful",
+                 "applied_edits", "rejected_edits"):
+        setattr(report, name, int(getattr(report, name) or 0) + int(earlier.get(name) or 0))
+    report.elements_total -= len(earlier["open_elements"])  # they were part of the earlier total as well
+    seen = {str(entry["id"]) for entry in report.elements}
+    report.elements = sorted([*report.elements, *(entry for entry in earlier.get("elements") or [] if str(entry.get("id")) not in seen)],
+                             key=lambda entry: str(entry["id"]))
+    report.edit_ids = list(dict.fromkeys([*(earlier.get("edit_ids") or []), *report.edit_ids]))
+    report.suggestions = list(dict.fromkeys([*(earlier.get("suggestions") or []), *report.suggestions]))
+    if earlier.get("hints") == report.hints:  # edited notes: the old answers no longer belong to their numbers
+        report.hint_turns += int(earlier.get("hint_turns") or 0)
+        for number, count in (earlier.get("hints_missed") or {}).items():
+            report.hints_missed[number] = report.hints_missed.get(number, 0) + int(count)
+        later, report.hint_answers = report.hint_answers, {}
+        _add_hint_answers(report, dict(earlier.get("hint_answers") or {}))
+        _add_hint_answers(report, later)
+    if report.status == "failed" and report.elements_checked > 0:
+        report.status = "incomplete"
+    elif report.status == "no_changes" and report.applied_edits > 0:
+        report.status = "ok"
+
+
 def _write_report(project_dir: Path, report: ReviewReport) -> Path | None:
     path = report_path(project_dir, report.scope)
     try:
@@ -664,6 +740,15 @@ def _size_hint(model: str) -> str:
     return f" (ca. {size} GB)" if _lang() == "de" else f" (about {size} GB)"
 
 
+def consent_hint(settings: Any) -> str:
+    """What to do when nobody has agreed yet that the chosen provider gets pictures and plan data ("" = agreed / local)."""
+    from samcloud.assistant.settings import provider_label
+
+    if getattr(settings, "consent_missing", False) is not True:
+        return ""
+    return _text("cloud_consent", provider=provider_label(str(settings.provider)))
+
+
 def setup_hint(settings: Any = None, creds: dict[str, Any] | None = None) -> str | None:
     """What the user has to do before the configured AI can run (German / English), or None when it is ready.
 
@@ -718,7 +803,9 @@ def setup_hint(settings: Any = None, creds: dict[str, Any] | None = None) -> str
                 and not token
             ):
                 return _text("claude_cli")
-            return None
+            from samcloud.assistant.providers.claude_code import login_problem
+
+            return login_problem(settings, creds) or None
         from samcloud.assistant.credentials import KEY_FIELDS
 
         if (
@@ -1252,10 +1339,11 @@ def time_limit(
     final = FINAL_TURN_S if final <= 0 else final
     automatic = float(getattr(settings, "review_seconds_per_object", 0) or 0) <= 0
     extra = min(max(0, defects), 20) * per if automatic else 0
-    limit = min(AUTO_TIME_CAP_S, max(MIN_REVIEW_TIMEOUT_S, int(elements) * per + extra + final))
+    cap = AUTO_TIME_CAP_S * min(3.0, max(1.0, int(elements) / 500.0))  # a very large project needs more than one night
+    limit = min(cap, max(MIN_REVIEW_TIMEOUT_S, int(elements) * per + extra + final))
     text = _text("limit", count=int(elements), per=per, final=final + extra, text=duration_text(limit))
-    if extra or limit == AUTO_TIME_CAP_S:
-        text += f" (includes {extra:g} s for {defects} failing checks, capped at 8 h)"
+    if extra or limit == cap:
+        text += f" (includes {extra:g} s for {defects} failing checks, capped at {cap / 3600:g} h)"
     return limit, text
 
 
@@ -1456,7 +1544,8 @@ def _entry_type(entry: dict[str, Any]) -> str:
 
 
 def tool_call_limit(objects: int, *, defects: int = 0) -> int:
-    """Tool calls one batch of ``objects`` may make (measure, several photos and the edits of every object)."""
+    """Tool calls one batch of ``objects`` may make (measure, several photos and the edits of every object); every
+    difficult one (``defects``: failing check, measured shell finding, stair) gets four more."""
     return int(
         min(
             MAX_TOOL_CALLS,
@@ -1654,6 +1743,11 @@ def _final_context(
             context["room_check"] = compact(
                 room_check(ctx), digits=2, max_list=limits["list"]
             )
+            from samcloud.assistant import shell_findings
+
+            shell = shell_findings.measure(current)
+            if shell:
+                context["shell"] = shell[: limits["list"]]
         else:
             counts: dict[str, int] = {}
             for row in _element_rows(domain, current):
@@ -1911,16 +2005,20 @@ def run_review(
     creds: dict[str, Any] | None = None,
     logger: Callable[[str], Any] = print,
     progress: Callable[[float, str], None] | None = None,
+    only_open: bool = False,
 ) -> ReviewReport:
-    """Systematic AI review of one level (indoor) or the site (outdoor); see the module doc.  Never raises."""
+    """Systematic AI review of one level (indoor) or the site (outdoor); see the module doc.  Never raises.
+    ``only_open``: continue the last review of this plan with the elements it left open (all when there is none)."""
     from datetime import datetime, timezone
 
     project = Path(project_dir)
     started = time.monotonic()
+    focus = project_focus.load(project)
     report = ReviewReport(
         scope=str(scope),
         kind=str(kind),
-        focus=project_focus.summary(project_focus.load(project)),
+        focus=project_focus.summary(focus),
+        hints=project_focus.hint_lines(focus),
         started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )
 
@@ -1930,7 +2028,7 @@ def run_review(
         except Exception:  # noqa: BLE001 - logging must not break the review
             LOGGER.info("[AI review] %s", message)
 
-    holder: dict[str, Any] = {}
+    holder: dict[str, Any] = {"only_open": only_open}
     try:
         _review(
             project,
@@ -1970,6 +2068,8 @@ def run_review(
     if holder.get("photo_phase") is not None:  # The guard rows of the candidates after its end rules
         link_photo_phase(holder["photo_phase"], getattr(learning, "guard", None))
         report.photo_phase = holder["photo_phase"].report()
+    if holder.get("earlier") is not None:
+        _join_earlier(report, holder["earlier"])
     from samcloud.assistant.review_checklist import completion_rows
 
     report.checklist = completion_rows(report, getattr(learning, "after", None), holder.get("claims", {}),
@@ -2385,6 +2485,11 @@ def _review(
         note = _text("points_only" if not sees_images else "photos_off", model=model)
         report.notes.append(note)
         log(note)
+    report.cloud_unreadable = domain.cloud_unreadable()
+    if report.cloud_unreadable:
+        note = _text("no_cloud")
+        report.notes.append(note)
+        log(f"WARNING: {note}")
     ledger = CostLedger(project)
     backend = domain.history_backend()
     base = domain.load_base()
@@ -2430,7 +2535,23 @@ def _review(
             if holder is not None:
                 holder["visual"] = (realism_state, domain)
     lap("realism")
-    rows = _element_rows(domain, base)
+    rows = all_rows = _element_rows(domain, base)
+    try:
+        report.plan_basis = _plan_basis(project, scope, domain)
+    except Exception as error:  # noqa: BLE001 - only a later continuation needs it
+        LOGGER.info("assistant review: plan basis unknown (%s)", type(error).__name__)
+    if holder is not None and holder.get("only_open"):
+        earlier = _earlier_review(project, scope, report.plan_basis)
+        if earlier is None:
+            log("no earlier review of this plan to continue: all elements are checked")
+        else:
+            holder["earlier"] = earlier
+            left = {str(item) for item in earlier["open_elements"]}
+            rows = [row for row in all_rows if str(row["id"]) in left]
+            log(f"continued: {len(rows)} open elements of the review of {earlier.get('started_at') or '?'}")
+            if not rows:
+                report.open_elements, report.status = [], "no_changes"
+                return
     report.elements_total = len(rows)
     batch_size = budget["batch_size"]
     report.context_tokens, report.batch_size = budget["context_tokens"], batch_size
@@ -2468,6 +2589,11 @@ def _review(
         learning.goal, extra_tools = "", []
     if not lean:  # Keep the photo and measurement budget in small windows. The tournament itself still runs.
         extra_tools = attach_to_review(tournament, learning, extra_tools)
+        from samcloud.assistant import splat_view
+
+        if vision and not splat_view.unavailable(project):
+            extra_tools = [*extra_tools, splat_view.tool()]
+            log("splat pictures: on")
     try:  # The comparison sheets of this run (products/assistant/<scope>/sheets/, at most review_sheets_max)
         from samcloud.assistant.review_sheets import start_run
 
@@ -2528,6 +2654,8 @@ def _review(
         )
     system_extra = system_for(budget["photos_per_batch"])
     max_prompt, too_small = 0, ""
+    # the user's notes go into every turn: they count as rules when batches and photos are planned
+    notes_text = project_focus.prompt_block(project_focus.load(project)) if report.hints else ""
     if budget[
         "context_tokens"
     ]:  # batch size and photos follow the room the tool loop keeps (the goal block stays whole)
@@ -2540,7 +2668,7 @@ def _review(
                 window=budget["context_tokens"],
                 extra_tools=extra_tools,
             )
-            room = fit_budget_to_room(budget, system_extra, plan_tools, turn_settings)
+            room = fit_budget_to_room(budget, system_extra + notes_text, plan_tools, turn_settings)
             system_extra = system_for(budget["photos_per_batch"])
             if budget["batch_size"] != batch_size:
                 batch_size = report.batch_size = budget["batch_size"]
@@ -2551,11 +2679,13 @@ def _review(
                 - room["tools"]
                 - MIN_LOOP_ROOM_TOKENS
             )
+            if notes_text:  # still split batches when the notes used up the planned room
+                max_prompt = max(1, max_prompt)
             one = PROMPT_TOKENS_BATCH + PROMPT_TOKENS_PER_OBJECT
             loop_need = (PHOTO_TOKENS if vision else 0) + MIN_TOOL_ROOM_TOKENS
             left = room["prompt_budget"] - room["system"] - room["tools"] - one
             if (
-                left < loop_need
+                left + len(notes_text) // 3 < loop_need  # the notes alone never fail a run: the turn shortens
             ):  # not even one object with one photo fits: a clear message instead of an overflow
                 from samcloud.assistant.agent import CONTEXT_BUDGET_RATIO
 
@@ -2613,13 +2743,21 @@ def _review(
         return
     rooms = _room_index(base, kind)
     # Buildings, rebuild candidates and elements with hard / large defects first, small items last
+    shell_texts: dict[str, list[str]] = {}
+    if kind == "indoor":
+        from samcloud.assistant import shell_findings
+
+        found = shell_findings.measure(base)
+        shell_texts = shell_findings.by_element(found)
+        if found:
+            log(f"shell check: {len(found)} finding(s), their elements come first")
     priority = None
     if bool(getattr(settings, "review_priority", True)):
         try:
             from samcloud.assistant.review_priority import Priority
 
             priority = Priority.build(domain, base, rows, kind, getattr(learning, "failing", None) or [],
-                                      project=project)
+                                      project=project, shell=shell_texts)
             priority.focus_types = project_focus.element_types(project_focus.load(project))
             batches = priority.order(rows, batch_size, make_batches, kind)
             log(priority.describe())
@@ -2692,7 +2830,7 @@ def _review(
             str(row.get("type") or "")
             + (f":{row.get('label')}" if row.get("type") == "furniture" else "")
         )
-        for row in rows
+        for row in all_rows
     }
     entries: dict[str, dict[str, Any]] = {}
     cloud = None
@@ -2714,7 +2852,7 @@ def _review(
         photo_calls = sum(
             1
             for item in result.tool_log
-            if item.get("tool") in ("element_photos", "photos_at") and item.get("ok")
+            if base_name(item.get("tool")) in ("element_photos", "photos_at", "splat_view") and item.get("ok")
         )
         stats = dict(getattr(result, "tool_stats", None) or {})
         report.photo_calls += photo_calls
@@ -2758,6 +2896,16 @@ def _review(
             for item in prompts.parse_review_suggestions(result.reply)
             if item not in report.suggestions
         )
+        _add_hint_answers(report, prompts.parse_review_notes(result.reply))
+        if report.hints and result.error is None:  # which notes this request really carried
+            report.hint_turns += 1
+            for number in result.notes_missing:
+                if number <= len(report.hints):
+                    report.hints_missed[str(number)] = report.hints_missed.get(str(number), 0) + 1
+        cut = "project notes shortened in some turns: the context window is too small"
+        if result.notes_cut and cut not in report.notes:
+            report.notes.append(cut)
+            log(cut)
         actions: dict[str, tuple[str, str | None]] = {}
         change_notes: dict[str, str] = {}
         stored = False
@@ -2955,7 +3103,7 @@ def _review(
 
     def batch_calls(live: list[dict[str, Any]]) -> int:
         count = min(len(live), batch_size) if lean_plan.lean else len(live)
-        defects = sum(priority.tier_of(str(row["id"])) <= 1 for row in live) if priority else 0
+        defects = sum(bool(priority and priority.tier_of(str(row["id"])) <= 1) or str(row.get("type")).split(":", 1)[0] == "stair" for row in live)
         calls = tool_call_limit(count, defects=defects)
         return min(calls, batch_tool_cap) if batch_tool_cap else calls
 
@@ -2966,6 +3114,8 @@ def _review(
             text = dossier_texts.get(str(item.get("id")))
             if text:
                 item["dossier"] = text
+            if shell_texts.get(str(item.get("id"))):
+                item["shell"] = shell_texts[str(item["id"])][:3]
             if realism_state is not None:  # P1e: photo realism + signed corrections with consensus
                 row = review_visual.realism_row(
                     realism_state, str(item.get("id")), compact=compact_visual
@@ -3518,7 +3668,8 @@ def _review(
             report.edit_ids.append(report.wall_guard["edit_id"])
     log(f"context overflows: {report.context_overflows}")
 
-    report.elements_checked = len(checked & set(type_before))
+    report.elements_checked = len(checked & {str(row["id"]) for row in rows})
+    report.open_elements = [str(row["id"]) for row in rows if str(row["id"]) not in checked]
     try:  # Reviewed / lean / skipped with the reasons
         report.coverage = coverage_report(rows, checked, lean_ids, priority,
                                           "time limit" if stop_reason == "limit" else str(stop_reason or ""))

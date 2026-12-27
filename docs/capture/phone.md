@@ -105,7 +105,7 @@ in the image. This matters most at white doors, appliances and empty walls.
 1. Copy the original files by cable or cloud drive. Messengers shrink them.
 2. In SAMcloud open **Projects** and go to **Create project**. Enter a
    **Project name**.
-3. Set **Capture type** to **Standard camera without GPS** and **Semantic class set**
+3. Set **Capture type** to **Standard camera without GPS** and **Surroundings**
    to **Indoor**. Leave **Detect AprilTags (scale)** on.
 4. Photos: select the folder in **Image directory**.
    Video: select the file in **Video or folder of videos (instead of photos)** and set

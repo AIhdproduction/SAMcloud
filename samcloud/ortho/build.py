@@ -219,9 +219,10 @@ def select_sparse_model(project_dir: Path, cloud_sample: np.ndarray, config: Ort
 
 
 def _point_source(project: Path, level: Level | None = None) -> Path | None:
-    from samcloud.scan_cad.project import storey_cloud
+    from samcloud.scan_cad.project import interior_cloud, storey_cloud
 
     storey = storey_cloud(project, level.id) if level is not None else None
+    storey = storey or interior_cloud(project)
     if storey is not None:
         return storey
     classified = project / "products" / "classified"

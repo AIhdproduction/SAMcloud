@@ -32,6 +32,7 @@ TOP_M = 1.5  # without a storey above and without a ceiling height
 OUTDOOR_CODES = (2, 3, 5, 6, 9, 11, 14, 72, 73, 74, 75, 77, 81, 82, 84, 91, 95, 151)
 # Facade seen from outside: the outer face of the storey's exterior walls, so their thickness is measured
 FACADE_CODES = {6: 100, 100: 100, 103: 103, 104: 104}
+WALL_CODES = tuple(set(FACADE_CODES.values()))  # all a storey takes from a room nobody scanned: what is seen of the rest is no plan of it
 
 
 def _zone(chunk: Any) -> np.ndarray:
@@ -39,7 +40,7 @@ def _zone(chunk: Any) -> np.ndarray:
     return np.asarray(chunk["zone"], dtype=np.uint8) if "zone" in names else np.zeros(len(chunk), dtype=np.uint8)
 
 
-OPEN_AIR_CODES = {102: 73, 107: 81}  # floor and railing of a terrace: paving and fence of the site
+OPEN_AIR_CODES = {102: 73, 107: 77}  # floor and railing of a terrace: paving and fence of the site
 
 
 def _open_air(chunk: Any, stations: list[int]) -> tuple[np.ndarray, np.ndarray]:
@@ -138,6 +139,26 @@ def _with_walls(interior: np.ndarray) -> np.ndarray:
     return out | recesses
 
 
+def _unscanned_fronts(interiors: list[np.ndarray], footprints: list[np.ndarray], ceilings: list[np.ndarray]) -> list[np.ndarray]:
+    """Per storey (lowest first) the outer walls of rooms nobody scanned: outside its footprint, but the rooms have others in a
+    storey below and in one above, so they are inside the house.  A neighbour's house, a terrace or the garden has none in one of them;
+    over a yard or a light shaft between rooms no storey shows a ceiling."""
+    fronts = []
+    roofed = ndimage.binary_closing(np.pad(np.logical_or.reduce(ceilings), EAVES_CELLS), np.ones((EAVES_CELLS, EAVES_CELLS)))[EAVES_CELLS:-EAVES_CELLS, EAVES_CELLS:-EAVES_CELLS]
+    reach = int(round(FOOTPRINT_REACH_M / CELL_M))
+    walls = ndimage.binary_dilation(roofed, np.ones((3, 3)), iterations=reach)
+    for index, (interior, footprint) in enumerate(zip(interiors, footprints)):
+        below, above = (np.logical_or.reduce(part) if part else np.zeros_like(interior) for part in (interiors[:index], interiors[index + 1:]))
+        house = below & above
+        for line in (np.ones((int(RECESS_M / CELL_M), 1)), np.ones((1, int(RECESS_M / CELL_M)))):  # clutter hides a part of their floors
+            house = house | ndimage.binary_closing(np.pad(house, line.size), line)[line.size:-line.size, line.size:-line.size]
+        rooms = ndimage.binary_opening(house & roofed & ~footprint, np.ones((EAVES_CELLS - 1, EAVES_CELLS - 1)))  # not the ragged edge of an outline
+        area = interior | footprint | rooms
+        inside = ndimage.binary_erosion(np.pad(ndimage.binary_closing(np.pad(area, 2), np.ones((3, 3)))[2:-2, 2:-2], 1), np.ones((3, 3)), iterations=reach)[1:-1, 1:-1]
+        fronts.append(_with_walls(interior | rooms) & walls & ~footprint & ~inside)  # not what is seen in there through the windows
+    return fronts
+
+
 def split_storeys(
     project: Path, source: Path, frame: Frame, levels: list[dict[str, Any]], bounds: tuple[np.ndarray, np.ndarray], *,
     progress: ProgressCallback | None = None, cancel: CancelToken | None = None,
@@ -180,6 +201,7 @@ def split_storeys(
             floor = floor | ndimage.binary_opening(landing & interiors[0], np.ones((EAVES_CELLS, EAVES_CELLS)))
         interiors.insert(0, _interior(floor, ceiling))
     footprints = [_with_walls(cells) for cells in interiors]
+    fronts = _unscanned_fronts(interiors, footprints, ceilings)
     opened = []
     for index, window in enumerate(windows):  # large part of the storey without a slab above: a double-height room
         void = footprints[index] & ~ndimage.binary_closing(slabs[index] >= 3, iterations=2)
@@ -214,6 +236,7 @@ def split_storeys(
                 mask = low.copy()
                 mask[low] = footprints[index][cells[low, 0], cells[low, 1]] & (
                     (z[low] <= window["z1"]) | (opened[index][cells[low, 0], cells[low, 1]] & ~facade[low]))
+                mask[low] |= fronts[index][cells[low, 0], cells[low, 1]] & (z[low] <= window["z1"]) & np.isin(storey_codes[low], WALL_CODES)
                 if mask.any():
                     writers[str(window["id"])].write_points(_record(chunk, xyz, mask, header, storey_codes))
                     counts[str(window["id"])] += int(mask.sum())

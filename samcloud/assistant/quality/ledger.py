@@ -155,6 +155,7 @@ def record_scorecards(project_dir: Path | str, scope: str, *, kind: str, before:
         "time": now, "kind": kind, "scope": str(scope), "provider": str(provider or ""), "model": str(model or ""),
         **comparison_fields(first, second),  # incl. realism / hygiene before + after on the shared checks
         "failing_after": [c.id for c in second.failing()],
+        "incomplete": sorted({*first.incomplete, *second.incomplete}),  # cut off by the time limit: not compared
         "before": first.to_dict(), "after": second.to_dict(), "extra": dict(extra or {}),
     }
     try:

@@ -93,6 +93,13 @@ class OpaqueParams(ParamsBase):
     model_config = ConfigDict(extra="allow")
 
 
+class StairOver(_Strict):
+    """Region under a stair flight: a wall in it ends at the underside ``z = a x + b y + c``."""
+
+    outline: list[Point2] = Field(min_length=3)
+    plane: Point3
+
+
 class WallParams(ParamsBase):
     """Parameters of a straight wall."""
 
@@ -105,6 +112,12 @@ class WallParams(ParamsBase):
     layers: list[MaterialLayer] = Field(default_factory=list)
     function: WallFunction = WallFunction.UNKNOWN
     load_bearing: Tristate = Tristate.UNKNOWN
+    follows_ceiling: bool = False
+    """The wall ends at the ceilings above it (sloped roof, ceiling in steps); ``height`` counts where there is none."""
+    stairs_over: list[StairOver] = Field(default_factory=list)
+    """Flights that lead over a part of the wall: it ends below them there."""
+    cut_out: list[list[Point2]] = Field(default_factory=list)
+    """Plan regions another wall fills already: no body there."""
 
     @model_validator(mode="after")
     def _validate(self) -> WallParams:
@@ -164,6 +177,11 @@ class CeilingParams(ParamsBase):
     region_seed: Point2 | None = None
     """Plan point inside the piece this ceiling takes when the walls split the envelope (the
     largest piece when None)."""
+    rises_to: Point3 | None = None
+    """``(a, b, c)``: the body reaches from its underside up to the plane ``z = a x + b y + c`` instead of a thickness (the closure
+    between the foot of a roof and the floor)."""
+    upstands: list[StairOver] = Field(default_factory=list)
+    """Strips along its edge where the ceiling reaches up to a plane: a higher ceiling beside it or the floor slab above."""
 
     @model_validator(mode="after")
     def _validate(self) -> CeilingParams:
@@ -272,9 +290,14 @@ class StairParams(ParamsBase):
     flights: list[StairFlight] = Field(default_factory=list)
     nosing: NonNegative = 0.0
     landing_thickness: Positive = 0.15
+    treads: list[list[Point2]] = Field(default_factory=list)
+    """Curved, winding or free stair: the plan outline of every tread from the bottom up (``step_count - 1``, one riser apart).
+    ``start``, ``direction``, ``width`` and ``tread_length`` then describe the walking line. Empty for a straight stair."""
 
     @model_validator(mode="after")
     def _validate(self) -> StairParams:
+        if self.treads and (len(self.treads) != self.step_count - 1 or len(self.flights) > 1 or any(len(ring) < 3 for ring in self.treads)):
+            raise ValueError(f"a stair with {self.step_count} risers has one flight of {self.step_count - 1} tread outlines")
         if not self.flights:
             self.flights = [StairFlight(riser_count=self.step_count)]
         total = sum(flight.riser_count for flight in self.flights)

@@ -97,12 +97,13 @@ def _short(text: Any) -> str:
 
 
 def build_command(project_dir: Path | str, rerun_all: bool, *, steps: str | list[str] | tuple[str, ...] | None = None,
-                  cad_only: bool = False, ai_review_fresh: bool = False) -> list[str]:
+                  cad_only: bool = False, ai_review_fresh: bool | str = False) -> list[str]:
     """Command line of the chain subprocess; ``--no-resume`` only for a full recompute.
 
     ``steps`` (e.g. ``"scene,export,qa"``) runs only those steps and their descendants; ``cad_only`` makes the export step
     write only IFC + DXF + publish (the fast run after an AI-assistant edit); ``ai_review_fresh`` adds
-    ``--ai-review-fresh 1`` (earlier automatic-review edits undone through the history, review stamp ignored).
+    ``--ai-review-fresh 1`` (earlier automatic-review edits undone through the history, review stamp ignored), "open"
+    continues the last review with the elements it left open.
     """
     command = [sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(project_dir)]
     if rerun_all:
@@ -117,7 +118,7 @@ def build_command(project_dir: Path | str, rerun_all: bool, *, steps: str | list
     if cad_only:
         command.append("--cad-only")
     if ai_review_fresh:
-        command += ["--ai-review-fresh", "1"]
+        command += ["--ai-review-fresh", "open" if ai_review_fresh == "open" else "1"]
     return command
 
 
@@ -152,7 +153,7 @@ def _watch(project_dir: Path, process: subprocess.Popen, started_at: str) -> Non
 
 
 def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, steps: str | list[str] | tuple[str, ...] | None = None,
-                          cad_only: bool = False, ai_review_fresh: bool = False) -> dict[str, Any]:
+                          cad_only: bool = False, ai_review_fresh: bool | str = False) -> dict[str, Any]:
     """Start the environment chain in a background subprocess and return the new job record.
 
     Only one job per project may run: raises ``RuntimeError`` while ``job_status.json`` says running and its pid is alive.
@@ -167,7 +168,7 @@ def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, s
         out.mkdir(parents=True, exist_ok=True)
         command = build_command(project, rerun_all, steps=steps, cad_only=cad_only) if (steps or cad_only) else build_command(project, rerun_all)
         if ai_review_fresh:
-            command += ["--ai-review-fresh", "1"]
+            command += ["--ai-review-fresh", "open" if ai_review_fresh == "open" else "1"]
         started_at = _now()
         with (out / "job.log").open("a", encoding="utf-8") as log:
             process = subprocess.Popen(

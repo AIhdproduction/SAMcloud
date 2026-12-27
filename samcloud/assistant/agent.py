@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,7 +45,7 @@ from samcloud.assistant.credentials import KEY_FIELDS, redact
 from samcloud.assistant.domains.base import normalize_tier
 from samcloud.assistant.edits import Proposal
 from samcloud.assistant.focus import load as load_focus
-from samcloud.assistant.focus import prompt_block
+from samcloud.assistant.focus import prompt_parts
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import (
     CHARS_PER_TOKEN,
@@ -109,6 +110,8 @@ HALF_ELEMENT_CAP = (
 FRESH_ELEMENT_CAP = (
     10  # element list of the fresh-context retry (selection and nearest elements)
 )
+NOTES_SHARE = 0.10  # the user's project notes use at most this share of the prompt budget (only a small window cuts them)
+NOTES_STEPS: tuple[int, ...] = (900, 600, 420, 0)  # characters left for them when the request still does not fit
 KEEP_RECENT_TOOL_RESULTS = 2  # newest tool results compressed last
 TOOL_RESULT_CHARS: tuple[int, ...] = (
     1500,
@@ -200,6 +203,8 @@ class TurnResult:
     tool_names: list[str] = field(default_factory=list)
     output_retried: bool = False  # an answer that was cut off was asked for again with a larger output limit
     images_seen: bool = False  # the user's own photos went to the model with the question
+    notes_cut: bool = False  # the user's project notes were shortened or left out to fit a small context window
+    notes_missing: list[int] = field(default_factory=list)  # numbers of the notes the last request did not carry in full
     # guided question without a selection: {"question", "candidates": [element ids]} when the assistant asks back
     asked: dict[str, Any] = field(default_factory=dict)
 
@@ -362,6 +367,9 @@ class _Conversation:
         self.history = list(history)
         self.prompt = ChatMessage("user", prompt)
         self.loop: list[ChatMessage] = []
+        # (context text with the project notes, notes shortened, notes left out), longest first (see shorten_notes)
+        self.versions: list[tuple[str, bool, list[int]]] = [("", False, [])]
+        self.version = 0
         self.dropped = 0  # tool calls removed from the loop to fit the budget (their edits stay in the proposal)
         self.drop_note: ChatMessage | None = None
         self.full_tools: list[ToolSpec] | None = (
@@ -372,6 +380,19 @@ class _Conversation:
     def messages(self) -> list[ChatMessage]:
         context = [self.context] if self.context.content else []
         return [self.system, *context, *self.history, self.prompt, *self.loop]
+
+    def shorten_notes(self) -> bool:
+        """The next shorter version of the user's project notes (the last reduction before giving up)."""
+        if self.version + 1 >= len(self.versions):
+            return False
+        self.version += 1
+        self.context.content = self._context_for(self.element_cap)
+        return True
+
+    def note_state(self, result: TurnResult) -> None:
+        """What of the project notes the request about to be sent carries."""
+        _text, result.notes_cut, missing = self.versions[self.version]
+        result.notes_missing = list(missing)
 
     def shrink_elements(self, floor: int = 0) -> bool:
         smaller = [cap for cap in ELEMENT_CAPS if floor <= cap < self.element_cap]
@@ -526,6 +547,8 @@ def _shrink_steps(
     while tool_list is not None and _compact_tools(conv, tool_list):
         yield
     while conv.shrink_elements():
+        yield
+    while conv.shorten_notes():
         yield
 
 
@@ -854,7 +877,8 @@ def run_turn(
             session=session,
             images=list(images or []),
             markings=list(markings or []),
-            context_extra="\n\n".join(part for part in (prompt_block(load_focus(project)), str(context_extra or "")) if part),
+            focus=load_focus(project),
+            context_extra=str(context_extra or ""),
             requests=requests,
         )
     except ProviderError as error:
@@ -901,6 +925,7 @@ def _run(
     images: list[bytes] | None = None,
     markings: list[dict[str, Any]] | None = None,
     context_extra: str = "",
+    focus: dict[str, Any] | None = None,
     requests: Any = None,
 ) -> TurnResult:
     model = result.model
@@ -945,6 +970,7 @@ def _run(
         from samcloud.assistant.domains.indoor import IndoorDomain
 
         domain = IndoorDomain(project, level_id)
+        domain.protect_visible = bool(review)
     tier = normalize_tier(tier) if tier is not None else _resolve_tier(domain, settings)
     result.tier = tier
     if plan is None:
@@ -973,6 +999,15 @@ def _run(
         int(getattr(settings, "max_output_tokens", 4096) or 4096),
     )
     result.context_window = budget.window
+    notes_room = int(budget.prompt_tokens * NOTES_SHARE * budget.chars_per_token)
+    # the context text with the project notes, then (only with notes) ever shorter versions of it for a full window
+    full = prompt_parts(focus or {})[0]
+    versions: list[tuple[str, bool, list[int]]] = []
+    for room in [notes_room, *(step for step in NOTES_STEPS if step < notes_room)]:
+        block, missing = prompt_parts(focus or {}, room)
+        text = "\n\n".join(part for part in (block, context_extra) if part)
+        if not versions or versions[-1][0] != text:
+            versions.append((text, block != full, missing))
     try:
         turns = max(0, int(getattr(settings, "context_history_turns", HISTORY_TURNS)))
     except (TypeError, ValueError):
@@ -1000,7 +1035,7 @@ def _run(
         extra_tools=extra_tools,
         images=images,
         markings=markings,
-        context_extra=context_extra,
+        context_versions=versions,
         requests=requests,
     )
     try:
@@ -1070,7 +1105,7 @@ def _attempt(
     session: Any = None,
     images: list[bytes] | None = None,
     markings: list[dict[str, Any]] | None = None,
-    context_extra: str = "",
+    context_versions: list[tuple[str, bool, list[int]]] | None = None,
     requests: Any = None,
 ) -> TurnResult:
     """One run of the tool loop on a fresh proposal; raises the context problems for :func:`_run` to retry."""
@@ -1130,9 +1165,10 @@ def _attempt(
     if images and images_allowed:
         conv.prompt.images = list(images)
         result.images_seen = True
-    if context_extra:
+    conv.versions = context_versions or conv.versions
+    if conv.versions[0][0]:
         inner = conv._context_for
-        conv._context_for = lambda cap: f"{inner(cap)}\n\n{context_extra}"
+        conv._context_for = lambda cap: f"{inner(cap)}\n\n{conv.versions[conv.version][0]}"
         conv.context.content = conv._context_for(conv.element_cap)
     if system_extra:
         # the automatic review brings its complete, self-contained system prompt (no chat rules about asking the user)
@@ -1185,6 +1221,7 @@ def _attempt(
         if not images_allowed:
             _strip_images(conv.messages())
         tokens = _fit(conv, tools, budget)
+        conv.note_state(result)
         result.prompt_tokens = max(result.prompt_tokens, tokens)
         messages = conv.messages()
         chars = _prompt_chars(messages, tools)
@@ -1622,6 +1659,7 @@ def _attempt_agentic(
             return [conv.system, ChatMessage("user", _agentic_prompt(conv, resumed=bool(resume_id)), images=conv.prompt.images)]
 
         tokens = _fit(conv, tools, budget, messages)
+        conv.note_state(result)
         result.prompt_tokens = max(result.prompt_tokens, tokens)
         system, prompt = messages()
         chars = _prompt_chars([system, prompt], tools)
@@ -1719,7 +1757,8 @@ def not_correctable_note(findings: Any) -> str:
 SALVAGE_MAX_OPS = (
     30  # a rejected review turn with more edit calls than this is salvaged in groups (bisection), not one by one
 )
-SALVAGE_MAX_QA_RUNS = 24  # QA runs the group salvage of a large turn may spend (the rest is dropped)
+SALVAGE_MAX_QA_RUNS = 24  # QA runs the group salvage of a large turn may always spend ...
+SALVAGE_MORE_S = 1800.0  # ... and beyond them as long as it took less than this (fast QA: every group is judged)
 
 
 def _salvage(
@@ -1729,6 +1768,8 @@ def _salvage(
     every change of the batch because of one bad edit, the edit calls are applied again one by one on the base and each
     is kept when the proposal still passes the QA with it.  True when at least one edit survives: ``ctx.proposal`` is
     then the passing proposal, ``result.qa`` its QA and ``result.rejected_changes`` the element changes that were dropped."""
+    from samcloud.assistant.visible_guard import bundles
+
     ops = list(getattr(ctx.proposal, "ops", None) or [])
     if len(ops) < 2:
         return False
@@ -1738,21 +1779,23 @@ def _salvage(
     cloud = ctx.cloud_or_none()
     kept: list[Any] = []
     proposal, passed = None, None
-    for op in ops:
+    place = {id(op): index for index, op in enumerate(ops)}
+    for bundle in bundles(ops, getattr(ctx.proposal, "visible_links", None)):  # a deletion and its replacement: both or none
+        group = [ops[index] for index in bundle]
         trial = domain.new_proposal(base)
         try:
-            for item in (*kept, op):
+            for item in sorted((*kept, *group), key=lambda op: place[id(op)]):
                 trial.apply(item, cloud=cloud, replay=True)
             check = _domain_qa(domain, trial, base, work_dir)
         except Exception as error:  # noqa: BLE001 - an edit that no longer applies alone is dropped
             LOGGER.info(
                 "assistant: salvage dropped %s (%s)",
-                getattr(op, "op", "?"),
+                ", ".join(str(getattr(op, "op", "?")) for op in group),
                 type(error).__name__,
             )
             continue
         if check.ok:
-            kept.append(op)
+            kept.extend(group)
             proposal, passed = trial, check
         elif len(result.rejected_findings) < 12:  # Why this edit call was dropped
             result.rejected_findings.extend(list(check.new_findings or [])[:2])
@@ -1761,7 +1804,7 @@ def _salvage(
     dropped = len(ops) - len(kept)
     proposal.notes = [
         *list(getattr(proposal, "notes", []) or []),
-        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped, the others pass",
+        f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped, the others pass" + _dropped_text(ops, kept),
     ]
     ctx.proposal = proposal
     result.qa = passed
@@ -1769,29 +1812,35 @@ def _salvage(
     return True
 
 
+def _dropped_text(ops: list[Any], kept: list[Any]) -> str:
+    """": dropped move_wall W003, ..." for the note of a salvage ("" when nothing was dropped)."""
+    left = {id(op) for op in kept}
+    names = [f"{getattr(op, 'op', '?')} {getattr(op, 'target', None) or ''}".strip() for op in ops if id(op) not in left]
+    return f"; dropped: {', '.join(names[:12])}{' ...' if len(names) > 12 else ''}" if names else ""
+
+
 def _salvage_groups(
     result: TurnResult, ctx: Any, domain: Any, base: Any, work_dir: Path, ops: list[Any]
 ) -> bool:
-    """The salvage of a large rejected turn.  The edit calls are grouped by target (in their order) and the
+    """The salvage of a large rejected turn.  The edit calls are grouped by target and by what they depend on (in their order) and the
     groups are tried by bisection: a chunk that passes the QA together with the kept ones is kept, a failing chunk is
     split until single groups fail; at most :data:`SALVAGE_MAX_QA_RUNS` QA runs, the rest is dropped.  Same result
     fields as :func:`_salvage`; the findings of the dropped groups go to ``result.rejected_findings``."""
-    groups: list[list[Any]] = []
-    index_of: dict[str, int] = {}
-    for op in ops:
-        target = getattr(op, "target", None)
-        key = f"t:{target}" if target not in (None, "") else f"o:{id(op)}"
-        if key not in index_of:
-            index_of[key] = len(groups)
-            groups.append([])
-        groups[index_of[key]].append(op)
+    from samcloud.assistant.visible_guard import bundles
+
+    keys = [f"t:{op.target}" if getattr(op, "target", None) not in (None, "") else f"o:{id(op)}" for op in ops]
+    groups = [[ops[index] for index in bundle] for bundle in bundles(ops, getattr(ctx.proposal, "visible_links", None), keys)]
     before = len(ctx.proposal.summary())
     cloud = ctx.cloud_or_none()
     kept: list[Any] = []
     state: dict[str, Any] = {"runs": 0, "proposal": None, "qa": None, "findings": []}
+    began = time.monotonic()
+
+    def spent() -> bool:
+        return state["runs"] >= SALVAGE_MAX_QA_RUNS and time.monotonic() - began > SALVAGE_MORE_S
 
     def trial(chunk: list[list[Any]]) -> bool:
-        if state["runs"] >= SALVAGE_MAX_QA_RUNS:
+        if spent():
             return False
         state["runs"] += 1
         proposal = domain.new_proposal(base)
@@ -1811,7 +1860,7 @@ def _salvage_groups(
         return False
 
     def walk(chunk: list[list[Any]]) -> None:
-        if not chunk or trial(chunk) or len(chunk) == 1 or state["runs"] >= SALVAGE_MAX_QA_RUNS:
+        if not chunk or trial(chunk) or len(chunk) == 1 or spent():
             return
         middle = len(chunk) // 2
         walk(chunk[:middle])
@@ -1826,7 +1875,7 @@ def _salvage_groups(
     proposal.notes = [
         *list(getattr(proposal, "notes", []) or []),
         f"QA: {dropped} of {len(ops)} edit calls of this turn were dropped (group salvage, {state['runs']} QA runs), "
-        "the others pass",
+        "the others pass" + _dropped_text(ops, kept),
     ]
     ctx.proposal = proposal
     result.qa = state["qa"]

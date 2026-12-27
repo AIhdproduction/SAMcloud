@@ -216,7 +216,7 @@ def test_dxf_layer_has_tread_lines_arrow_label_and_ids(tmp_path):
     # tread lines + 1 walking line + 2 arrow head lines
     assert len(lines) == treads + 1 + 2
     assert len(outlines) == 1 and len(texts) == 1
-    assert "Treppe 5 Stg. 16/30 cm" == texts[0].dxf.text
+    assert texts[0].dxf.text in ("Treppe 5 Stg. 16/30 cm", "Stairs 5 risers 16/30 cm")  # follows the language of the app
     tread_lines = [e for e in lines if abs(e.dxf.start.z - e.dxf.end.z) < 1e-6 and
                    abs(math.hypot(e.dxf.end.x - e.dxf.start.x, e.dxf.end.y - e.dxf.start.y) - element.params.width) < 0.01]
     assert len(tread_lines) == treads

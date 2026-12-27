@@ -51,12 +51,13 @@
     "gutters": "Gutters",
     "buildings": "Buildings",
     "roofs": "Roofs",
-    "site_walls": "Walls",
+    "site_walls": "Site walls",
     "fences": "Fences",
     "trees": "Trees",
     "shrubs": "Shrubs",
     "manholes": "Manholes",
     "markings": "Markings",
+    "site_furniture": "Site furniture",
     "other": "Other"
   },
   "props": {

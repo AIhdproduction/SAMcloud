@@ -508,6 +508,22 @@ def test_enclosed_spaces_ignore_slivers_pockets_and_gaps():
     assert not spaces(_LEFT_WALLS + east_from(0.413), bodies=_PARTITION)
 
 
+def test_enclosed_space_survives_outlines_that_all_but_coincide(monkeypatch):
+    import shapely
+    from samcloud.bim.room_objects.geometry import enclosed_spaces
+
+    def spaces():
+        return enclosed_spaces([_KNOWN], _LEFT_WALLS + _RIGHT_WALLS, _BODIES, face_gap_m=0.05, min_area_m2=1.0, min_width_m=0.60)
+
+    expected = spaces()
+
+    def fails(self, other, grid_size=None):
+        raise shapely.errors.GEOSException("TopologyException: found non-noded intersection")
+
+    monkeypatch.setattr(shapely.geometry.base.BaseGeometry, "difference", fails)
+    assert [space.area for space in spaces()] == pytest.approx([space.area for space in expected], abs=0.01)
+
+
 @pytest.mark.parametrize("end_x,kept", [(4.957, True), (5.263, False)])
 def test_panel_reaching_through_a_wall_across_it_is_refused(end_x, kept):
     cloud = Cloud()

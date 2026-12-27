@@ -22,7 +22,8 @@ PRINCIPLES = {
 - A fence is thin and partly see-through; a garden / site wall is solid and thicker than 0.1 m. Change the type when the
   photos or the points show the other one.
 - Phantoms go. A fence, curb or site wall on a roof, on a facade, across a road or with almost none of its own points
-  and nothing in the photos is deleted. A "fence" on a flat roof, balcony or retaining wall that the photos show is a
+  and nothing in the photos is deleted. What the cloud shows is never deleted (the edit is refused): convert it, move
+  it or correct its shape. A "fence" on a flat roof, balcony or retaining wall that the photos show is a
   railing: keep it, set its height reference (set_fence_base, railing) instead of leaving it on the terrain.
 - Curbs follow the real edge between road and sidewalk / green. Two curbs on the same edge are one: merge them or
   delete the duplicate. A "curb" along a building facade is the plinth, not a curb: delete it.
@@ -44,7 +45,8 @@ PRINCIPLES = {
 - Ein Zaun ist dünn und teilweise durchsichtig; eine Garten- / Stützmauer ist massiv und dicker als 0.1 m. Ändere den
   Typ, wenn Fotos oder Punkte das andere zeigen.
 - Phantome kommen weg. Ein Zaun, Randstein oder eine Mauer auf einem Dach, an einer Fassade, quer über die Strasse oder
-  fast ohne eigene Punkte und ohne Beleg auf den Fotos wird gelöscht. Ein "Zaun" auf Flachdach, Balkon oder Stützmauer,
+  fast ohne eigene Punkte und ohne Beleg auf den Fotos wird gelöscht. Was die Wolke zeigt, wird nie gelöscht (die Änderung
+  wird abgelehnt): umwandeln, verschieben oder die Form korrigieren. Ein "Zaun" auf Flachdach, Balkon oder Stützmauer,
   den die Fotos zeigen, ist ein Geländer: behalten und den Höhenbezug setzen (set_fence_base, railing), nicht auf dem
   Gelände lassen.
 - Randsteine folgen der echten Kante zwischen Strasse und Trottoir / Grün. Zwei Randsteine auf derselben Kante sind

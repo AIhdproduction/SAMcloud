@@ -123,3 +123,79 @@ def test_a_group_that_adds_a_regression_with_the_kept_state_stays_taken_back(tmp
     assert [_thickness(domain, wall) for wall in WALLS[:2]] == [0.25, 0.30]
     assert not _moved(domain.load_base())
     assert "rescue tried 3 of 3 taken-back element groups, kept 1 (1 of 3 ops)" in text
+
+
+# ---------------------------------------------------------------------------------------- end rules, element by element
+
+def _end(tmp_path: Path, ops: list[EditOp], bad: Any, *, trials: int = 24) -> tuple[ScoreGuard, IndoorDomain, str]:
+    """A turn whose damage only shows as an open regression blaming a foreign element (the end rules decide)."""
+    project = make_project(tmp_path, with_cloud=True)
+    domain = IndoorDomain(project, LEVEL_ID)
+    base = domain.load_base()
+    logs: list[str] = []
+
+    def score(plan: Any) -> Scorecard:
+        card = _card(plan, bad)
+        card.checks[0].element_ids = ["O001"] if bad(plan) else []
+        return card
+
+    guard = ScoreGuard(project=project, scope=LEVEL_ID, kind="indoor", domain=domain, score=score, log=logs.append)
+    guard.start(score(base), base)
+    guard.rescue_trials = trials
+    proposal = domain.new_proposal(base)
+    for op in ops:
+        proposal.apply(op)
+    History.load(project, LEVEL_ID, domain.history_backend()).accept_with_report(
+        proposal, prompt="turn", provider="fake", model="m", source="ai_review")
+    guard.after_turn(SimpleNamespace(proposal=proposal, summary=proposal.summary(), cloud=None), True)
+    assert guard.pending and _changed(domain.load_base())  # still applied: an open task until the end
+    guard.finalize()
+    return guard, domain, "\n".join(logs)
+
+
+def test_the_end_rules_keep_the_good_elements_of_a_bad_turn(tmp_path: Path) -> None:
+    ops = [EditOp("move_furniture", "F001", {"dx_m": 0.1, "dy_m": 0.0}), *_wall_ops()]
+    guard, domain, text = _end(tmp_path, ops, _moved)
+    assert _changed(domain.load_base()) == list(WALLS)
+    assert "taken back F001 (indoor.furniture_fit" in text and "kept W001" in text
+    assert not guard.pending and all(turn.active for turn in guard.turns)
+    report = SimpleNamespace(notes=[], edit_ids=[], applied_edits=6, status="ok", reason="", elements=[])
+    guard.apply_to_report(report)
+    assert len(report.edit_ids) == len(guard.turns[0].edit_ids) and 0 < report.applied_edits < 6
+
+
+def test_the_end_rules_still_undo_a_turn_that_is_bad_everywhere(tmp_path: Path) -> None:
+    guard, domain, _text = _end(tmp_path, _wall_ops(), lambda plan: bool(_changed(plan)))
+    assert not _changed(domain.load_base()) and not any(turn.active for turn in guard.turns)
+
+
+def test_the_end_rules_undo_the_whole_turn_without_a_budget(tmp_path: Path) -> None:
+    ops = [EditOp("move_furniture", "F001", {"dx_m": 0.1, "dy_m": 0.0}), *_wall_ops()]
+    _guard, domain, _text = _end(tmp_path, ops, _moved, trials=0)
+    assert not _changed(domain.load_base())
+
+
+def test_a_kept_part_that_fails_as_a_whole_is_tried_element_by_element(tmp_path: Path) -> None:
+    """The check blames only F001, but W003 is bad too: before, the whole turn was lost."""
+    def bad(plan: Any) -> bool:
+        return _moved(plan) or "W003" in _changed(plan)
+
+    project = make_project(tmp_path, with_cloud=True)
+    domain = IndoorDomain(project, LEVEL_ID)
+    base = domain.load_base()
+
+    def score(plan: Any) -> Scorecard:
+        card = _card(plan, bad)
+        card.checks[0].element_ids = (["F001"] if _moved(plan) else ["W003"]) if bad(plan) else []
+        return card
+
+    logs: list[str] = []
+    guard = ScoreGuard(project=project, scope=LEVEL_ID, kind="indoor", domain=domain, score=score, log=logs.append)
+    guard.start(score(base), base)
+    proposal = domain.new_proposal(base)
+    for op in [EditOp("move_furniture", "F001", {"dx_m": 0.1, "dy_m": 0.0}), *_wall_ops()]:
+        proposal.apply(op)
+    History.load(project, LEVEL_ID, domain.history_backend()).accept_with_report(
+        proposal, prompt="turn", provider="fake", model="m", source="ai_review")
+    guard.after_turn(SimpleNamespace(proposal=proposal, summary=proposal.summary(), cloud=None), True)
+    assert _changed(domain.load_base()) == ["W001", "W002", "W004"]

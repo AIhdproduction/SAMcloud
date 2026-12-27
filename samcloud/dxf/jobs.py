@@ -41,8 +41,8 @@ from samcloud.dxf.state import (
     resolve_frame_origin,
     save_state,
 )
-from samcloud.dxf.text_language import dxf_file_language, export_plan_localized, normalize_dxf_language
-from samcloud.dxf.writer import export_plan, sanitize_dxf_name
+from samcloud.dxf.text_language import current_dxf_language, dxf_file_language, export_plan_localized, normalize_dxf_language
+from samcloud.dxf.writer import sanitize_dxf_name
 
 if TYPE_CHECKING:
     from samcloud.ortho.build import OrthoResult
@@ -336,9 +336,9 @@ def run_levels(
     before = state.levels
 
     logger.info("Detecting levels...")
-    from samcloud.scan_cad.project import is_scan_project
+    from samcloud.scan_cad.project import is_combined, is_scan_project
 
-    if is_scan_project(project_dir):
+    if is_scan_project(project_dir) or is_combined(project_dir):  # stairs and yards around a house are no storeys
         from samcloud.scan_cad.levels import detect_scan_levels
 
         state.levels = detect_scan_levels(project_dir, state, xyz, cls, progress=progress, cancel=cancel)
@@ -596,7 +596,8 @@ def run_export(
     the drawing in the second language).
 
     ``language`` ("de" / "en") writes every DXF text in that language (``samcloud.dxf.text_language``; the cached
-    result stays unchanged) and records it in ``last_export.json``. ``None`` keeps today's output byte for byte.
+    result stays unchanged) and records it in ``last_export.json``. ``None`` is the language of the app: the cached labels mix
+    both languages.
 
     ``allow_stale_plan`` (only the AI assistant's export after accept / undo, CLI ``--assistant``): a cached result
     whose settings / code fingerprint no longer matches is exported anyway (outlines -> assistant edits -> language ->
@@ -606,6 +607,7 @@ def run_export(
     requested_language = normalize_dxf_language(language)
     if language is not None and requested_language is None:
         raise ValueError(f"Unsupported DXF text language: {language!r}")
+    requested_language = requested_language or current_dxf_language() or "de"
     state = load_state(project_dir)
     info = read_las_info(las_path, cancel=cancel)
     mode = _effective_mode(mode, state.mode_override, info.mode)
@@ -714,13 +716,10 @@ def run_export(
             if scan_origin is not None:  # laser scan in a local system: original coordinates = those of the scan file
                 frame = cached_result.frame
                 cached_result = replace(cached_result, frame=replace(frame, origin=frame.origin + scan_origin))
-            if requested_language is None:
-                dest = export_plan(cached_result, temp_dir, coordinates=coordinates)
-            else:
-                dest, missing = export_plan_localized(cached_result, temp_dir, requested_language, coordinates=coordinates)
-                untranslated.extend(text for text in missing if text not in untranslated)
-                if missing:
-                    logger.warning(f"{len(missing)} DXF text(s) without a '{requested_language}' translation kept as they are: {missing[:10]}")
+            dest, missing = export_plan_localized(cached_result, temp_dir, requested_language, coordinates=coordinates)
+            untranslated.extend(text for text in missing if text not in untranslated)
+            if missing:
+                logger.warning(f"{len(missing)} DXF text(s) without a '{requested_language}' translation kept as they are: {missing[:10]}")
             if variant == "ortho":
                 clean_dest = dest.with_name(f"{dest.stem}_clean{dest.suffix}")
                 os.replace(dest, clean_dest)
@@ -750,11 +749,15 @@ def run_export(
             assistant_kwargs["plan_sync"] = plan_sync_reports
         if allow_stale_plan:
             assistant_kwargs["plan_stale"] = plan_stale
-        if requested_language is None:
-            write_export_manifest(export_dir, final_files, coordinates, **assistant_kwargs)
-        else:
-            write_export_manifest(export_dir, final_files, coordinates, language=requested_language, untranslated=untranslated,
-                                  variant=variant, level=level_id, **assistant_kwargs)
+        write_export_manifest(export_dir, final_files, coordinates, language=requested_language, untranslated=untranslated,
+                              variant=variant, level=level_id, **assistant_kwargs)
+        if variant == "ortho" and not os.environ.get("SAMCLOUD_SCAN_RUN"):
+            from samcloud.scan_cad.drawing import write_site_drawings
+
+            try:  # a plan drawn again has lost its surroundings
+                write_site_drawings(project_dir)
+            except Exception as error:  # noqa: BLE001 - the storey plan itself is exported
+                logger.warning(f"The surroundings could not be added to the plans: {type(error).__name__}: {error}")
 
         progress(1.0, f"Exported {len(exported_files)} DXF file(s)")
 
@@ -804,6 +807,8 @@ def run_export_ifc(
     for other_level in levels_with_edits(project_dir):  # the combined IFC reads every level's plan_model.json
         if other_level != level.id:
             ensure_applied_safely(project_dir, other_level, "building_ifc", logger)
+    if _site_built(project_dir, progress, logger):
+        return
     try:  # combined multi-storey IFC, only when the project has more than one level (never fatal)
         from samcloud.bim.building_export import export_building_ifc
 
@@ -812,6 +817,25 @@ def run_export_ifc(
             logger.info(f"Building IFC: {building.get('ifc') or 'not written'} ({building.get('reason') or ', '.join(building.get('levels', []))})")
     except Exception:  # noqa: BLE001 - the per-level IFC is complete without the combined file
         logger.warning("combined building IFC could not be written", exc_info=True)
+
+
+def _site_built(project_dir: Path, progress: ProgressCallback, logger: logging.Logger) -> bool:
+    """Storeys computed by hand of a capture with inside and outside: make the missing or outdated surroundings with their
+    IFC and drawings.  False when there is nothing to make (the caller then writes the building IFC)."""
+    from samcloud.bim.building_export import level_plan_models
+    from samcloud.engine.auto_dxf import SITE_LATER_ENV
+    from samcloud.scan_cad.outdoor import build_site, site_wanted
+
+    try:
+        if os.environ.get(SITE_LATER_ENV) or not site_wanted(project_dir, level_plan_models(project_dir)):
+            return False
+        progress(0.9, "Surroundings of the building")
+        result = build_site(project_dir, {"ai_review": False})  # an export never starts a review of its own
+    except Exception:  # noqa: BLE001 - the per-level IFC is complete without the surroundings
+        logger.warning("the surroundings could not be made", exc_info=True)
+        return False
+    logger.info(f"Surroundings: {result['status']} ({result.get('reason') or 'complete'})")
+    return True
 
 
 def run_ortho(
@@ -1123,7 +1147,7 @@ def run_all(
     ai_review: bool | None = None,
     ai_provider: str | None = None,
     ai_model: str | None = None,
-    ai_review_fresh: bool = False,
+    ai_review_fresh: bool | str = False,
     refresh_levels: bool = False,
     ai_second_pass: str | None = None,
 ) -> None:
@@ -1245,7 +1269,7 @@ def _run_all_steps(
     ai_provider: str | None = None,
     ai_model: str | None = None,
     review: dict[str, Any] | None = None,
-    ai_review_fresh: bool = False,
+    ai_review_fresh: bool | str = False,
     refresh_levels: bool = False,
 ) -> None:
     state = load_state(project_dir)
@@ -1309,7 +1333,7 @@ def _run_all_steps(
         assert level is not None
         result = run_review_step(project_dir, level.id, "indoor", ai_review=ai_review, provider=ai_provider, model=ai_model,
                                  logger=logger.info, progress=report, cancel_check=cancel.is_cancelled,
-                                 fresh=bool(ai_review_fresh), language=language)
+                                 fresh=ai_review_fresh, language=language)
         review_box.clear()
         review_box.update(result)
         if result.get("status") in ("ok", "no_changes"):
@@ -1386,8 +1410,8 @@ def _cli_review_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         values["ai_provider"] = str(args.ai_provider)
     if getattr(args, "ai_model", None) is not None:
         values["ai_model"] = str(args.ai_model)
-    if getattr(args, "ai_review_fresh", None) == "1":
-        values["ai_review_fresh"] = True
+    if getattr(args, "ai_review_fresh", None) in ("1", "open"):
+        values["ai_review_fresh"] = True if args.ai_review_fresh == "1" else "open"
     if getattr(args, "ai_second_pass", None):
         values["ai_second_pass"] = args.ai_second_pass
     return values
@@ -1473,15 +1497,18 @@ def exported_file_language(project_dir: Path, file: Path | str) -> str | None:
 
 
 def _assistant_problems(project_dir: Path, since: str) -> str:
-    """What the user must know although the job is done: AI edits that a step of this job could not carry over ("" = none)."""
-    errors = reported_errors(project_dir, since)
-    if not errors:
-        return ""
+    """What the user must know although the job is done: missing surroundings, AI edits that a step of this job could not
+    carry over ("" = none)."""
     from samcloud.dxf.ai_review import _t
+    from samcloud.engine.auto_dxf import SITE_LATER_ENV
+    from samcloud.scan_cad.project import site_problem
 
+    problem = "" if os.environ.get(SITE_LATER_ENV) else site_problem(project_dir)  # the running calculation renews it afterwards
+    lines = [_t("dxf.job.site_problem", "The surroundings of the building are missing or incomplete: {error}", error=problem)] if problem else []
+    errors = reported_errors(project_dir, since)
     names = {str(level.get("id")): str(level.get("name")) for level in load_state(project_dir).levels}
-    return " ".join(_t("dxf.job.assistant_error", "AI changes of {level} were not fully carried over (step {step}): {error}",
-                       level=names.get(str(info.get("level")), str(info.get("level"))), step=info.get("step"), error=info["error"]) for info in errors)
+    return " ".join([*lines, *(_t("dxf.job.assistant_error", "AI changes of {level} were not fully carried over (step {step}): {error}",
+                       level=names.get(str(info.get("level")), str(info.get("level"))), step=info.get("step"), error=info["error"]) for info in errors)])
 
 
 def main() -> None:
@@ -1496,12 +1523,12 @@ def main() -> None:
     parser.add_argument("--variant", required=False, default="pointcloud", choices=["pointcloud", "ortho"], help="DXF export cache variant")
     parser.add_argument("--force", action="store_true", help="Recompute workflow steps even when caches are current")
     parser.add_argument("--launched", required=False, default=None, type=float, help="Epoch seconds when the runner launched this job")
-    parser.add_argument("--lang", required=False, default=None, choices=["de", "en"], help="Language of the DXF texts (export and run_all)")
+    parser.add_argument("--lang", required=False, default=None, choices=["de", "en"], help="Language of the DXF texts (export and run_all; default: app language)")
     parser.add_argument("--assistant", action="store_true", help="Export started by the AI assistant: a stale cached plan is exported as it is")
     parser.add_argument("--ai-review", required=False, default=None, choices=["0", "1"], help="run_all: switch the automatic AI review off (0) or on (1) for this run (default: AI settings)")
     parser.add_argument("--ai-provider", required=False, default=None, help="run_all: AI provider of the review for this run only (e.g. ollama, claude_code)")
     parser.add_argument("--ai-model", required=False, default=None, help="run_all: AI model of the review for this run only (empty = recommended)")
-    parser.add_argument("--ai-review-fresh", required=False, default=None, choices=["0", "1"], help="run_all: 1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and ignore the review stamp")
+    parser.add_argument("--ai-review-fresh", required=False, default=None, choices=["0", "1", "open"], help="run_all: 1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and ignore the review stamp; open = continue the last review with the elements it left open")
     parser.add_argument("--ai-second-pass", required=False, default=None, choices=["reviewed", "open"], help="run_all: extra pass of a level in the same run: reuse the AI co-decision answers; reviewed = the AI review is done")
     parser.add_argument("--refresh-levels", action="store_true", help="run_all: detect stale storeys again first (improved detection, changed point cloud)")
     args = parser.parse_args()
@@ -1554,6 +1581,10 @@ def main() -> None:
             pass
 
     try:
+        from samcloud.engine.scene_zones import refresh_zones
+
+        if refresh_zones(project_dir):
+            logger.info("The classified cloud was rewritten: split into inside and outside again.")
         if action != "run_all":  # run_all may detect the storeys again first and picks the storey cloud itself
             las_path = _storey_source(project_dir, las_path, level_id)
         if action == "preview":

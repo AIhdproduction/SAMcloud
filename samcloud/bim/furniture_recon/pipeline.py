@@ -202,6 +202,10 @@ def _run_top_for(work: _Work, works: list[_Work], tops: dict[tuple, float]) -> f
     return None if best is None else best[1]
 
 
+_CHAIR_MIN_TOP_M = 0.45
+_BACKED_CHAIRS = ("chair", "stuhl", "office chair", "bürostuhl", "buerostuhl")  # stools and benches may be lower
+
+
 def _apply(work: _Work, model: str, solids: list[Solid], mesh: Mesh | None, fit: dict[str, Any]) -> None:
     item = work.item
     frame = work.frame
@@ -322,8 +326,9 @@ def reconstruct_items(
     tops = _kitchen_tops(works, cloud, descriptors, fine_family, settings, upm)
     for work, descriptor in zip(works, descriptors):
         item = work.item
-        if getattr(item, "mounting", None):
-            # measured by samcloud.bim.room_objects (wall shelf, screen): it only keeps its points from the other items
+        if getattr(item, "mounting", None) or (item.fit or {}).get("measured_by") == "office_furniture":
+            # measured by samcloud.bim.room_objects (wall shelf, screen) or ortho.vector.office_furniture (table, chair):
+            # it only keeps its points from the other items
             report["items"] += 1
             family_report = report["by_family"].setdefault(work.family, {"items": 0, "parametric": 0, "mesh": 0, "footprint": 0})
             family_report["items"] += 1
@@ -417,6 +422,11 @@ def reconstruct_items(
                         fit["before"] = before.as_dict()
         else:
             fit["reason"] = "too few points" if len(points) < settings.min_points else "footprint poorly covered"
+        # the floor-anchored cleaning can cut a sparse chair down to its legs: that is no measured height
+        backed = work.family == "chair" and str(work.item.semantic_label or work.item.label or "").strip().lower() in _BACKED_CHAIRS
+        lowest_top = _CHAIR_MIN_TOP_M if backed else 0.10
+        if accepted and backed and max([s.z1 for s in solids] + ([float(mesh.vertices[:, 2].max())] if mesh is not None else [])) < lowest_top:
+            accepted, fit["reason"] = False, "lower than a seat"
         if accepted:
             fit["model"] = model
             if after is not None:
@@ -439,7 +449,7 @@ def reconstruct_items(
         item.shape_source = "footprint"
         if was_default and len(points) >= 30 and work.family not in ("kitchen_base", "worktop", "kitchen_insert"):
             z_low, z_high = (float(v) for v in np.percentile(points[:, 2], [2, 98]))
-            if z_high >= 0.10:
+            if z_high >= lowest_top:
                 item.z_min = work.frame.z_to_local(z_low if work.hanging and z_low > 0.15 else 0.0)
                 item.z_max = work.frame.z_to_local(z_high)
                 item.z_source = "points"

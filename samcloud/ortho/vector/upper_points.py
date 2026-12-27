@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 import shapely
 from shapely.geometry import LineString, Point, Polygon
+
+
+THIN_M = 0.015  # laser scans are far denser than the clouds the thresholds below were set on
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,12 +50,16 @@ class UpperPointSettings:
     gap_max_ratio: float = 0.15
 
 
-def load_class_points(source: "Path | str | None", frame: Any, floor_z: float, classes: Iterable[int] = (17, 18, 19), min_z: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def load_class_points(source: "Path | str | None", frame: Any, floor_z: float, classes: Iterable[int] = (17, 18, 19), min_z: float = 0.0, las_codes: Sequence[int] | None = None, max_z: float = np.inf) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(local xyz with z above the floor, scalar class, instance id) of the given classes of a classified PLY.
 
-    Empty arrays when the source is not a PLY with ``scalar_class`` (the raster evidence then stays the only source).
+    With ``las_codes`` (the LAS code of every scalar class) a LAS is read as well, the storey cloud of a scan: thinned to
+    :data:`THIN_M` and only from ``min_z`` to ``max_z``.  Empty arrays for any other source (the raster evidence then stays the
+    only source).
     """
     empty = (np.empty((0, 3), np.float64), np.empty(0, np.uint8), np.empty(0, np.uint32))
+    if las_codes is not None and source is not None and Path(source).suffix.lower() in (".las", ".laz") and Path(source).is_file():
+        return _load_las_points(Path(source), frame, float(floor_z), classes, float(min_z), float(max_z), las_codes) or empty
     if source is None or str(source).lower().endswith((".las", ".laz")) or not Path(source).is_file():
         return empty
     try:
@@ -74,6 +81,27 @@ def load_class_points(source: "Path | str | None", frame: Any, floor_z: float, c
     local[:, 2] -= float(floor_z)
     above = local[:, 2] >= float(min_z)
     return local[above], classes_out[above], instance[above]
+
+
+def _load_las_points(source: Path, frame: Any, floor_z: float, classes: Iterable[int], min_z: float, max_z: float, las_codes: Sequence[int]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    from samcloud.dxf.las_source import iter_source_chunks
+
+    scalar = np.zeros(256, dtype=np.uint8)
+    scalar[np.asarray(las_codes, dtype=int)] = np.arange(len(las_codes))
+    wanted, grid = np.asarray(list(classes), dtype=np.uint8), THIN_M * float(frame.scale_factor or 1.0)
+    parts = []
+    for chunk in iter_source_chunks(source, 5_000_000):
+        code = scalar[np.asarray(chunk.classification, dtype=np.uint8)]
+        keep = np.isin(code, wanted)
+        local = np.asarray(frame.to_local(np.column_stack((chunk.x, chunk.y, chunk.z))[keep]), dtype=np.float64).reshape(-1, 3)
+        local[:, 2] -= floor_z
+        inside = (local[:, 2] >= min_z) & (local[:, 2] <= max_z)
+        rows = np.nonzero(keep)[0][inside]
+        local, code = local[inside], code[rows]
+        instance = np.asarray(chunk["instance_id"], dtype=np.uint32)[rows] if "instance_id" in chunk.point_format.dimension_names else np.zeros(len(rows), np.uint32)
+        first = np.unique(np.column_stack((np.floor(local / grid).astype(np.int64), code)), axis=0, return_index=True)[1]
+        parts.append((local[first], code[first], instance[first]))
+    return tuple(np.concatenate(column) for column in zip(*parts, strict=True)) if parts else None  # type: ignore[return-value]
 
 
 def measured_z_band(points: np.ndarray, polygon: Polygon, units_per_metre: float, low_m: float = 1.20, minimum: int = 20, percentiles: tuple[float, float] = (5.0, 95.0)) -> tuple[float, float] | None:

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""The "what matters most in this project" field of the create form and the AI model dialog (samcloud.assistant.focus)."""
+"""The "what matters most" and "what is special" fields of the create form and the AI model dialog
+(samcloud.assistant.focus)."""
 
 from __future__ import annotations
 
@@ -28,6 +29,15 @@ class FocusField:
                 .mark("project-focus-text")
             )
             ui.label(t("assistant.focus.hint")).classes("text-xs sam-muted")
+            ui.label(t("assistant.focus.hints_title")).classes("text-sm font-medium mt-2")
+            self.hints = (
+                ui.textarea(t("assistant.focus.hints_label"), value=str(value.get("hints") or ""),
+                            placeholder=t("assistant.focus.hints_placeholder"))
+                .props(f"outlined stack-label input-style=min-height:9rem counter maxlength={project_focus.MAX_HINTS}")
+                .classes("w-full")
+                .mark("project-focus-hints")
+            )
+            ui.label(t("assistant.focus.hints_hint")).classes("text-xs sam-muted")
 
     @ui.refreshable_method
     def chips(self) -> None:
@@ -62,7 +72,7 @@ class FocusField:
         self.chips.refresh()
 
     def value(self) -> dict[str, Any]:
-        return {"presets": list(self.presets), "text": str(self.text.value or "")}
+        return {"presets": list(self.presets), "text": str(self.text.value or ""), "hints": str(self.hints.value or "")}
 
 
 __all__ = ["FocusField"]

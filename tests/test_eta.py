@@ -211,6 +211,74 @@ def test_rate_profiles_are_kept_apart_per_capture_type(tmp_path: Path) -> None:
     assert RateStore(store_file, profile="panorama_360").rate("dense_stereo") == pytest.approx(69.0)
 
 
+def test_siftgpu_times_never_predict_the_commercial_extractor(tmp_path: Path) -> None:
+    from samcloud.engine.eta import PANORAMA_RATES
+
+    store_file = tmp_path / "rates.json"
+    learned = {"feature_extraction": 0.0090, "matching": 0.00254, "mapping": 0.3}  # as SiftGPU runs left them
+    store_file.write_text(json.dumps({"profiles": {"panorama_360": learned, "camera": {"mapping": 1.0}}}), encoding="utf-8")
+    own = RateStore(store_file, alpha=0.5, profile="panorama_360")
+    assert own.rate("feature_extraction") == PANORAMA_RATES["feature_extraction"] >= 0.4
+    assert own.rate("matching") == PANORAMA_RATES["matching"] == 0.006
+    assert own.rate("mapping") == 0.3  # does not depend on the engine
+
+    own.update("feature_extraction", 60.0, 100.0)
+    own.save()
+    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(0.5)
+    siftgpu = RateStore(store_file, profile="panorama_360", feature_engine="siftgpu")
+    assert (siftgpu.rate("feature_extraction"), siftgpu.rate("matching")) == (0.0090, 0.00254)
+    siftgpu.save()
+    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(0.5)
+    assert json.loads(store_file.read_text(encoding="utf-8"))["profiles"]["camera"] == {"mapping": 1.0}
+
+
+def test_each_depth_model_learns_its_own_time(tmp_path: Path) -> None:
+    from samcloud.engine.eta import PANORAMA_RATES
+
+    store_file = tmp_path / "rates.json"
+    store_file.write_text(json.dumps({"profiles": {"panorama_360": {"depth_prior": 0.146}}}), encoding="utf-8")
+    moge = RateStore(store_file, alpha=0.5, profile="panorama_360", depth_provider="moge2")
+    assert moge.rate("depth_prior") == PANORAMA_RATES["depth_prior"] == 0.65
+    moge.update("depth_prior", 105.0, 100.0)
+    moge.save()
+    assert RateStore(store_file, profile="panorama_360", depth_provider="moge2").rate("depth_prior") == pytest.approx(0.85)
+    assert RateStore(store_file, profile="panorama_360", depth_provider="depth_anything_v2").rate("depth_prior") == 0.146
+
+
+def test_fusion_from_disk_is_planned_longer(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from samcloud.engine.pipeline import _dense_fusion_units
+
+    monkeypatch.setattr("psutil.virtual_memory", lambda: SimpleNamespace(available=100 * 2**30))
+    assert _dense_fusion_units(2778, 1232, "panorama_360") == 2778
+    assert _dense_fusion_units(4626, 1920, "panorama_360") == pytest.approx(4626 * (1920 / 1232) ** 2 * 1.8)
+    assert _dense_fusion_units(300, 3200, "drone_gps") == 300
+
+
+def test_long_360_recordings_plan_and_follow_the_loop_matching() -> None:
+    from argparse import Namespace
+
+    from samcloud.engine.pipeline import _build_estimator
+
+    def plan(images, **extra):
+        args = Namespace(capture_type="panorama_360", class_set="indoor", control_points_mode="none", stop_after_alignment=True,
+                         geometry_refinement="0", **extra)
+        return dict(_build_estimator(args, images, {}, resume=False).plan)
+
+    assert plan(1998)["matching"] == 1998 * 1997 / 2 - 333 * 15
+    assert plan(4626, gpu="0")["matching"] == 4626 * 60
+    units = plan(4626)["matching"]
+    assert units == 771 * 17 * 36 + 771**2 / 2 * 0.25
+    estimator = ProgressEstimator([("matching", units)], RateStore(None, profile="panorama_360"))
+    estimator.start_stage("matching")
+    done = []
+    for line in ("Comparing panorama [771/771]", "x] Processing block [50/100]", "x] Processing batch [1/2]"):
+        assert estimator.parse_line(line)
+        done.append(estimator.current.done_fraction)
+    assert done == pytest.approx([0.1, 0.35, 0.8])
+
+
 def test_panorama_matching_units_skip_pairs_inside_one_panorama() -> None:
     assert stage_units("matching", images=1350, matching="exhaustive", faces_per_frame=6) == 1350 * 1349 / 2 - 225 * 15
     assert stage_units("matching", images=3000, matching="sequential", sequential_overlap=60) == 3000 * 60

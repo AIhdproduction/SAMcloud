@@ -438,6 +438,16 @@ def parse_review_checklist(text: str) -> dict[str, str]:
             if isinstance(value, str) and value.strip() and len(key) <= 32}
 
 
+def parse_review_notes(text: str) -> dict[str, str]:
+    """The ``notes`` field of a ``REVIEW {...}`` line: what the model says it did per project note of the user."""
+    data = _review_json(text)
+    notes = data.get("notes") if isinstance(data, dict) else None
+    if not isinstance(notes, dict):
+        return {}
+    return {str(key): " ".join(value.split())[:240] for key, value in notes.items()
+            if isinstance(value, str) and value.strip()}
+
+
 def parse_review_line(text: str) -> list[dict[str, Any]]:
     """The per-element verdicts of the final ``REVIEW {...}`` line (empty when missing or unreadable)."""
     data = _review_json(text)

@@ -65,6 +65,19 @@ def test_bridge_that_would_cross_a_wall_gets_a_lintel_host(tmp_path: Path) -> No
     assert result.counts["IfcDoor"] == 1
 
 
+def test_an_opening_shortened_at_a_crossing_wall_is_cut_into_its_own_wall() -> None:
+    # the window reaches 25 cm past the end of the front, through the wall that crosses there: no second wall, the front has the hole
+    walls = [_wall("W001", (0, 0), (4.8, 0), 0.06, "exterior"), _wall("W002", (4.9, -0.7), (4.9, 3.0))]
+    scene = build_scene(_plan(walls, [PlanOpening("O001", "window", [4.4, 0.0], 1.3, 0.0, 0.06, sill_m=0.8, head_m=2.3)]))
+    report = scene.derived["samcloud_build"]
+
+    assert report["openings_hosted"] == 1 and report["openings_lintel"] == 0
+    built = {e.tag: key for key, e in scene.elements.items() if type(e).__name__ == "WallElement"}
+    assert sorted(built) == ["W001", "W002"]
+    opening = next(e for e in scene.elements.values() if type(e).__name__ == "OpeningElement")
+    assert opening.params.width == pytest.approx(1.05, abs=0.03)  # 3.75 .. 4.8, the face of the crossing wall
+
+
 def test_perpendicular_axis_trusts_the_host_wall_direction(tmp_path: Path) -> None:
     walls = [_wall("W001", (0, 0), (6, 0)), _wall("W002", (0, 0), (0, 4))]
     plan = _plan(walls, [_door("O001", (3.0, 0.0), 0.9, math.pi / 2)])  # axis vertical, wall horizontal

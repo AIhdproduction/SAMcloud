@@ -3,7 +3,7 @@
     "keep_control_point_inputs": "Passpunkte später neu optimieren können",
     "keep_classification_inputs": "Klassifizierung später neu rechnen können",
     "keep_refinement_inputs": "Geometrie-Verfeinerung später neu rechnen können",
-    "keep_processing_cache": "Schritt 6 (Verbessern & filtern) später schnell neu rechnen können – behält Tiefenkarten, SAM-Bilder und Depth-Anything (braucht viel Speicher)"
+    "keep_processing_cache": "Schritt 6 (Verbessern & filtern) später schnell neu rechnen können – behält Tiefenkarten, SAM-Bilder und geschätzte Tiefe (braucht viel Speicher)"
   },
   "engine": {
     "sam3": "SAM3 – Klassen anpassbar und erweiterbar (Standard)",
@@ -17,8 +17,10 @@
     "legacy": "Älteres Projekt"
   },
   "class_set": {
-    "outdoor": "Aussenbereich",
-    "indoor": "Innenbereich"
+    "auto": "Automatisch",
+    "indoor": "Innen",
+    "outdoor": "Aussen",
+    "both": "Innen und aussen"
   },
   "control_points_mode": {
     "auto": "Automatisch, wenn Passpunkte mit Koordinaten vorhanden",
@@ -42,14 +44,15 @@
   },
   "create": {
     "depth_large": "V2 Large (nicht kommerziell)",
-    "depth_moge2": "MoGe-2",
+    "depth_moge2": "MoGe-2 (empfohlen, kommerziell nutzbar)",
     "depth_small": "V2 Small",
     "title": "Projekt erstellen",
     "ai_title": "KI-Modell",
     "name": "Projektname",
     "name_placeholder": "beispiel-projekt",
     "capture_type": "Aufnahmeart",
-    "class_set": "Semantischer Klassensatz",
+    "class_set": "Umgebung",
+    "scene_auto_hint": "SAMcloud erkennt an den Bildern, ob innen, aussen oder beides aufgenommen wurde, und zeigt alles in einem Modell. Eigene Klassen und das schnelle Modell FlurSeg: Umgebung selbst wählen.",
     "engine": "Klassifizierungsmodell (Aussenbereich)",
     "apriltags": "AprilTags suchen (Massstab)",
     "tag_coordinates": "Tag-Koordinaten (optional)",

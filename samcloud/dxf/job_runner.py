@@ -145,7 +145,7 @@ class DxfJobRunner:
         ai_review: bool | None = None,
         ai_provider: str | None = None,
         ai_model: str | None = None,
-        ai_review_fresh: bool = False,
+        ai_review_fresh: bool | str = False,
         refresh_levels: bool = False,
         ai_second_pass: str | None = None,
     ) -> subprocess.Popen[str]:
@@ -158,7 +158,8 @@ class DxfJobRunner:
         the user's AI settings (the default for the page and the automatic stage). ``ai_provider`` / ``ai_model``
         (run_all only) fix the review's provider / model for this run (``--ai-provider`` / ``--ai-model``); without them
         the project's ``settings.workflow.ai_review`` or the global AI settings decide. ``ai_review_fresh`` (run_all only)
-        passes ``--ai-review-fresh 1``: undo the earlier automatic-review edits first and ignore the review stamp.
+        passes ``--ai-review-fresh 1``: undo the earlier automatic-review edits first and ignore the review stamp
+        ("open": continue the last review with the elements it left open).
         ``refresh_levels`` (run_all only) passes ``--refresh-levels``: detect stale storeys again before the computation.
         ``ai_second_pass`` (run_all only, "reviewed" / "open") passes ``--ai-second-pass``: the automatic export's extra
         pass of a level reuses the AI co-decision answers of the first one and does not repeat a finished review.
@@ -201,7 +202,7 @@ class DxfJobRunner:
         if ai_model is not None and str(action) == "run_all":
             command.extend(["--ai-model", str(ai_model)])
         if ai_review_fresh and str(action) == "run_all":
-            command.extend(["--ai-review-fresh", "1"])
+            command.extend(["--ai-review-fresh", "open" if ai_review_fresh == "open" else "1"])
         if refresh_levels and str(action) == "run_all":
             command.append("--refresh-levels")
         if ai_second_pass and str(action) == "run_all":

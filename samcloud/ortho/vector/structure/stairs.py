@@ -61,6 +61,12 @@ class Stair:
     waist_measured: bool = False
     railings: list[dict[str, Any]] = field(default_factory=list)  # open sides: side (left / right), height_m, measured
     landing: Landing | None = None  # the landing this flight arrives at (between it and the next flight)
+    # a stair that is not straight (samcloud.scan_cad.winding); the keys of samcloud.assistant.edits_stairs in metres
+    shape: str | None = None  # curved | free
+    treads: list[list[list[float]]] = field(default_factory=list)
+    arc: dict[str, Any] | None = None
+    predefined_type: str | None = None
+    sides: dict[str, Any] = field(default_factory=dict)  # left / right (going up): x, y and height of the nosings along the side
 
 
 def _riser_period(z: np.ndarray, low: float, high: float) -> tuple[float, float]:

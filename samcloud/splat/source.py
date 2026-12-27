@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -180,6 +181,30 @@ def read_xyz(path: Path) -> np.ndarray:
 
     vertex = read_ply(path)[0]
     return np.stack([vertex[k] for k in "xyz"], 1).astype(np.float32)
+
+
+def depth_model(project_dir: Path | str) -> str:
+    """Model behind the depth points of the project: ``large`` (not for commercial use), ``small``, ``moge2``, ``unknown`` or
+    "" when only COLMAP's stereo depth was used."""
+    products = Path(project_dir) / "products"
+    try:
+        made = json.loads((products / "dense" / "depth_prior.json").read_text(encoding="utf-8"))
+        if made.get("provider") == "moge2":
+            return "moge2"
+        return "small" if made.get("model") == "small" else "large"
+    except (OSError, ValueError, AttributeError):
+        return "unknown" if any((products / name).is_file() for name in ("depth/depth_points.npz", "dense/depth_fill.json")) else ""
+
+
+def own_depth(project_dir: Path | str, trainer: str) -> bool:
+    """True when the depth points of the project must stay out of a splat of this trainer: it makes its own."""
+    return trainer == "gsplat" and depth_model(project_dir) in ("large", "unknown")
+
+
+def read_stereo_points(project_dir: Path, cameras: Cameras) -> np.ndarray:
+    """Only what COLMAP measured: ``fused.ply`` is never filled from depth estimates, ``classified.ply`` is."""
+    path = cloud_file(project_dir)
+    return read_xyz(path) if path.name.startswith("fused") else cameras.points.astype(np.float32)
 
 
 def read_dense_points(project_dir: Path) -> np.ndarray:

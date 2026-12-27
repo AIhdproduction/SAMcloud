@@ -47,6 +47,7 @@ class PlanPolishSettings:
     barrier_bridge_m: float = 0.30  # two door/window spans closer than this are one opening with a wall stub between them (narrower than any passage)
     wall_slot_m: float = 0.06  # a slot up to 2x this (12 cm) between two wall bodies is closed before the wall cells are found: nobody passes 12 cm (the narrowest door leaves ~0.55 m), it is one wall seen twice (two pieces offset by a few cm of placement noise)
     wall_slot_min_m: float = 0.30  # ... when the slot runs at least this long beside both bodies (a short notch is a corner, not a slot)
+    room_slit_m: float = 0.0  # two rooms of more than ``wall_crack_cell_max_m2`` each that only a slit up to this wide joins (walls that miss each other at a corner) stay two; scans only
     room_step_m: float = 0.30
     # Furniture: rectangle when it covers the footprint well, else a rectilinear outline along the wall axes.
     furniture: bool = True
@@ -200,6 +201,63 @@ def close_wall_slots(walls: Any, half_width: float, min_length: float) -> Any:
         return unary_union([walls, *slots])
     except GEOSException:  # edges a few micrometres apart; the snapped union always works
         return shapely.union_all([walls, *slots], grid_size=1e-6)
+
+
+def close_corner_slits(walls: Any, width: float) -> Any:
+    """``walls`` with everything filled that parts two of their bodies by less than ``width``, also corner to corner."""
+    closed = walls.buffer(width / 2.0).buffer(-width / 2.0)
+    pieces = [piece for piece in _parts(closed.difference(walls)) if isinstance(piece, Polygon) and piece.area > 1e-6 * width * width
+              and len(_parts(walls.intersection(piece.buffer(0.05 * width)))) >= 2]  # the round of a room corner touches one body only
+    return shapely.union_all([walls, *(piece.buffer(0.01 * width) for piece in pieces)]) if pieces else walls
+
+
+ROOM_BEHIND_DOOR_M = 0.8  # a room behind a door is at least this wide everywhere it counts, a cupboard is not
+
+
+def _both_sides(slab: Polygon, upm: float) -> tuple[Any, Any]:
+    """The places in front of and behind the middle of a door (its long sides are the wall faces).  Each lies outside its face:
+    through a thin wall it would reach the room on the other side as well."""
+    corners = np.asarray(slab.minimum_rotated_rectangle.exterior.coords)[:4]
+    if np.linalg.norm(corners[1] - corners[0]) < np.linalg.norm(corners[2] - corners[1]):
+        corners = np.roll(corners, -1, axis=0)
+    out = (corners[0] + corners[1] - corners[2] - corners[3]) / 2.0  # from one face to the other
+    out *= 0.05 * upm / max(float(np.linalg.norm(out)), 1e-9)
+    return Point((corners[0] + corners[1]) / 2.0 + out).buffer(0.045 * upm), Point((corners[2] + corners[3]) / 2.0 - out).buffer(0.045 * upm)
+
+
+def split_rooms_at_walls(rooms: list[Polygon], wall_bodies: Iterable[Polygon], doors: Iterable[Any], units_per_metre: float, settings: PlanPolishSettings,
+                         windows: Iterable[Any] = ()) -> list[Polygon]:
+    """``rooms``; one that walls, doors (``doors``, ``windows``: their slabs) and slits of at most ``room_slit_m`` part into two or
+    more large pieces becomes these pieces.  A small piece counts like a large one when a door leads from it into another (a bath
+    beside a hall).  What the walls close off between large pieces (a shaft) is a piece of its own, a smaller scrap goes to the piece
+    it touches most."""
+    upm = max(float(units_per_metre), 1e-9)
+    bodies = [body for body in wall_bodies if not body.is_empty]
+    if settings.room_slit_m <= 0.0 or not bodies:
+        return rooms
+    doors = list(doors)
+    closed = close_corner_slits(unary_union([*bodies, *doors, *windows]), settings.room_slit_m * upm)
+    ways = [_both_sides(door, upm) for door in doors]
+    output: list[Polygon] = []
+    for room in rooms:
+        pieces = [piece for piece in _parts(room.difference(closed)) if isinstance(piece, Polygon)]
+        own = [piece for piece in pieces if piece.area >= settings.room_min_area_m2 * upm * upm]
+        if sum(piece.area > settings.wall_crack_cell_max_m2 * upm * upm for piece in pieces) < 2:
+            roomy = [piece for piece in own if not piece.buffer(-ROOM_BEHIND_DOOR_M / 2 * upm).is_empty]  # no cupboard, no reveal
+            behind = {index for way in ways if len(sides := {next((index for index, piece in enumerate(roomy) if piece.intersects(end)), -1) for end in way} - {-1}) > 1 for index in sides}
+            own = [piece for index, piece in enumerate(roomy) if index in behind]
+            if not own:
+                output.append(room)
+                continue
+        for scrap in _parts(room.difference(unary_union([*own, *bodies]))):  # with the door reveals and the slits
+            if isinstance(scrap, Polygon) and scrap.area > 1e-4 * upm * upm:
+                touching = [piece.buffer(0.01 * upm).intersection(scrap).area for piece in own]
+                best = touching.index(max(touching))
+                joined = unary_union([own[best], scrap])
+                if isinstance(joined, Polygon):
+                    own[best] = joined
+        output += own
+    return output
 
 
 def rooms_from_wall_cells(

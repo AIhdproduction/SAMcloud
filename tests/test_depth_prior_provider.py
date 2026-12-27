@@ -74,7 +74,7 @@ def _write_cache(dense: Path, provider: str, model: str, normals: bool) -> None:
         (dense / "depth_normals").mkdir(parents=True, exist_ok=True)
         np.save(dense / "depth_normals" / "a.png.npy", np.zeros((2, 2, 3), np.float16))
     (dense / "depth_prior.json").write_text(
-        json.dumps({"provider": provider, "model": model, "normals": normals}),
+        json.dumps({"provider": provider, "model": model, "tokens": list(dp.MOGE2_TOKENS), "normals": normals}),
         encoding="utf-8",
     )
 
@@ -82,15 +82,15 @@ def _write_cache(dense: Path, provider: str, model: str, normals: bool) -> None:
 # ------------------------------------------------------------------ defaults and config selection
 
 
-def test_default_config_and_defaults_select_non_commercial_large() -> None:
+def test_default_config_and_defaults_select_moge2() -> None:
     config = load_global_config("colmap.yml")["depth_prior"]
     for settings in (config, dp.DEFAULTS):
-        assert settings["usage"] == "non_commercial"
+        assert settings["usage"] == "commercial"
         assert settings["commercial_model"] == "moge2"
-        assert dp.resolve_depth_model(settings) == ("depth_anything_v2", "large")
+        assert dp.resolve_depth_model(settings) == ("moge2", "large")
         assert settings["normals"] is False
     resolved = pipeline._depth_prior_settings(_args())
-    assert (resolved["provider"], resolved["model"]) == ("depth_anything_v2", "large")
+    assert (resolved["provider"], resolved["model"]) == ("moge2", "large")
 
 
 @pytest.mark.parametrize(("usage", "commercial", "project_usage", "override", "expected"), [
@@ -141,7 +141,9 @@ def test_cli_rejects_unsupported_choices(option) -> None:
 
 
 @pytest.mark.parametrize(("refinement", "expected"), [
-    ({}, ("depth_anything_v2", "large")),
+    ({}, ("moge2", "large")),
+    ({"depth_model": "large"}, ("depth_anything_v2", "large")),
+    ({"depth_model": "large", "depth_usage": "non_commercial"}, ("depth_anything_v2", "large")),
     ({"depth_model": "auto", "depth_usage": "commercial"}, ("moge2", "large")),
     ({"depth_model": "small"}, ("depth_anything_v2", "small")),
     ({"depth_model": "moge2", "depth_usage": "commercial"}, ("moge2", "large")),
@@ -284,7 +286,7 @@ def test_normals_requested_but_unsupported_writes_nothing(tmp_path: Path) -> Non
     assert report["normals"] is False and report["normals_views"] == 0
     assert estimator.normal_calls == 0
     # A depth-only cache is still reusable when normals were requested but the provider has no head.
-    assert dp.prior_cache_matches(dense, _settings(normals=True))
+    assert dp.prior_cache_matches(dense, _settings(provider="depth_anything_v2", model="large", normals=True))
 
 
 @pytest.mark.parametrize("old", ["base", "depth_anything_v3"])

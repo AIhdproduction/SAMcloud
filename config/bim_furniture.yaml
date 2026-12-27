@@ -53,6 +53,7 @@ classes:
   ceiling_proxy:    {ifc_class: IfcBuildingElementProxy, predefined_type: USERDEFINED, object_type: CeilingObject, colour: [0.60, 0.60, 0.62]}
   radiator:         {ifc_class: IfcSpaceHeater, predefined_type: RADIATOR, colour: [0.92, 0.92, 0.92]}
   proxy:            {ifc_class: IfcBuildingElementProxy, predefined_type: NOTDEFINED, colour: [0.65, 0.65, 0.65]}
+  furniture:        {ifc_class: IfcFurniture, predefined_type: NOTDEFINED, colour: [0.65, 0.65, 0.65]}  # class furniture, kind unknown
   # pet furniture is furniture (IfcFurniture, user-defined type); an indoor plant has no IFC4 class -> typed proxy
   cat_tree:         {ifc_class: IfcFurniture, predefined_type: USERDEFINED, object_type: CatTree, colour: [0.62, 0.52, 0.42]}
   plant:            {ifc_class: IfcBuildingElementProxy, predefined_type: USERDEFINED, object_type: Plant, colour: [0.35, 0.55, 0.30]}
@@ -84,6 +85,8 @@ by_catalogue_kind:
   niche: proxy
 
 by_label:
+  furniture: furniture
+  möbel: furniture
   # chairs
   chair: chair
   stuhl: chair

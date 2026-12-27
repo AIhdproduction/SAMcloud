@@ -1,4 +1,22 @@
 {
+  "depth_model_missing": "Ohne Tiefenmodell gerechnet: Decken und glatte Wände können Lücken haben.",
+  "depth_model_cause": {
+    "weights": "Grund: Die Modelldatei fehlt. setup.bat lädt sie herunter.",
+    "package": "Grund: Das Programmpaket des Modells fehlt. setup.bat installiert es.",
+    "error": "Grund: Das Modell brach mit einem Fehler ab, Einzelheiten im Protokoll."
+  },
+  "wrong_places": "{count} Panoramen des Videos passen nicht zum Weg der Kamera und wurden nicht korrigiert. Bitte prüfen, ob dort ein Raum doppelt oder auf dem falschen Stockwerk liegt.",
+  "licence": {
+    "commercial": "Lizenz der Kette: kommerziell nutzbar",
+    "not_commercial": "Lizenz der Kette: nicht kommerziell nutzbar",
+    "commercial_hint": "Alle verwendeten Programme und Modelle erlauben die kommerzielle Nutzung (Pflichten siehe docs/licences.md).",
+    "reason": {
+      "siftgpu": "SiftGPU für die Ausrichtung (nur Ausbildung und Forschung)",
+      "features_unrecorded": "Herkunft der Ausrichtung nicht vermerkt: älterer Lauf mit SiftGPU (nur Ausbildung und Forschung) oder abgebrochener Lauf",
+      "depth_large": "Tiefenmodell Depth Anything V2 Large (CC-BY-NC-4.0)",
+      "splat": "Splat mit einem Programm nur für nicht kommerzielle Nutzung"
+    }
+  },
   "title_empty": "Bereit für die nächste Rekonstruktion?",
   "workspace": {
     "drop_title": "Drohnenbilder oder eine 360°-Quelle hier ablegen",

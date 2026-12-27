@@ -25,7 +25,6 @@ import threading
 import time
 import traceback
 
-import numpy as np
 
 from samcloud.acquisition.scan import PYE57_MISSING, check_scan, is_scan, pye57_missing
 from samcloud.engine.eta import ProgressEstimator, RateStore
@@ -43,6 +42,8 @@ from .status import STATE, read_json as _read
 # Raise it when the classifier, the rules or the transfer give other results: finished projects are then classified again
 # from the stored SAM evidence, which has its own version in ``classify``.
 RESULTS_VERSION = 1
+# Raise it when the drawings of a scan with storeys get other content: a finished project is then drawn again from its classified cloud.
+DRAWINGS_VERSION = 2  # 2: openings the panoramas show
 BEAT = 30  # seconds between two updates of progress.json while a step has nothing to count
 # Share of the classification at the end of its phases: SAM3 takes hours on the GPU, the rest is CPU time.
 PHASES = {"sam3": .9, "movers": .91, "cells": .92, "visibility and zones": .93, "votes": .975, "rules": .977,
@@ -213,6 +214,9 @@ class ScanRun:
         self.estimator.replan([("scan_import", points), ("classification", self.tiles), ("scan_cloud", points),
                                ("scan_images", images), ("scan_full", points)])
 
+        from samcloud.dxf.ai_review import announce
+
+        announce(self.project, lambda text: print(f"[scan] {text}", flush=True))
         self._begin("scan_import")
         self._stage("Scan scenes", [[_stamp(f) for f in self.files], self.scan["mode"], self.scan["scene"],
                                     self.scan["stations"]],
@@ -467,7 +471,7 @@ class ScanRun:
                                  finished=[name for name, done in parts.items() if done],
                                  failed=[name for name, done in parts.items() if not done])
 
-        self._stage("DXF/IFC", None, [], cad, optional=True)
+        self._stage("DXF/IFC", DRAWINGS_VERSION if class_set != "outdoor" else None, [], cad, optional=True)
         drawn = self.state["stages"]["DXF/IFC"]
         if class_set == "indoor" and (drawn["done"] or drawn.get("finished")):  # never review only old drawings
             self._stage("AI review", [self._workflow().get("ai_review"), written()], [], self._ai_review, optional=True)
@@ -502,32 +506,10 @@ class ScanRun:
         _add_warning(self.project, "; ".join(problems))
 
     def _site_drawing(self) -> None:
-        """The site plan of the outdoor zone beside the storey plans. It is made in the turned frame of the storeys."""
-        import ezdxf
-        from ezdxf import transform
-        from ezdxf.math import Matrix44
+        """The site plan with the building beside the storey plans, the surroundings on the ground floor plan."""
+        from samcloud.scan_cad.drawing import write_site_drawings
 
-        from samcloud.dxf.state import load_state
-        from samcloud.dxf.writer import sanitize_dxf_name
-        from samcloud.pointcloud.georeference import local_scan_origin
-        from samcloud.scan_cad.run import plan_frame
-
-        sources = sorted((self.products / "scan_cad" / "outdoor" / "products" / "dxf" / "export").glob("*_clean.dxf"))
-        if not sources:
-            return
-        document = ezdxf.readfile(sources[0])
-        if load_state(self.project).view.get("coordinates") == "original":
-            frame, origin = plan_frame(self.project, self.classified.with_suffix(".las")), local_scan_origin(self.project)
-            shift = frame.origin + (0. if origin is None else origin)
-            matrix = np.eye(4)
-            matrix[:3, :3], matrix[3, :3] = frame.rotation, shift  # ezdxf multiplies row vectors, like Frame.to_original
-            log = transform.inplace(document.modelspace(), Matrix44(matrix.ravel()))
-            if len(log):
-                print(f"WARNING: {len(log)} elements of the site plan could not be moved to real coordinates: "
-                      f"{log.messages()[0]}", flush=True)
-        target = self.products / "dxf" / "export" / f"{sanitize_dxf_name(self.project.name)}_Site_clean.dxf"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        document.saveas(target)
+        write_site_drawings(self.project)
 
     def _ai_review(self) -> bool:
         """The review step of the normal storey job; its finished steps are not repeated. False: switched off."""
