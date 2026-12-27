@@ -18,10 +18,10 @@ VIEWER = ROOT / "samcloud" / "viewer" / "splat_viewer"
 VIEW = "(() => { const v = splatPage.navigation.view; return [...v.position.toArray(), v.yaw, v.pitch]; })()"
 
 
-def _write_room(path: Path, hedge: bool = False) -> int:
-    """A closed 8 x 6 x 3 m box of round grey splats as a 3DGS PLY; ``hedge``: a dense wall across it at x = 4.5."""
+def _write_room(path: Path, hedge: bool = False, height: float = 3.0) -> int:
+    """A closed 8 x 6 x 3 m (``height``) box of round grey splats as a 3DGS PLY; ``hedge``: a dense wall across it at x = 4.5."""
     rng = np.random.default_rng(1)
-    size, points = np.array([8.0, 6.0, 3.0]), rng.random((6000, 3))
+    size, points = np.array([8.0, 6.0, height]), rng.random((6000, 3))
     wall = rng.integers(0, 3, len(points))
     points[np.arange(len(points)), wall] = rng.integers(0, 2, len(points))
     if hedge:
@@ -135,6 +135,16 @@ def test_photos_from_the_air_start_there_and_eye_level_follows_the_ground(site: 
         page.js("splatPage.navigation.release('KeyW')")
         assert page.js(VIEW)[2] > 3.2
 
+        meta["ground"] = [[x, 3, 20, 0.2 * x] for x in (-22, -7, 8, 23)]  # captures 15 m apart: a slope, no steps between them
+        path.write_text(json.dumps(meta), encoding="utf-8")
+        page.open("viewer/index.html?base=../data&lang=en&again=1", 1000, 700)
+        page.wait("document.body?.dataset.ready === 'fine'")
+        page.js("document.querySelector('[data-mode=eye]').click()")
+        page.wait(f"{VIEW}[4] === 0 && {VIEW}[2] < 10")
+        heights = np.array(page.js("""(() => { const nav = splatPage.navigation, out = []; nav.goTo({ position: nav.view.position.clone().set(-7, 3, 0.2), yaw: -Math.PI / 2, pitch: 0 });
+          for (let n = 0; n < 650; n++) { nav.press('KeyW'); nav.update(1 / 60); nav.release('KeyW'); out.push(nav.view.position.z); } return out; })()"""))
+        assert heights[-1] - heights[0] > 2.8 and np.diff(heights).max() < 0.025  # 2.3 cm forward per frame
+
 
 @pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
 def test_eye_level_stays_where_the_photos_show_something(site: Path, tmp_path: Path):
@@ -167,6 +177,47 @@ def test_eye_level_stays_where_the_photos_show_something(site: Path, tmp_path: P
         page.open("viewer/index.html?base=../data&lang=en&again=1", 1000, 700)
         page.wait("document.body?.dataset.ready === 'fine'")
         assert walk(4.3, 5.6, east, 0.5)[0] < 4.6
+        assert not page.errors
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_eye_level_is_steady_on_a_floor_and_smooth_on_stairs(site: Path, tmp_path: Path):
+    _write_room(site / "data/web/fine.ply", height=6.0)
+    rng, path = np.random.default_rng(3), site / "data/splat_meta.json"
+    ground = [[x, y, -0.1 if x > 6 else 0.0] for x in np.arange(0.5, 8, 1.4) for y in np.arange(0.5, 4.5, 1.4)]  # 0.1 m less on the balcony
+    lower = len(ground)
+    ground += [[1 + s / 4, 5.4, 2.8 * s / 16] for s in range(17)]  # stairs along the wall
+    ground += [[x / 4, y / 4, 2.8] for x in range(10, 31) for y in range(2, 23) if x > 20 or y < 15]  # the upper floor above room and balcony
+    # held high below and low above: how high the camera was says nothing about the storey
+    held = [rng.uniform(1.0, 2.2) if n < lower else rng.uniform(0.2, 0.5) for n in range(len(ground))]
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["files"]["fine"].pop("bytes")
+    meta |= {"units_per_metre": 1.0, "bounds": {"min": [0, 0, -0.2], "max": [8, 6, 6]}, "ground": [[float(x), float(y), z + h, z] for (x, y, z), h in zip(ground, held)]}
+    path.write_text(json.dumps(meta), encoding="utf-8")
+
+    def walk(points: list[tuple[float, float]], z: float | None = None) -> np.ndarray:
+        """Heights of every frame on the way along ``points``."""
+        if z is not None:
+            page.js(f"splatPage.navigation.goTo({{ position: splatPage.meta.starts[0].position.clone().set({points[0][0]}, {points[0][1]}, {z}), yaw: 0, pitch: 0 }})")
+        return np.array(page.js(f"""(() => {{ const nav = splatPage.navigation, out = [];
+          for (const [x, y] of {json.dumps(points)}) for (let n = 0; n < 1500; n++) {{
+            const p = nav.view.position, d = Math.hypot(x - p.x, y - p.y);
+            if (d < 0.02) break;
+            nav.view.yaw = Math.atan2(p.x - x, y - p.y); nav.press('KeyW'); nav.update(Math.min(1 / 60, d / 1.4)); nav.release('KeyW');
+            out.push(nav.view.position.z); }}
+          return out; }})()"""))
+
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 1000, 700)
+        page.wait("document.body?.dataset.ready === 'fine'")
+        room = walk([(0.7, 0.7), (3.6, 0.9), (0.9, 2.6), (3.6, 2.5), (0.8, 1.1), (2.6, 2.6), (3.3, 0.6)], 1.6)
+        assert len(room) > 500 and np.ptp(room) == 0 and room[0] == 1.6  # exactly the same height, however the camera was held
+        balcony = walk([(3.3, 0.6), (4.5, 2), (7.4, 2)])
+        assert balcony[-1] == pytest.approx(1.5, abs=0.04) and np.abs(np.diff(balcony)).max() < 0.005 and np.maximum(np.diff(balcony), 0).sum() < 0.001
+        up = walk([(1.0, 5.2), (5.2, 5.4), (7, 5), (7, 1)], 1.6)
+        assert up[-1] == pytest.approx(4.4, abs=0.01) and np.abs(np.diff(up)).max() < 0.05  # 2.3 cm per frame forward
+        down = walk([(7, 5), (5.2, 5.4), (1.0, 5.2), (1.5, 1)])
+        assert down[-1] == pytest.approx(1.6, abs=0.01) and np.abs(np.diff(down)).max() < 0.05
         assert not page.errors
 
 
