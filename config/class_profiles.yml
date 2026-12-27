@@ -590,6 +590,7 @@ level_fill:
   max_through: 6.0             # rays passing behind the level per ray ending on it (stair eye, shaft, gallery)
   view_height_m: 3.5
   view_range_m: 12.0
+  ceiling_reach_m: 0.3         # floor is only filled below a measured ceiling, at most this far aside (no terrace, no yard)
   blockers: [wall, window, door]
 
 # Points seen THROUGH windows to the outside (scenery, reflections) float outside the building. Per camera

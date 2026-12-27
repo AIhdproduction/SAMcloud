@@ -123,7 +123,17 @@ def test_nothing_is_added_outside_behind_the_glass(scene, filled) -> None:
     assert filled[0]["xyz"][:, 2].min() >= 0.0  # the terrain seen from the room, also by the camera close to the floor
     open_front = scene["labels"] != WINDOW
     added = _fill(scene, xyz=scene["xyz"][open_front], labels=scene["labels"][open_front])[0]["xyz"]
-    assert added[:, 1].max() > 5.0  # without the glass front it is one floor
+    assert added[:, 1].max() < 4.35  # glass nobody recognised or an open gate: no ceiling was measured above the terrace
+    roofed = {name: np.concatenate((values, extra)) for (name, values), extra in zip(
+        scene["evidence"].items(), (_sheet(0, 8, 4, 6, CEILING_Z, 0.015), np.full(533 * 133, CEILING), np.full(533 * 133, 5)))}
+    added = _fill(scene, xyz=scene["xyz"][open_front], labels=scene["labels"][open_front], evidence=roofed)[0]["xyz"]
+    assert added[:, 1].max() > 5.0  # below a roof it is one floor: the ceiling alone made the difference
+
+
+def test_a_hole_in_floor_and_ceiling_at_the_same_place_is_still_closed(scene) -> None:
+    bare = (scene["labels"] == CEILING) & _box(scene["xyz"], *HOLES["glossy"])
+    added = _fill(scene, xyz=scene["xyz"][~bare], labels=scene["labels"][~bare])[0]
+    assert _share(added["xyz"][added["labels"] == FLOOR], HOLES["glossy"]) > 0.98
 
 
 def test_existing_surface_gets_no_second_layer(scene) -> None:
@@ -227,7 +237,10 @@ def test_finished_project_is_filled_once_and_keeps_its_old_cloud(tmp_path, scene
     assert (backup / "classified.ply").read_bytes() == old_bytes and (backup / "classified_scores.npz.gz").is_file()
     metrics = json.loads((project / "reports" / "run_metrics.json").read_text(encoding="utf-8"))
     assert metrics["classified_points"] == len(after) and metrics["settings"]["level_fill"]["added_points"] == size
+    section = metrics["settings"]["level_fill"]
+    assert section["points"] == len(before) and section["final_points"] == len(after)
     first = _files(project)
+    assert not [name for name in first if ".level_" in name or lf.SWAP_NAME in name]
     assert lf.main(["--project", str(project)]) == 0
     assert _files(project) == first  # the second run changes no file
 
@@ -264,11 +277,186 @@ def test_audit_errors_and_old_results_leave_the_project_alone(tmp_path, scene, c
         lf.fill_project(project, lf.parse_settings(None), log=None)
 
 
+def _content(root: Path) -> dict[str, bytes]:
+    return {name: data for name, (data, _) in _files(root).items()}
+
+
+def _consistent(project: Path) -> int:
+    classified = project / "products" / "classified"
+    cloud, scores = read_cloud(classified / "classified.ply"), read_npz(classified / "classified_scores.npz.gz")
+    assert len(scores["top1_class"]) == len(cloud) and np.array_equal(scores["top1_class"], cloud["scalar_class"])
+    assert not [name for name in _files(project) if ".level_" in name or lf.SWAP_NAME in name]
+    return len(cloud)
+
+
+def _break_replace(patch, name: str, error: BaseException, times: int = 1) -> None:
+    """``os.replace`` fails when it brings the new version of ``name``."""
+    real, left = lf.os.replace, [times]
+
+    def replace(source, target):
+        if Path(target).name == name and left[0]:
+            left[0] -= 1
+            raise error
+        return real(source, target)
+
+    patch.setattr(lf.os, "replace", replace)
+
+
+@pytest.mark.parametrize("name", ["classified.ply", "classified_scores.npz.gz", lf.REPORT_NAME])
+@pytest.mark.parametrize("error", [PermissionError("open in the viewer"), KeyboardInterrupt()])
+def test_a_failed_exchange_puts_every_file_back(tmp_path, scene, cameras, monkeypatch, name, error) -> None:
+    project = _project(tmp_path / "p", scene)
+    before = _content(project)
+    with monkeypatch.context() as patch:
+        _break_replace(patch, name, error)
+        with pytest.raises((lf.LevelFillError, KeyboardInterrupt)) as caught:
+            lf.fill_project(project, lf.parse_settings(None), log=None)
+    if isinstance(error, Exception):
+        assert "both are as before" in str(caught.value)
+    assert _content(project) == before  # nothing half, no temporary file, no backup of nothing
+    assert lf.fill_project(project, lf.parse_settings(None), log=None)["added_points"] > 0
+    assert _consistent(project) > len(scene["labels"])
+
+
+CRASH = """
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+import numpy as np
+from samcloud.colmap import plane_fill
+from samcloud.engine import level_fill as lf
+project, name = Path(sys.argv[1]), sys.argv[2]
+views = [SimpleNamespace(center=row) for row in np.load(project / "cameras.npy")]
+plane_fill.load_views = lambda _path: views
+real = os.replace
+def replace(source, target):
+    real(source, target)
+    if Path(target).name == name:
+        os._exit(9)  # the machine goes down right after this file
+os.replace = replace
+lf.fill_project(project, lf.parse_settings(None), log=None)
+"""
+
+
+@pytest.mark.parametrize("name, completed", [("classified.ply", False), ("classified_scores.npz.gz", False),
+                                             (lf.REPORT_NAME, True), (lf.SWAP_NAME, False)])
+def test_the_next_start_repairs_a_crash_in_the_middle(tmp_path, scene, cameras, name, completed) -> None:
+    import subprocess
+    import sys
+
+    project = _project(tmp_path / "p", scene)
+    np.save(project / "cameras.npy", scene["cameras"])
+    old = (project / "products" / "classified" / "classified.ply").read_bytes()
+    result = subprocess.run([sys.executable, "-c", CRASH, str(project), name], cwd=Path(lf.__file__).parents[2])
+    assert result.returncode == 9
+    folder = project / "products" / "classified"
+    assert (folder / lf.SWAP_NAME).is_file()
+    with pytest.raises(lf.LevelFillError, match="without --mode audit"):  # audit writes nothing, it says what is wrong
+        lf.fill_project(project, lf.parse_settings(None), mode="audit", log=None)
+    messages: list[str] = []
+    report = lf.fill_project(project, lf.parse_settings(None), log=messages.append)
+    assert (report["added_points"] == 0) is completed and any("restored" in text for text in messages) is not completed
+    points = _consistent(project)
+    metrics = json.loads((project / "reports" / "run_metrics.json").read_text(encoding="utf-8"))
+    assert metrics["classified_points"] == points == metrics["settings"]["level_fill"]["final_points"]
+    assert (folder / lf.BACKUP_DIR / "classified.ply").read_bytes() == old
+    assert not (folder / f"{lf.BACKUP_DIR}_2").exists()
+
+
+def test_a_cloud_written_after_the_crash_is_never_rolled_back(tmp_path, scene, cameras) -> None:
+    project = _project(tmp_path / "p", scene)
+    folder = project / "products" / "classified"
+    old = folder / ".classified.level_999999999_x.ply"
+    old.write_bytes(b"cloud of an older run")
+    record = {"pid": 999999999, "started": 0.0, "backup": lf.BACKUP_DIR, "files": [
+        {"target": "classified.ply", "new": "gone.ply", "old": old.name, "keep": True, "before": [21, 1], "after": [22, 2]}]}
+    (folder / lf.SWAP_NAME).write_text(json.dumps(record), encoding="utf-8")
+    cloud = (folder / "classified.ply").read_bytes()
+    assert lf.fill_project(project, lf.parse_settings(None), log=None)["added_points"] > 0
+    _consistent(project)
+    assert (folder / lf.BACKUP_DIR / "classified.ply").read_bytes() == cloud
+
+
+def test_old_files_that_cannot_be_put_back_are_named_and_restored_later(tmp_path, scene, cameras, monkeypatch) -> None:
+    project = _project(tmp_path / "p", scene)
+    real, calls = lf.os.replace, []
+
+    def replace(source, target):
+        calls.append(Path(target).name)
+        if Path(target).name == "classified_scores.npz.gz" or calls.count("classified.ply") > 1:
+            raise PermissionError("locked")
+        return real(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lf.os, "replace", replace)
+        with pytest.raises(lf.LevelFillError, match="do not match until the next start"):
+            lf.fill_project(project, lf.parse_settings(None), log=None)
+    assert lf.fill_project(project, lf.parse_settings(None), log=None)["added_points"] > 0
+    _consistent(project)
+
+
+def test_counters_that_could_not_be_written_are_caught_up(tmp_path, scene, cameras, monkeypatch) -> None:
+    project = _project(tmp_path / "p", scene)
+    path = project / "reports" / "run_metrics.json"
+    with monkeypatch.context() as patch:
+        _break_replace(patch, "run_metrics.json", PermissionError("locked"))
+        with pytest.raises(lf.LevelFillError, match="same command again"):
+            lf.fill_project(project, lf.parse_settings(None), log=None)
+    points = _consistent(project)
+    assert json.loads(path.read_text(encoding="utf-8"))["classified_points"] == len(scene["labels"])
+    assert lf.fill_project(project, lf.parse_settings(None), log=None)["added_points"] == 0
+    data = json.loads(path.read_text(encoding="utf-8"))
+    section = data["settings"]["level_fill"]
+    assert data["classified_points"] == points == section["final_points"]
+    assert section["points"] == len(scene["labels"]) and section["added_points"] == points - len(scene["labels"])
+    assert data["classified_coverage_percent"] == pytest.approx((points - 100) / points * 100)
+    files = _files(project)
+    lf.fill_project(project, lf.parse_settings(None), log=None)
+    assert _files(project) == files
+
+
+@pytest.mark.parametrize("damage", ["missing", "cut", "empty", "arrays"])
+def test_without_free_space_nothing_is_filled_and_the_run_says_so(tmp_path, scene, cameras, damage) -> None:
+    project = _project(tmp_path / "p", scene)
+    path = project / "products" / "depth" / "free_space.npz"
+    if damage == "missing":
+        path = path.rename(path.with_suffix(".away"))
+    elif damage == "cut":
+        path.write_bytes(path.read_bytes()[:500])
+    elif damage == "empty":
+        np.savez(path, origin=np.zeros(3), voxel_m=0.05, indices=np.empty((0, 3), int), through=[], ending=[])
+    else:
+        np.savez(path, origin=np.zeros(3), voxel_m=0.05)
+    before = _files(project)
+    with pytest.raises(SystemExit, match="free_space.npz.*stair eye.*nothing was filled"):
+        lf.main(["--project", str(project)])
+    assert _files(project) == before
+
+
 def test_settings_are_checked_and_the_shipped_section_is_on() -> None:
     assert lf.load_settings() == lf.parse_settings(None)
     for wrong in ({"cell": 1}, {"enabled": 1}, {"mode": "off"}, {"support_m": -1}, {"blockers": "wall"}, {"cell_m": 0}):
         with pytest.raises(lf.LevelFillError):
             lf.parse_settings(wrong)
+
+
+def test_the_pipeline_step_keeps_both_files_when_the_exchange_fails(tmp_path, scene, cameras, monkeypatch, capsys) -> None:
+    from samcloud.engine import pipeline
+
+    project = _project(tmp_path / "p", scene, packed=False)
+    products = project / "products"
+    cloud, scores = products / "classified" / "classified.ply", products / "classified" / "classified_scores.npz"
+    planes = json.loads((products / "dense" / "surface_fusion.json").read_text(encoding="utf-8"))
+    summary = SimpleNamespace(settings={"surface_fusion": planes, "depth_evidence": {"written": True}},
+                              report_dir=project / "reports", record_stage=lambda *_args: None)
+    before = _content(project)
+    with monkeypatch.context() as patch:
+        _break_replace(patch, "classified_scores.npz", PermissionError("locked"))
+        pipeline._level_fill_stage(SimpleNamespace(class_set="indoor", classes_json=None), scores, cloud, summary, None,
+                                   products, products / "dense")
+    assert _content(project) == before
+    assert "both are as before" in summary.settings["level_fill"]["error"]
+    assert "Level fill failed" in capsys.readouterr().out
 
 
 def test_pipeline_uses_only_evidence_of_this_run_and_fills_before_the_window_filter(tmp_path, scene, cameras) -> None:

@@ -12,9 +12,12 @@ usual point density, in every 5 cm cell for which all of this holds:
 * the cell is part of a surface the cloud already has a piece of, not of a speck, a thin line or an island,
 * the cameras do not look through the cell (``free_space.npz``: stair eyes, shafts, galleries),
 * a camera standing over this floor (under this ceiling) sees the cell without a wall, window or door in between
-  (nothing outside behind glass, no terrain below the windows).
+  (nothing outside behind glass, no terrain below the windows),
+* a floor cell lies below a measured ceiling (no terrace behind glass nobody recognised, no yard behind an open gate).
 
 Existing points are never changed, moved or removed; new points are appended. A second run adds nothing.
+Cloud, scores and report are exchanged together: a failure puts the old files back, and after a crash the next start
+does (``_repair``). Without readable free space nothing is filled, a stair eye could not be told from a hole.
 
     python -m samcloud.engine.level_fill --project <project> [--mode audit] [--out-dir <dir>]
 """
@@ -26,6 +29,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -37,6 +41,7 @@ import numpy as np
 SECTION = "level_fill"
 REPORT_NAME = "level_fill.json"
 BACKUP_DIR = "before_level_fill"
+SWAP_NAME = "level_fill_swap.json"  # exists only while the files are exchanged (or after a crash in that moment)
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
     "mode": "apply",
@@ -52,6 +57,7 @@ DEFAULTS: dict[str, Any] = {
     "max_through": 6.0,         # ... per ray ending on it
     "view_height_m": 3.5,       # cameras up to this far above a floor / below a ceiling
     "view_range_m": 12.0,
+    "ceiling_reach_m": 0.3,     # a floor cell needs a measured ceiling above it, at most this far aside
     "blockers": ["wall", "window", "door"],
 }
 _MODES = ("apply", "audit")
@@ -203,6 +209,17 @@ def missing_level_points(
     found: list[tuple[np.ndarray, ...]] = []
     records: list[dict[str, Any]] = []
 
+    # everything seen of a ceiling: the evidence too, else a hole in the ceiling would keep the one in the floor open
+    overhead = {class_id for kind, class_id, _ in levels if kind == "ceiling"}
+    seen_ceiling = np.isin(evidence["class_id"], list(overhead)) & (evidence["n_views"] >= settings["min_views"])
+    seen_ceiling, own_ceiling = evidence["xyz"][seen_ceiling], xyz[np.isin(labels, list(overhead))]
+
+    def below_ceiling(height: float) -> np.ndarray:
+        roof = grid.count(own_ceiling[own_ceiling[:, 2] > height + 1.5]) >= MIN_POINTS
+        # filled points lie within support_m of their evidence: the lower limit keeps a second run the same
+        roof |= grid.count(seen_ceiling[seen_ceiling[:, 2] > height + 1.5 - settings["support_m"]]) >= settings["min_evidence"]
+        return ndimage.distance_transform_edt(~roof) * size <= settings["ceiling_reach_m"] if roof.any() else roof
+
     def on(height: float, class_id: int, tolerance: float) -> np.ndarray:
         return (labels == class_id) & (np.abs(xyz[:, 2] - height) <= tolerance)
 
@@ -269,7 +286,8 @@ def missing_level_points(
         # up to the wall face, never into the piece on its other side: that piece would count as filled in a second run
         kept |= (pieces == 0) & ndimage.binary_dilation(kept, np.ones((3, 3), dtype=bool), iterations=2)
         surface &= kept
-        fill = hole & surface & ~see_through & in_view
+        inside = below_ceiling(height) if kind == "floor" else np.ones(grid.shape, dtype=bool)
+        fill = hole & surface & ~see_through & in_view & inside
         # heights of one level a few centimetres apart are depth errors: such a side level only gets small holes closed
         if fill.sum() > own.sum() and any(other is not record and other_kind == kind and size_of > area and
                                           abs(other_height - height) <= settings["layer_m"]
@@ -280,6 +298,7 @@ def missing_level_points(
                       seen_through_m2=round(float((hole & see_through).sum() * cell_area), 2),
                       no_surface_m2=round(float((hole & ~surface).sum() * cell_area), 2),
                       not_in_view_m2=round(float((hole & ~see_through & ~in_view).sum() * cell_area), 2),
+                      no_ceiling_m2=round(float((hole & surface & ~see_through & in_view & ~inside).sum() * cell_area), 2),
                       filled_m2=round(float(fill.sum() * cell_area), 2),
                       covered_after=round(float(((covered | fill) & support).sum() / max(int(support.sum()), 1)), 4))
         if not fill.any():
@@ -318,9 +337,139 @@ def missing_level_points(
 
 def _temporary(target: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
-    handle, name = tempfile.mkstemp(prefix=f".{target.name.split('.')[0]}.level_", suffix=target.suffix, dir=target.parent)
+    handle, name = tempfile.mkstemp(prefix=f".{target.name.split('.')[0]}.level_{os.getpid()}_", suffix=target.suffix,
+                                    dir=target.parent)
     os.close(handle)
     return Path(name)
+
+
+def _signature(path: Path) -> list[int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return [stat.st_size, stat.st_mtime_ns]
+
+
+def _running(pid: int, started: float | None = None) -> bool:
+    """Another process with this number (and start time, numbers are reused) is alive."""
+    import psutil
+
+    if pid == os.getpid():
+        return False
+    try:
+        return psutil.pid_exists(pid) if started is None else abs(psutil.Process(pid).create_time() - started) < 1
+    except psutil.Error:
+        return False
+
+
+def _drop(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:  # a leftover only; ``_sweep`` of a later run takes it
+        pass
+
+
+def _sweep(folder: Path) -> None:
+    """Remove temporary files of level fill processes that are gone."""
+    for left in folder.glob("*.level_*") if folder.is_dir() else ():
+        match = re.search(r"\.level_(\d+)_", left.name)
+        if match and left.is_file() and not _running(int(match.group(1))):
+            _drop(left)
+
+
+def _close_swap(folder: Path, record: dict[str, Any]) -> None:
+    """The new files are in place: keep the old ones in the backup folder (or drop them), then forget the exchange."""
+    for entry in record["files"]:
+        old = folder / entry["old"]
+        if record["backup"] and entry["keep"] and old.is_file():
+            (folder / record["backup"]).mkdir(exist_ok=True)
+            os.replace(old, folder / record["backup"] / Path(entry["target"]).name)
+        _drop(old)
+        _drop(folder / entry["new"])
+    (folder / SWAP_NAME).unlink(missing_ok=True)
+
+
+def _undo_swap(folder: Path, record: dict[str, Any]) -> None:
+    """Put the old files back; may be repeated until it succeeds."""
+    for entry in record["files"]:
+        target, old = folder / entry["target"], folder / entry["old"]
+        if entry["before"] is None:
+            target.unlink(missing_ok=True)
+        elif _signature(target) != entry["before"] and old.is_file():
+            os.replace(old, target)
+    for entry in record["files"]:
+        _drop(folder / entry["old"])
+        _drop(folder / entry["new"])
+    (folder / SWAP_NAME).unlink(missing_ok=True)
+
+
+def _repair(folder: Path, log: Callable[[str], None] | None, *, read_only: bool = False) -> None:
+    """Finish what a crashed run left behind: never half of an exchange, no temporary files."""
+    path = folder / SWAP_NAME
+    if path.is_file():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if _running(record["pid"], record["started"]):
+            raise LevelFillError("another level fill is writing this cloud right now")
+        if read_only:
+            raise LevelFillError("an earlier level fill was interrupted while it exchanged cloud and scores; "
+                                 "run it once without --mode audit and --out-dir to repair that")
+        now = [_signature(folder / entry["target"]) for entry in record["files"]]
+        if now[0] not in (record["files"][0]["before"], record["files"][0]["after"]):  # a later step wrote a new cloud
+            _close_swap(folder, {**record, "backup": None})
+        elif now == [entry["after"] for entry in record["files"]]:
+            _close_swap(folder, record)
+        else:
+            _undo_swap(folder, record)
+            if log is not None:
+                log("Level fill: an earlier run was interrupted while it exchanged cloud and scores; both are restored.")
+    if not read_only:
+        _sweep(folder)
+
+
+def _swap(folder: Path, staged: list[tuple[Path, Path, bool]], backup: str | None) -> None:
+    """Exchange (new file, target, keep the old one) together; the first target is the cloud. All or nothing."""
+    import psutil
+
+    files = []
+    record = {"pid": os.getpid(), "started": psutil.Process().create_time(), "backup": backup, "files": files}
+
+    def name(path: Path) -> str:
+        try:
+            return os.path.relpath(path, folder)
+        except ValueError:  # another drive
+            return str(path)
+
+    try:
+        for new, target, keep in staged:
+            with open(new, "rb+") as handle:
+                os.fsync(handle.fileno())
+            old = _temporary(target)
+            old.unlink()
+            files.append({"target": name(target), "new": name(new), "old": name(old), "keep": keep,
+                          "before": _signature(target), "after": _signature(new)})
+            if target.is_file():
+                try:
+                    os.link(target, old)  # the exchange leaves the old content under this name
+                except OSError:
+                    shutil.copy2(target, old)
+        _write_text(folder / SWAP_NAME, json.dumps(record))
+        for new, target, _ in staged:
+            os.replace(new, target)
+    except BaseException as error:
+        try:
+            _undo_swap(folder, record)
+        except OSError as second:
+            raise LevelFillError(f"cloud and scores could not be exchanged ({error}) and not all old files could be put "
+                                 f"back ({second}). They do not match until the next start of the level fill, which "
+                                 "restores them") from error
+        if isinstance(error, Exception):
+            raise LevelFillError(f"cloud and scores could not be exchanged ({error}); both are as before") from error
+        raise
+    try:
+        _close_swap(folder, record)
+    except OSError:  # everything is in place; the next start tidies up
+        pass
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -371,38 +520,40 @@ def _levels(planes: dict[str, Any] | None, ids: dict[str, int], unit: float) -> 
             for height in ((planes or {}).get(kind) or {}).get("levels") or [] if kind in ids]
 
 
-def _free_space(path: Path, unit: float) -> dict[str, np.ndarray] | None:
-    if not path.is_file():
-        return None
-    with np.load(path) as archive:
-        voxel = float(archive["voxel_m"])
-        return {"centres": (archive["origin"] + (archive["indices"] + 0.5) * voxel) / unit,
-                "through": archive["through"], "ending": archive["ending"]}
+def _free_space(path: Path, unit: float) -> dict[str, np.ndarray]:
+    """The free-space voxels; an error when they cannot be used, because only they show stair eyes and shafts."""
+    try:
+        with np.load(path) as archive:
+            voxel = float(archive["voxel_m"])
+            free = {"centres": (archive["origin"] + (archive["indices"] + 0.5) * voxel) / unit,
+                    "through": archive["through"], "ending": archive["ending"]}
+    except Exception as error:  # noqa: BLE001 - missing, cut off, not a zip file, arrays missing: all the same here
+        reason = "is missing" if not path.is_file() else f"cannot be read ({type(error).__name__}: {error})"
+        raise LevelFillError(f"{path} {reason}. Without it an open stair eye or shaft looks like a hole, so nothing was "
+                             "filled; recompute step 6 to get it back") from error
+    if not len(free["centres"]) or not len(free["centres"]) == len(free["through"]) == len(free["ending"]):
+        raise LevelFillError(f"{path} is empty or incomplete. Without it an open stair eye or shaft looks like a hole, so "
+                             "nothing was filled; recompute step 6 to get it back")
+    return free
 
 
-def _backup(files: list[Path], folder: Path) -> Path:
-    """Keep the replaced files in a new folder (hard links: the swap below leaves their content untouched)."""
-    target, number = folder, 2
-    while target.exists():
-        target, number = folder.with_name(f"{folder.name}_{number}"), number + 1
-    target.mkdir(parents=True)
-    for path in files:
-        try:
-            os.link(path, target / path.name)
-        except OSError:
-            shutil.copy2(path, target / path.name)
-    return target
+def _backup_name(folder: Path) -> str:
+    name, number = BACKUP_DIR, 2
+    while (folder / name).exists():
+        name, number = f"{BACKUP_DIR}_{number}", number + 1
+    return name
 
 
 def run_stage(classified_ply: Path | str, scores_path: Path | str | None, depth_dir: Path | str,
               planes: dict[str, Any] | None, sparse_dir: Path | str, settings: dict[str, Any] | None = None, *,
               units_per_metre: float = 1.0, classes_json: Path | str | None = None, mode: str | None = None,
               out_dir: Path | str | None = None, report_dir: Path | str | None = None, backup: bool = False,
-              cameras: np.ndarray | None = None, log: Callable[[str], None] | None = print) -> dict[str, Any]:
+              cameras: np.ndarray | None = None, report_unchanged: bool = True,
+              log: Callable[[str], None] | None = print) -> dict[str, Any]:
     """Fill the level holes of a classified cloud (in place, or into ``out_dir``) and keep the scores row aligned.
 
-    ``planes`` is ``planes`` of the surface fusion report. Files are only written when points are added; cloud and
-    scores are complete on disk before the first one is swapped in. ``backup`` keeps the replaced files."""
+    ``planes`` is ``planes`` of the surface fusion report. Cloud and scores are only written when points are added; they
+    and the report are complete on disk before they are exchanged together. ``backup`` keeps the replaced files."""
     from samcloud.engine.profiles.cloud_io import cloud_arrays, read_cloud, write_cloud
     from samcloud.engine.profiles.schema import ClassNameResolver, class_entries
 
@@ -412,6 +563,7 @@ def run_stage(classified_ply: Path | str, scores_path: Path | str | None, depth_
     if mode not in _MODES:
         raise LevelFillError("mode must be 'apply' or 'audit'")
     classified_ply, depth_dir = Path(classified_ply), Path(depth_dir)
+    _repair(classified_ply.parent, log, read_only=mode == "audit" or out_dir is not None)
     scores_file = Path(scores_path) if scores_path is not None and Path(scores_path).is_file() else None
     if scores_path is not None and scores_file is None:
         packed = [name for name in (f"{scores_path}.gz", f"{scores_path}.zst") if Path(name).is_file()]
@@ -427,7 +579,13 @@ def run_stage(classified_ply: Path | str, scores_path: Path | str | None, depth_
     elif not (depth_dir / "depth_points.npz").is_file():
         report["skipped"] = "no depth evidence"
     outputs: dict[str, str] = {}
+    report["outputs"] = outputs
+    if report_dir is not None and mode == "apply":
+        _sweep(Path(report_dir))
+    report_files = [Path(folder) / REPORT_NAME for folder in dict.fromkeys(
+        str(folder) for folder in (report_dir, out_dir) if folder is not None)]
     if "skipped" not in report:
+        free = _free_space(depth_dir / "free_space.npz", unit)
         vertex = read_cloud(classified_ply)
         xyz, rgb, labels = cloud_arrays(vertex)
         count = len(vertex)
@@ -447,7 +605,7 @@ def run_stage(classified_ply: Path | str, scores_path: Path | str | None, depth_
         if unknown:
             raise LevelFillError(f"{SECTION}.blockers: unknown class name(s) {', '.join(unknown)}")
         added, report["levels"] = missing_level_points(
-            xyz, labels, evidence, _free_space(depth_dir / "free_space.npz", unit), levels,
+            xyz, labels, evidence, free, levels,
             np.asarray(cameras, dtype=np.float64) / unit, [resolver.ids[name] for name in settings["blockers"]], settings)
         size = len(added["labels"])
         report["would_add_points" if mode == "audit" else "added_points"] = size
@@ -469,29 +627,36 @@ def run_stage(classified_ply: Path | str, scores_path: Path | str | None, depth_
                 if "fine_term" in (vertex.dtype.names or ()):
                     new["fine_term"][rows] = vertex["fine_term"][known[nearest]]
             folder = Path(out_dir) if out_dir is not None else classified_ply.parent
-            staged: list[tuple[str, Path, Path]] = []
+            staged: list[tuple[Path, Path, bool]] = []
+
+            def stage(target: Path, keep: bool) -> Path:
+                staged.append((_temporary(target), target, keep))
+                return staged[-1][0]
+
             try:
                 target = folder / classified_ply.name
-                staged.append(("cloud", _temporary(target), target))
-                write_cloud(staged[-1][1], np.concatenate((vertex, new)))
+                outputs["cloud"] = str(target)
+                write_cloud(stage(target, True), np.concatenate((vertex, new)))
                 if scores is not None and scores_file is not None:
                     target = folder / scores_file.name
-                    staged.append(("scores", _temporary(target), target))
-                    _write_scores(staged[-1][1], _extended_scores(scores, count, added), scores_file.suffix == ".gz")
-                if backup and out_dir is None:
-                    report["backup"] = str(_backup([path for path in (classified_ply, scores_file) if path is not None],
-                                                   classified_ply.parent / BACKUP_DIR))
+                    outputs["scores"] = str(target)
+                    _write_scores(stage(target, True), _extended_scores(scores, count, added), scores_file.suffix == ".gz")
+                kept = _backup_name(folder) if backup and out_dir is None else None
+                if kept:
+                    report["backup"] = str(folder / kept)
+                report["seconds"] = round(time.perf_counter() - started, 2)
+                for path in report_files:
+                    stage(path, False).write_text(json.dumps(report, indent=2), encoding="utf-8")
+                _swap(folder, staged, kept)
             except BaseException:
-                for _, temporary, _ in staged:
-                    temporary.unlink(missing_ok=True)
+                if not (folder / SWAP_NAME).is_file():  # else the next start still needs them
+                    for temporary, _, _ in staged:
+                        temporary.unlink(missing_ok=True)
                 raise
-            for name, temporary, target in staged:
-                os.replace(temporary, target)
-                outputs[name] = str(target)
-    report["outputs"] = outputs
-    report["seconds"] = round(time.perf_counter() - started, 2)
-    for directory in {Path(folder) for folder in (report_dir, out_dir) if folder is not None}:
-        _write_text(directory / REPORT_NAME, json.dumps(report, indent=2))
+    if not outputs:
+        report["seconds"] = round(time.perf_counter() - started, 2)
+        for path in report_files if report_unchanged else ():
+            _write_text(path, json.dumps(report, indent=2))
     if log is not None:
         extra = f" ({report['skipped']})" if report.get("skipped") else ""
         log(f"Level fill ({mode}): {report.get('would_add_points', report['added_points']):,} points in holes of "
@@ -502,16 +667,26 @@ def run_stage(classified_ply: Path | str, scores_path: Path | str | None, depth_
 # --------------------------------------------------------------------------- command line
 
 
-def _update_counters(project: Path, report: dict[str, Any]) -> None:
-    """The point counters of a finished project follow the new cloud (the dated copies of the run stay)."""
-    path = project / "reports" / "run_metrics.json"
+def _update_counters(project: Path, points: int) -> None:
+    """The point counters of a finished project follow the cloud (the dated copies of the run stay). Nothing is written
+    when they already do, so a run whose counters could not be written is caught up by the next one."""
+    path, report_path = project / "reports" / "run_metrics.json", project / "reports" / REPORT_NAME
     if not path.is_file():
         return
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["classified_points"] = report["final_points"]
-    if data.get("unknown_points") is not None:
-        data["classified_coverage_percent"] = (report["final_points"] - data["unknown_points"]) / report["final_points"] * 100
-    data.setdefault("settings", {})[SECTION] = {key: report[key] for key in ("mode", "added_points", "levels", "seconds")}
+    report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+    section = {key: report[key] for key in ("mode", "points", "added_points", "final_points", "levels", "seconds")
+               if key in report}
+    known = data.setdefault("settings", {}).get(SECTION)
+    if report.get("final_points") != points or not report.get("added_points"):
+        section = known  # the report is about another cloud
+    if data.get("classified_points") == points and section == known:
+        return
+    data["classified_points"] = points
+    if data.get("unknown_points") is not None and points:
+        data["classified_coverage_percent"] = (points - data["unknown_points"]) / points * 100
+    if section is not None:
+        data["settings"][SECTION] = section
     _write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
 
 
@@ -530,21 +705,26 @@ def fill_project(project: Path | str, settings: dict[str, Any], *, mode: str | N
     run_settings = json.loads(metrics.read_text(encoding="utf-8")).get("settings", {}) if metrics.is_file() else {}
     planes = (json.loads(fusion.read_text(encoding="utf-8")) if fusion.is_file()
               else run_settings.get("surface_fusion") or {}).get("planes")
-    if not cloud.is_file():
+    if not cloud.is_file() and not (cloud.parent / SWAP_NAME).is_file():
         raise LevelFillError(f"no classified cloud: {cloud}")
     for part in ("dense", "classified", "depth"):
         if is_outdated(products, part):
             raise LevelFillError(f"products/{part} belongs to an older alignment; process the project again first")
     unit = run_settings.get("units_per_metre")
     unit = float(unit.get("units_per_metre", 1.0)) if isinstance(unit, dict) else float(unit or 1.0)
+    changes_project = out_dir is None and (mode or settings["mode"]) == "apply"
+    _repair(cloud.parent, log, read_only=not changes_project)  # before the files are looked up
     scores = next((path for path in (cloud.with_name("classified_scores.npz"), cloud.with_name("classified_scores.npz.gz"))
                    if path.is_file()), None)
-    changes_project = out_dir is None and (mode or settings["mode"]) == "apply"
     report = run_stage(cloud, scores, products / "depth", planes, dense / "sparse", settings, units_per_metre=unit,
-                       mode=mode, out_dir=out_dir, backup=True, log=log)
-    if changes_project and report["added_points"]:  # a second run without new points leaves every file as it is
-        _write_text(project / "reports" / REPORT_NAME, json.dumps(report, indent=2))
-        _update_counters(project, report)
+                       mode=mode, out_dir=out_dir, report_dir=project / "reports" if changes_project else None,
+                       backup=True, report_unchanged=False, log=log)
+    if changes_project and "final_points" in report:
+        try:
+            _update_counters(project, report["final_points"])
+        except (OSError, ValueError) as error:
+            raise LevelFillError(f"the cloud is complete ({report['added_points']:,} points added), but the counters in "
+                                 f"{metrics} could not be written ({error}). Run the same command again to catch up") from error
     return report
 
 

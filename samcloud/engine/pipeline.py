@@ -3749,7 +3749,7 @@ def _level_fill_stage(args, classified_scores: Path, classified_output: Path, su
                       report_dir: Path | None, outdir: Path, dense_dir: Path) -> None:
     """Close holes of the floor and ceiling levels with the depth evidence of this run (config/class_profiles.yml
     section level_fill; indoor). After the indoor cleanup and before the window filter, whose footprint guard rests on
-    floor and ceiling points. A failure keeps the product."""
+    floor and ceiling points. Cloud and scores change together or not at all; the message says which."""
     if getattr(args, "class_set", None) != "indoor" or not Path(classified_output).is_file():
         return
     evidence = summary.settings.get("depth_evidence")
@@ -3769,8 +3769,8 @@ def _level_fill_stage(args, classified_scores: Path, classified_output: Path, su
                            (summary.settings.get("surface_fusion") or {}).get("planes"), Path(dense_dir) / "sparse",
                            settings, units_per_metre=units, classes_json=getattr(args, "classes_json", None),
                            report_dir=report_dir)
-    except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
-        print(f"WARNING: Level fill was skipped: {error}")
+    except Exception as error:  # noqa: BLE001 - optional step
+        print(f"WARNING: Level fill failed: {error}")
         summary.settings["level_fill"] = {"enabled": True, "error": str(error)}
         return
     summary.record_stage("Level fill", time.perf_counter() - started_at)
