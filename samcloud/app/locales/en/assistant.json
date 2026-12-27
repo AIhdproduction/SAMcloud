@@ -173,6 +173,7 @@
     "empty": "The proposal contains no change.",
     "version": "The change history of this project has an unknown version.",
     "element_gone": "Element {id} of this change no longer exists in the recomputed plan.",
+    "element_changed": "Element {id} of this change has another shape in the recomputed plan.",
     "ambiguous": "This change no longer matches the recomputed plan unambiguously."
   },
   "chip": {

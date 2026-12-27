@@ -401,6 +401,9 @@ def test_room_label_text_in_dxf_uses_semantic_name_and_area() -> None:
     assert count == 1
     texts = [entity["text"] for entity in target if entity.get("type") == "text"]
     assert texts == ["Küche  12.4 m²"]
+    # A room of the plan has its text already: no second one beside it.
+    again: list[dict] = []
+    assert _add_room_labels(again, walls, grid, 0.3, units_per_metre=1.0, tagged_points=tags, labelled=[box(2.0, 4.8, 6.2, 8.0)]) == 1 and again == []
     # No tags -> generic label (existing behaviour).
     generic: list[dict] = []
     _add_room_labels(generic, walls, grid, 0.3)

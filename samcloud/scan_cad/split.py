@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ from scipy import ndimage
 from samcloud.dxf.cancel import CancelToken, ProgressCallback, check_cancel, report_progress
 from samcloud.dxf.las_source import Frame, iter_source_chunks
 from samcloud.scan_cad.levels import open_air_stations
-from samcloud.scan_cad.project import MANIFEST, OUTDOOR, clouds_dir, file_stamp
+from samcloud.scan_cad.project import MANIFEST, OUTDOOR, clouds_dir, file_stamp, read_manifest
 
 CHUNK = 5_000_000
 CELL_M = 0.25  # plan raster of the storey footprint and of the slab evidence
@@ -159,6 +160,28 @@ def _unscanned_fronts(interiors: list[np.ndarray], footprints: list[np.ndarray],
     return fronts
 
 
+def split_key(project: Path, levels: list[dict[str, Any]]) -> str:
+    """Digest of what the storey clouds depend on besides the source: this module, the storeys, the stations moved outdoors."""
+    heights = sorted((str(level["id"]), *(None if level.get(name) is None else round(float(level[name]), 3) for name in ("floor_z", "ceiling_z"))) for level in levels)
+    code = Path(__file__).read_text(encoding="utf-8")  # line endings differ between copies of the program
+    return hashlib.sha256(json.dumps([code, heights, open_air_stations(project)]).encode()).hexdigest()
+
+
+def clouds_state(project: Path, source: Path) -> str:
+    """``current``: the storey clouds are what a new split of ``source`` would write; ``old``: the same storeys of the same source,
+    split by another version; ``other``: another source or other storeys (they are detected and split again), or no clouds."""
+    from samcloud.dxf.state import load_state
+
+    manifest, levels = read_manifest(project), load_state(project).levels
+    stored = manifest.get("levels") or {}
+    floors = {str(level["id"]): float(level["floor_z"]) for level in levels}
+    if (not stored or stored.keys() != floors.keys() or any(abs(float(entry["floor_z"]) - floors[level]) > 0.01 for level, entry in stored.items())
+            or not source.is_file() or manifest.get("source_stamp") != file_stamp(source)):
+        return "other"
+    files = all((clouds_dir(project) / entry["file"]).is_file() for entry in stored.values())
+    return "current" if files and manifest.get("split_key") == split_key(project, levels) else "old"
+
+
 def split_storeys(
     project: Path, source: Path, frame: Frame, levels: list[dict[str, Any]], bounds: tuple[np.ndarray, np.ndarray], *,
     progress: ProgressCallback | None = None, cancel: CancelToken | None = None,
@@ -249,7 +272,7 @@ def split_storeys(
     for name in names:
         os.replace(target / f".{name}.tmp.las", target / f"{name}.las")
     manifest = {
-        "source": str(Path(source).resolve()), "source_stamp": file_stamp(source), "open_air_stations": open_air,
+        "source": str(Path(source).resolve()), "source_stamp": file_stamp(source), "open_air_stations": open_air, "split_key": split_key(project, levels),
         "levels": {str(window["id"]): {"file": f"{window['id']}.las", "name": window["name"], "floor_z": window["floor_z"], "points": counts[str(window["id"])],
                                        "footprint_m2": round(float(interiors[index].sum()) * CELL_M**2, 1),
                                        "double_height_m2": round(float((opened[index] & interiors[index]).sum()) * CELL_M**2, 1)} for index, window in enumerate(windows)},

@@ -47,6 +47,17 @@ def split_project(project: Path, source: Path) -> dict[str, Any]:
     return split_storeys(project, source, plan_frame(project, source), load_state(project).levels, read_las_info(source).bounds)
 
 
+def refresh_storey_clouds(project: Path, source: Path) -> bool:
+    """Split the scan again when its storey clouds were written by an older version; True when that was done."""
+    from samcloud.scan_cad.split import clouds_state
+
+    if clouds_state(project, source) != "old":
+        return False
+    print("The storey clouds are from an older version: the scan is split into storeys again", flush=True)
+    split_project(project, source)
+    return True
+
+
 def plan_frame(project: Path, source: Path) -> Any:
     from samcloud.dxf.las_source import read_las_info
     from samcloud.dxf.state import load_state, plan_settings_for
@@ -152,6 +163,7 @@ def photo_walls_warning(project: Path, level: str) -> str | None:
 def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[str, Any]:
     from samcloud.bim.building_export import export_building_ifc
     from samcloud.scan_cad.outdoor import run_site, write_site_project
+    from samcloud.scan_cad.split import clouds_state
 
     if not is_scan_project(project):
         raise ValueError(f"{project} is no scan project (products/scan_views.json is missing)")
@@ -163,7 +175,7 @@ def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[st
     if report.get("key") != key:
         unfinished = {name: report[name] for name in ("outdated_storeys",) if name in report and "building" not in report}
         report = {"key": key, **unfinished}  # the notice of an aborted run is still to be told
-    if levels:  # chosen storeys are always computed again, with the clouds of the last full run
+    if levels:  # chosen storeys are always computed again, in the storeys of the last full run
         report["levels"] = {name: state for name, state in report.get("levels", {}).items() if name not in levels}
         report["warnings"] = {name: text for name, text in report.get("warnings", {}).items() if name not in levels}
     report = {"levels": {}, "seconds": {}, **report}
@@ -189,8 +201,13 @@ def run(project: Path, source: Path, levels: list[str] | None = None) -> dict[st
             print(f"Storeys changed, their old edits and drawings are kept: {aside}", flush=True)
         note("storeys", started)
         started = time.perf_counter()
-        split_project(project, source)
+        if clouds_state(project, source) != "current":  # new rules for walls and rooms need no new clouds
+            split_project(project, source)
         note("split", started, clouds="done")
+    else:
+        started = time.perf_counter()
+        if refresh_storey_clouds(project, source):
+            note("split", started)
 
     def storey(level: str) -> None:
         started = time.perf_counter()
@@ -235,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", required=True, type=Path)
     parser.add_argument("--las", type=Path, help="classified cloud (default products/classified/classified.las)")
-    parser.add_argument("--levels", help="only these storeys, comma separated, with the storey clouds of the last full run")
+    parser.add_argument("--levels", help="only these storeys of the last full run, comma separated; their clouds are split again when an older version wrote them")
     args = parser.parse_args(argv)
     source = args.las or args.project / "products" / "classified" / "classified.las"
     if not source.is_file():

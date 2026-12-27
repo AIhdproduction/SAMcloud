@@ -97,7 +97,7 @@ from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen
 from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, stair_heads, walls_at_stair_heads, walls_end_below_stairs, without_railings, without_stubs
 from samcloud.scan_cad.photo_openings import fingerprint_key as photo_openings_key, photo_openings, photo_report
 from samcloud.scan_cad.project import is_combined, is_scan_project
-from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
+from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, room_edges, scan_openings, scan_plan_faces, scan_walls, settle_doors, without_doors_above_parapets, without_free_standing_doors
 from samcloud.scan_cad.terraces import add_terraces
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
@@ -1100,7 +1100,7 @@ def _generate_indoor_clean_plan(
     openings = _snap_openings_to_faces(openings, faces, 0.30 * units_per_metre)
     openings = _normalise_door_openings(openings, door_mask, high, window_mask, free_space | closed_floor, grid, units_per_metre)
     if scan is not None:
-        openings = scan_openings(scan, openings, free_space, door_mask, window_mask, grid, units_per_metre)
+        openings = without_doors_above_parapets(scan, scan_openings(scan, openings, free_space, door_mask, window_mask, grid, units_per_metre), units_per_metre)
     opening_candidate_count = len(openings)
     openings = _deduplicate_plan_openings(openings, 0.15 * units_per_metre, across_limit=plan_settings.walls.max_thickness_m * units_per_metre)
     doors_deduplicated = opening_candidate_count - len(openings)
@@ -1108,7 +1108,7 @@ def _generate_indoor_clean_plan(
     measured_openings = openings
     openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
     if scan is not None:
-        openings = without_free_standing_doors(scan, openings, units_per_metre)
+        openings = without_doors_above_parapets(scan, without_free_standing_doors(scan, openings, units_per_metre), units_per_metre)
     if opening_points and scan is None:
         recovered = facade_windows(np.vstack(opening_points), faces, openings, free_space, grid, units_per_metre)
         opening_points.clear()
@@ -1127,7 +1127,7 @@ def _generate_indoor_clean_plan(
         if doors:
             openings = without_outdoor_doors(openings + doors, faces, outside, inside, grid, units_per_metre)
         shown = photo_openings(project, frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, scan, openings, units_per_metre)
-        openings += shown
+        openings = settle_doors(scan, openings + shown, units_per_metre, measured_openings)
         openings_3d_info["photo_openings"] = photo_report(shown, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
@@ -1622,15 +1622,15 @@ def _generate_indoor_clean_plan(
                 # Rooms go from door to door: the floor no wall cell encloses (hall, strips, pockets behind furniture) is
                 # handed to the room it is open to; only walls and door lines split the interior.
                 door_rooms, door_stats = _plan_stage(plan_stage_failures, "door_bounded_rooms", lambda: door_bounded_rooms(
-                    list(sorted_rooms), double.closed_polygons, openings, room_floor, grid, units_per_metre, plan_settings.indoor_door_rooms,
+                    list(sorted_rooms), double.closed_polygons, room_edges(openings), room_floor, grid, units_per_metre, plan_settings.indoor_door_rooms,
                     furniture=ceiling_furniture_mask | tall_mask, support=support, wall_pieces=double.pieces, theta=theta,
-                    passage_reveals=passage_reveals(openings, double.opening_slabs, double.opening_hosted),
+                    passage_reveals=passage_reveals(room_edges(openings), double.opening_slabs, double.opening_hosted),
                 ), default=([], {}))
                 if door_rooms:
                     sorted_rooms = sorted(door_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
                 footprint_metrics.update(door_stats)
                 sorted_rooms = sorted(split_rooms_at_walls(
-                    sorted_rooms, double.closed_polygons, [opening_slab(opening) for opening in openings if str(opening.kind).upper() == "DOOR"], units_per_metre, polish,
+                    sorted_rooms, double.closed_polygons, [opening_slab(opening) for opening in room_edges(openings) if str(opening.kind).upper() == "DOOR"], units_per_metre, polish,
                     windows=[opening_slab(opening) for opening in openings if str(opening.kind).upper() == "WINDOW"],
                 ), key=lambda item: (-item.representative_point().y, item.representative_point().x))
             if scan is not None and eaves:
@@ -1681,6 +1681,7 @@ def _generate_indoor_clean_plan(
     room_count = _add_room_labels(
         output_layers["A-ANNO"], section, grid, plan_settings.label_min_area_indoor * units_per_metre**2,
         units_per_metre=units_per_metre, tagged_points=tagged_points, name_settings=plan_settings.indoor_room_names,
+        labelled=[polygon for polygon, decision in zip(sorted_rooms, room_names, strict=True) if decision.keep],
     )
     output_layers["A-EINB"], einb_tidy = tidy_builtins(output_layers["A-EINB"], output_layers["A-ANNO"], units_per_metre)
     footprint_metrics["einb_before_tidy"] = einb_tidy["before"]
@@ -3367,8 +3368,9 @@ def _add_room_labels(
     units_per_metre: float = 1.0,
     tagged_points: list[tuple[tuple[float, float], str]] | None = None,
     name_settings: RoomNameSettings = RoomNameSettings(),
+    labelled: list[Polygon] | None = None,
 ) -> int:
-    """Label enclosed rooms of a wall mask.
+    """Label enclosed rooms of a wall mask, except those in ``labelled`` rooms, which have their text already.
 
     With ``tagged_points`` (fixture and furniture tags with positions) each room
     is named from the fixtures inside it, e.g. ``Küche  12.4 m²``; without them
@@ -3397,6 +3399,8 @@ def _add_room_labels(
     ordered = sorted(rooms, key=lambda item: item[0].centroid.x)
     decisions = name_rooms([polygon for polygon, _area in ordered], tagged_points, units_per_metre, name_settings) if tagged_points is not None else None
     for index, (polygon, area) in enumerate(ordered, start=1):
+        if any(room.contains(polygon.representative_point()) for room in labelled or ()):
+            continue
         decision = None if decisions is None else decisions[index - 1]
         if decision is not None and decision.name:
             text = room_label_text(decision.name, decision.area_m2)

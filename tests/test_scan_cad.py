@@ -3,6 +3,7 @@
 
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +17,7 @@ from shapely.ops import unary_union
 
 from samcloud.core.configuration import CONFIG_OVERLAY_ENV
 from samcloud.dxf.las_source import Frame
-from samcloud.dxf.state import DxfProjectState, resolve_frame_origin, save_state
+from samcloud.dxf.state import DxfProjectState, load_state, resolve_frame_origin, save_state
 from samcloud.scan_cad.levels import complete_levels, detect_scan_levels, storey_area, storey_token, wall_yaw
 from samcloud.ortho.vector.raster_grid import RasterGrid
 from samcloud.scan_cad.project import activate_scan_profile, set_map_reference, storey_cloud
@@ -221,6 +222,69 @@ def test_outdated_storey_cloud_is_refused(tmp_path):
         file.write(b"x")
     with pytest.raises(RuntimeError, match="outdated"):
         storey_cloud(tmp_path, "level_1")
+
+
+def _older_split(project: Path) -> Path:
+    """The storey clouds as an older version left them."""
+    path = project / "products" / "scan_cad" / "clouds.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**manifest, "split_key": "older"}), encoding="utf-8")
+    return path
+
+
+def test_a_storey_drawn_again_never_uses_clouds_an_older_version_split(tmp_path, monkeypatch):
+    from samcloud.bim import building_export
+    from samcloud.dxf import jobs
+    from samcloud.scan_cad import run as scan_run
+    from samcloud.scan_cad.split import clouds_state
+
+    monkeypatch.setenv(CONFIG_OVERLAY_ENV, str(Path(__file__).resolve().parents[1] / "config" / "scan_profile.yaml"))
+    monkeypatch.delenv(scan_run.PART_OF_RUN_ENV, raising=False)
+    source, _ = _split_project(tmp_path)
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}', encoding="utf-8")
+    splits, real = [], scan_run.split_project
+    monkeypatch.setattr(scan_run, "plan_frame", lambda *_: Frame(np.zeros(3)))
+    monkeypatch.setattr(scan_run, "split_project", lambda *given: (splits.append(1), real(*given))[1])
+    monkeypatch.setattr(scan_run, "_job", lambda *_: None)
+    monkeypatch.setattr(building_export, "export_building_ifc", lambda *_: {"written": True})
+    assert clouds_state(tmp_path, source) == "current"
+    scan_run.run(tmp_path, source, ["level_1"])
+    assert jobs._storey_source(tmp_path, source, "level_2").name == "level_2.las" and not splits  # the same clouds are kept
+    _older_split(tmp_path)
+    assert clouds_state(tmp_path, source) == "old"
+    scan_run.run(tmp_path, source, ["level_1"])  # --levels
+    assert len(splits) == 1 and clouds_state(tmp_path, source) == "current"
+    _older_split(tmp_path)
+    jobs._storey_source(tmp_path, source, "level_1")  # one storey on the DXF page
+    assert len(splits) == 2 and clouds_state(tmp_path, source) == "current"
+    state = load_state(tmp_path)
+    state.levels[1]["floor_z"] = 4.3
+    save_state(tmp_path, state)
+    assert clouds_state(tmp_path, source) == "other"  # refused as before, the storeys are to be detected again
+    with pytest.raises(RuntimeError, match="outdated"):
+        jobs._storey_source(tmp_path, source, "level_2")
+
+
+def test_a_full_run_splits_only_when_the_clouds_would_change(tmp_path, monkeypatch):
+    from samcloud.bim import building_export
+    from samcloud.scan_cad import outdoor
+    from samcloud.scan_cad import run as scan_run
+
+    monkeypatch.setenv(CONFIG_OVERLAY_ENV, str(Path(__file__).resolve().parents[1] / "config" / "scan_profile.yaml"))
+    source, _ = _split_project(tmp_path)
+    (tmp_path / "products" / "scan_views.json").write_text('{"stations": []}', encoding="utf-8")
+    splits, real = [], scan_run.split_project
+    monkeypatch.setattr(scan_run, "plan_frame", lambda *_: Frame(np.zeros(3)))
+    monkeypatch.setattr(scan_run, "split_project", lambda *given: (splits.append(1), real(*given))[1])
+    monkeypatch.setattr(scan_run, "_job", lambda *_: None)
+    monkeypatch.setattr(outdoor, "write_site_project", lambda *_: None)
+    monkeypatch.setattr(building_export, "export_building_ifc", lambda *_: {"written": True})
+    scan_run.run(tmp_path, source)
+    assert not splits
+    (tmp_path / "reports" / "scan_cad.json").write_text("{}", encoding="utf-8")
+    _older_split(tmp_path)
+    scan_run.run(tmp_path, source)
+    assert len(splits) == 1
 
 
 def test_photo_projects_never_see_the_scan_profile(tmp_path, monkeypatch):
@@ -1619,6 +1683,29 @@ def test_stile_or_joint_does_not_cut_a_pane():
     assert pane == pytest.approx((2.5, 2.8), abs=0.12)
 
 
+def test_a_strip_cut_off_a_pane_of_a_row_is_no_window_of_its_own():
+    from samcloud.scan_cad.glazing import panes_of_band
+    from samcloud.scan_cad.walls import ScanFace
+
+    band = ScanFace(np.array([0, 0.1]), np.array([7.5, 0.1]), np.array([0, 1.0]))
+    edge = _post(3.47, 0.3, low=0.8, high=3.4, across=0.1, width=0.05)  # deep like a post, but the posts of the row stand elsewhere
+    assert [pane.width for pane in panes_of_band(np.vstack((_glazed_front(), edge)), band, 3.5)] == pytest.approx([1.4] * 5, abs=0.12)
+    middle = _post(3.75, 0.3, low=0.8, high=3.4, across=0.1, width=0.05)  # two equal halves are two windows
+    assert len(panes_of_band(np.vstack((_glazed_front(), middle)), band, 3.5)) == 6
+
+
+def test_the_field_between_two_rows_keeps_the_window_a_curtain_half_hides():
+    from samcloud.scan_cad.glazing import panes_of_band
+    from samcloud.scan_cad.walls import ScanFace
+
+    band, front = ScanFace(np.array([0, 0.1]), np.array([7.5, 0.1]), np.array([0, 1.0])), _glazed_front()
+    row = panes_of_band(front, band, 3.5)[2]
+    field = ScanFace(np.array([2.95, 0.1]), np.array([4.55, 0.1]), np.array([0, 1.0]))
+    curtain = _panel(0, 0.1, 3.85, 4.5, 0.0, 3.4, 100)
+    for hidden, between, widths in ((curtain, True, [0.8]), (curtain, False, []), (_panel(0, 0.1, 3.5, 4.5, 0.0, 3.4, 100), True, [])):
+        assert [pane.width for pane in panes_of_band(np.vstack((front, hidden)), field, 3.5, None, row, between)] == pytest.approx(widths, abs=0.1)
+
+
 def test_post_separates_two_windows():
     wide = _window((1.0, 1.1), (3.9, 4.0))
     two = [pytest.approx((1.75, 1.3), abs=0.12), pytest.approx((3.25, 1.3), abs=0.12)]
@@ -1793,6 +1880,80 @@ def test_corner_door_is_known_by_its_leaf_and_frame():
     scan.frame_heads = np.column_stack((np.arange(3, 4, 0.02), np.full(50, 0.1)))
     assert scan_openings(scan, [], floor, empty, empty, grid, 1.0) == []
     assert [item.kind for item in scan_openings(scan, [], floor, leaf, empty, grid, 1.0)] == ["DOOR"]
+
+
+def _door(x, y, width, evidence="gap", thickness=0.2):
+    from samcloud.ortho.vector.indoor import Opening
+
+    return Opening("DOOR", (x, y), width, 0.0, thickness, evidence=evidence, hinge_side="left")
+
+
+def _frame_points(x, width, heights, code):
+    along, height = (part.ravel() for part in np.meshgrid(np.arange(x - width / 2 + 0.06, x + width / 2 - 0.05, 0.02), heights))
+    return np.column_stack((along, np.zeros(len(along)), height, np.full(len(along), code)))
+
+
+def test_a_window_above_its_parapet_is_no_door():
+    from samcloud.scan_cad.walls import without_doors_above_parapets
+
+    chest, low, floor = np.arange(0.9, 2.0, 0.05), np.arange(0.05, 0.6, 0.05), np.column_stack((np.arange(0, 9, 0.02), np.zeros(450)))
+    window = np.vstack((_frame_points(1, 0.8, chest, 104), _frame_points(1, 0.8, low, 100)))  # the wall goes on below it
+    closed, glazed = _frame_points(4, 0.8, np.concatenate((low, chest)), 103), np.vstack((_frame_points(7, 0.8, chest, 104), _frame_points(7, 0.8, low[:2], 103)))
+    scan = ScanWalls([], [], frames=np.vstack((window, closed, glazed)), floor=floor)
+    doors = [_door(1, 0, 0.8), _door(4, 0, 0.8), _door(7, 0, 0.8), _door(8.4, 0, 0.8)]  # the last one stands open: nothing in it
+    assert without_doors_above_parapets(scan, doors, 1.0) == doors[1:]
+
+
+def test_an_open_stretch_without_a_frame_is_a_passage():
+    from samcloud.scan_cad.walls import room_edges, settle_doors
+
+    height, along = (part.ravel() for part in np.meshgrid(np.arange(0.25, 2.0, 0.05), np.arange(-1.1, 1.1, 0.02)))
+    rays = np.column_stack((along, np.full(len(along), -2.0), height, along, np.full(len(along), 2.0), height))
+    frame = np.column_stack((np.arange(-1.2, 1.2, 0.02), np.zeros(120)))
+    door = _door(0, 0, 2.3)
+    (passage,) = settle_doors(ScanWalls([], [], rays=rays), [door], 1.0)
+    assert (passage.kind, passage.width, passage.hinge_side) == ("passage", 2.3, None)
+    assert [item.kind for item in room_edges([passage])] == ["passage"]
+    narrow = settle_doors(ScanWalls([], [], rays=rays), [_door(0, 0, 0.9)], 1.0)  # no leaf, but the washroom stays a room of its own
+    assert [item.kind for item in narrow] == ["passage"] and [item.kind for item in room_edges(narrow)] == ["DOOR"]
+    assert settle_doors(ScanWalls([], [], rays=rays, frame_heads=frame), [door], 1.0) == [door]  # a frame runs across it
+    assert settle_doors(ScanWalls([], [], rays=rays[along < 0.5]), [door], 1.0) == [door]  # something stands in it
+
+
+def test_a_passage_of_the_first_pass_parts_the_rooms_of_the_second_too():
+    from samcloud.scan_cad.walls import room_edges, settle_doors
+
+    height, along = (part.ravel() for part in np.meshgrid(np.arange(0.25, 2.0, 0.05), np.arange(-1.1, 1.1, 0.02)))
+    scan = ScanWalls([], [], rays=np.column_stack((along, np.full(len(along), -2.0), height, along, np.full(len(along), 2.0), height)))
+    door, refined = _door(0, 0, 0.9), replace(_door(0.02, 0, 0.92, "3d:default"), kind="passage")
+    assert [item.kind for item in room_edges(settle_doors(scan, [refined], 1.0, [door]))] == ["DOOR"]
+    assert [item.kind for item in room_edges(settle_doors(scan, [refined], 1.0, [_door(3, 0, 0.9)]))] == ["passage"]  # the walls never took it for a door
+
+
+def test_the_open_leaf_of_a_door_is_no_door():
+    from samcloud.scan_cad.walls import without_doors_on_leaves
+
+    double = replace(_door(0, 0, 2.0), leaf_hinge=(-1.0, 0.0), leaf_free=(-1.05, 1.05))
+    leaf, stile = replace(_door(-1.03, 0.6, 0.7), axis_angle=np.pi / 2), _door(-1.28, 0.1, 0.6)
+    assert without_doors_on_leaves([double, leaf, stile], 1.0) == [double]
+    corner, beside = replace(_door(-1.3, 0.6, 0.8), axis_angle=np.pi / 2), _door(-1.5, 0, 0.8)  # a door in the next wall, one behind a post
+    longer = replace(_door(-1.03, 0.8, 1.2), axis_angle=np.pi / 2)  # reaches beyond the leaf
+    assert without_doors_on_leaves([double, corner, beside, longer], 1.0) == [double, corner, beside, longer]
+
+
+def test_one_way_has_one_door_and_openings_never_overlap():
+    from samcloud.scan_cad.walls import room_edges, settle_doors
+
+    scan = ScanWalls([], [])
+    door, niche, far = _door(0, 0, 0.8), _door(0.2, 0.5, 1.5), _door(0, 1.4, 1.5)
+    settled = settle_doors(scan, [niche, door, far], 1.0)
+    assert [(item.kind, item.width) for item in settled] == [("passage", 1.5), ("DOOR", 0.8), ("DOOR", 1.5)]
+    assert [item.kind for item in room_edges(settled)] == ["DOOR"] * 3  # the rooms stay apart there
+    measured, shown = _door(0, 0, 1.05), _door(0, 0.6, 0.98, "scan-photo-door")
+    assert [item.kind for item in settle_doors(scan, [measured, shown], 1.0)] == ["DOOR", "passage"]
+    left, right = settle_doors(scan, [_door(0, 0, 0.65), _door(0.9, 0.08, 1.45)], 1.0)  # measured twice in one wall
+    assert left.width == 0.65 and right.center[0] - right.width / 2 == pytest.approx(0.325) and right.center[0] + right.width / 2 == pytest.approx(1.625)
+    assert len(settle_doors(scan, [_door(0, 0, 0.8), _door(0.1, 0, 1.2)], 1.0)) == 1  # what is left beside it is no opening
 
 
 @pytest.mark.parametrize("evidence,origin", [("two-sided", "MEASURED"), ("one-sided", "ASSUMED"), ("sheet", "ASSUMED"), ("glazing-assumed", "ASSUMED")])

@@ -62,6 +62,11 @@ _STAIRS, _RAILING = 7, 8
 # a plan item called table / desk must be one: tables from other sources are held to these
 _ITEM_HEIGHT, _ITEM_MIN_AREA, _ITEM_MIN_SHORT, _SLIVER_AREA = (0.55, 1.60), 0.15, 0.30, 0.05  # monitors reach to 1.4 on a desk
 
+_PLATE_REACH = 3.0  # the edges of a plate lie within this of the middle of any piece of it
+_PLATE_EDGE = 0.45  # share of each of its four sides that shows as an edge
+_PLATE_GAP = 0.25  # two tables stand at least this far apart
+_PLATE_CORNER = 0.30  # at most this share of an edge goes on for 0.25 m beyond a corner
+
 _TABLE_NAMES = ("table", "desk", "dining table", "coffee table")
 _OTHER_NAMES = ("kitchen counter", "kitchen cabinet", "kitchen sink", "stove", "washbasin", "bed", "mattress", "blanket", "cushion", "sofa",
                 "armchair", "chest of drawers", "shelf", "bookcase", "sideboard", "tv stand", "wardrobe", "radiator")
@@ -315,7 +320,90 @@ def find_tables(xy: np.ndarray, h: np.ndarray, cls: np.ndarray, names: np.ndarra
         label_names, counts = np.unique(labels[np.isin(labels, _TABLE_NAMES)], return_counts=True)
         kind = "desk" if len(counts) and label_names[counts.argmax()] == "desk" else "table"
         tables.append(Found(kind, polygon, top, int(len(members)), shape))
-    return _join_rows(tables)
+    flat = usable[~np.isin(cls[usable], _NO_TOP_CLASSES)]
+    walls = xy[(cls == _WALL) & (h > 0.2) & (h < _MIN_TOP - 0.02)]  # below a top: screens on it are often taken for a wall
+    plates = [_whole_plate(table, xy[flat], h[flat], walls) for table in tables]
+    for index, plate in enumerate(plates):  # a plate that ends within another piece is none: it goes over to the next table
+        if any(0.1 < plate.polygon.intersection(other.polygon).area / other.polygon.area < 0.8 for other in tables if other is not tables[index]):
+            plates[index] = tables[index]
+    return _join_rows(plates)
+
+
+def _whole_plate(table: Found, xy: np.ndarray, h: np.ndarray, walls: np.ndarray) -> Found:
+    """The plate a measured piece belongs to.  A smooth dark or white plate returns the laser only here and there, but its four
+    edges show as lines at the height of the top with nothing beyond them."""
+    if table.shape != "rect":
+        return table
+    centre = np.asarray(table.polygon.centroid.coords[0])
+    around = (h > table.top_m - 0.03) & (h < table.top_m + 0.14) & (np.abs(xy - centre) < _PLATE_REACH).all(axis=1)
+    near, above = xy[around] - centre, h[around] - table.top_m
+    if len(near) < 100:
+        return table
+    ring = np.asarray(table.polygon.exterior.coords)[:4] - centre
+    first = ring[1] - ring[0]
+
+    def turned(angle: float) -> np.ndarray:
+        return np.array(((math.cos(angle), -math.sin(angle)), (math.sin(angle), math.cos(angle))))
+
+    def sharpness(angle: float) -> float:  # edges lie in few columns and rows
+        return sum(float(np.sum(np.bincount(((line + 2 * _PLATE_REACH) / 0.02).astype(int)).astype(float) ** 2)) for line in (near[above < 0.02] @ turned(angle)).T)
+
+    start = math.atan2(first[1], first[0])
+    turn = turned(max((start + math.radians(step) for step in np.arange(-10, 10.1, 0.5)), key=sharpness))
+    size = int(2 * _PLATE_REACH * 1.5 / _CELL)
+    cells = np.floor((near @ turn) / _CELL).astype(int) + size // 2
+    filled = np.zeros((size, size), np.uint8)
+    filled[tuple(cells[above < 0.02].T)] = 1
+    filled[tuple(cells[above > 0.04].T)] = 0  # the side of a cabinet or a panel goes on upwards
+    corners = np.round(ring @ turn / _CELL).astype(int) + size // 2
+    low, high = corners.min(0), corners.max(0) - 1
+
+    def running(values: np.ndarray) -> np.ndarray:
+        return np.concatenate((np.zeros((size, 1)), np.cumsum(values, axis=1)), axis=1)
+
+    edges, lines, places = [], [], []  # per side, as running sums: the line less what lies 6 to 15 cm beyond it, and the line
+    for axis, outward in ((0, -1), (0, 1), (1, -1), (1, 1)):
+        grid = filled if axis == 0 else filled.T
+        line = cv2.dilate(grid, np.ones((3, 5), np.uint8)).astype(float)
+        edges.append(running(line - np.mean([np.roll(grid, -outward * step, axis=0) for step in (2, 3, 4, 5)], axis=0)))
+        lines.append(running(line))
+        edge = int(low[axis] if outward < 0 else high[axis])
+        margin = (high[1 - axis] - low[1 - axis]) // 10
+        a, b = low[1 - axis] + margin, high[1 - axis] + 1 - margin
+        reach = np.arange(edge - 3 * outward, edge + outward * int(_PLATE_REACH / _CELL), outward)
+        reach = reach[(reach > 12) & (reach < size - 13)]
+        share = (edges[-1][reach, b] - edges[-1][reach, a]) / max(b - a, 1)
+        places.append(sorted({edge, *(int(reach[k]) for k in np.argsort(-share)[:10] if share[k] >= 0.4)}))
+    u0, u1, v0, v1 = (grid.ravel() for grid in np.meshgrid(*places, indexing="ij"))
+    long, wide = (u1 - u0 + 1) * _CELL, (v1 - v0 + 1) * _CELL
+    fits = (np.minimum(long, wide) >= _MIN_SHORT) & (np.minimum(long, wide) <= _MAX_TABLE_SHORT) & (long * wide <= _MAX_TABLE_AREA)
+    u0, u1, v0, v1 = u0[fits], u1[fits], v0[fits], v1[fits]
+    score = np.ones(len(u0))
+    for side, (at, begin, end) in enumerate(((u0, v0, v1), (u1, v0, v1), (v0, u0, u1), (v1, u0, u1))):
+        score = np.minimum(score, (edges[side][at, end + 1] - edges[side][at, begin]) / (end - begin + 1))
+        for before, last in ((begin - 11, begin - 3), (end + 4, end + 12)):  # at a corner the edge ends
+            score = np.minimum(score, _PLATE_EDGE + _PLATE_CORNER - (lines[side][at, last] - lines[side][at, before]) / 8)
+    good = np.flatnonzero(score >= _PLATE_EDGE)
+
+    def parted(k: int) -> bool:  # both opposite edges miss the same stretch: the way between two tables
+        for (one, at), (two, across), begin, end in (((0, u0), (1, u1), v0, v1), ((2, v0), (3, v1), u0, u1)):
+            here = slice(begin[k], end[k] + 2)
+            seen = np.flatnonzero(np.diff(lines[one][at[k], here]) + np.diff(lines[two][across[k], here]) > 0)
+            if np.diff(np.concatenate(([-1], seen, [end[k] - begin[k] + 1]))).max() * _CELL > _PLATE_GAP:
+                return True
+        return False
+
+    area = (u1 - u0 + 1) * (v1 - v0 + 1)
+    good = good[np.argsort(-area[good], kind="stable")]
+    largest = next((area[k] for k in good if not parted(k)), None)
+    if largest is None:
+        return table
+    best = max((k for k in good if 0.9 * largest <= area[k] <= largest), key=lambda k: score[k] - area[k] / largest)  # of equal ones the tighter
+    corner = (np.array([(u0[best], v0[best]), (u1[best] + 1, v0[best]), (u1[best] + 1, v1[best] + 1), (u0[best], v1[best] + 1)]) - size // 2) * _CELL
+    plate = Polygon(corner @ turn.T + centre)
+    if plate.area < 1.15 * table.polygon.area or plate.intersection(table.polygon).area < 0.8 * table.polygon.area or np.count_nonzero(shapely.contains_xy(plate.buffer(-0.10), walls[:, 0], walls[:, 1])) >= 100:
+        return table  # (no plate goes through a wall)
+    return Found(table.kind, plate, table.top_m, table.points)
 
 
 def _join_rows(tables: list[Found]) -> list[Found]:

@@ -191,7 +191,10 @@ def discover_missing_items(
             inside = np.zeros(len(member), dtype=bool)
             for _item, polygon in outlines:
                 inside |= shapely.contains_xy(polygon, member[:, 0], member[:, 1])
-            if float(inside.mean()) > 0.15:
+            # the measured seat of a chair is smaller than the chair: most points of the instance lie beside it
+            seated = rule.semantic == "chair" and any(
+                str(item.semantic_label or "").lower() == "chair" and polygon.intersection(rectangle).area >= 0.8 * polygon.area for item, polygon in outlines)
+            if float(inside.mean()) > 0.15 or seated:
                 skip(identifier, label, "inside an existing item")  # that item represents it
                 continue
             footprint = rectangle

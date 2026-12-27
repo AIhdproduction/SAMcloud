@@ -424,9 +424,12 @@ def run_generate(
 
 
 def _storey_source(project_dir: Path, las_path: Path, level_id: str | None) -> Path:
-    """The storey's own cloud of a scan split into storeys, else ``las_path``."""
-    from samcloud.scan_cad.project import storey_cloud
+    """The storey's own cloud of a scan split into storeys (again, when an older version split it), else ``las_path``."""
+    from samcloud.scan_cad.project import is_scan_project, storey_cloud
+    from samcloud.scan_cad.run import PART_OF_RUN_ENV, refresh_storey_clouds
 
+    if level_id and is_scan_project(project_dir) and not os.environ.get(PART_OF_RUN_ENV):  # a scan run did it before its storeys
+        refresh_storey_clouds(project_dir, las_path)
     return storey_cloud(project_dir, level_id) or las_path
 
 

@@ -283,6 +283,20 @@ def test_a_short_open_stretch_is_a_wall_gap_and_a_door_keeps_the_rooms_apart(upm
 
 
 @pytest.mark.parametrize("upm", UPMS)
+def test_a_measured_room_joined_to_the_next_one_only_by_a_slit_is_kept(upm: float) -> None:
+    """One wall cell covers a hall and a small bath through a 0.1 m slit in their partition; the walls part them again."""
+    grid = _grid(upm)
+    walls, (hall, bath) = _two_measured_rooms(upm, 0.1)
+    bath = bath.intersection(_s(box(4.6, 0.0, 7.0, 6.0), upm))
+    walls.append(_s(box(7.0, 0.0, 9.0, 6.0), upm))
+    cell = unary_union([hall, bath, _s(box(4.3, 2.94, 4.7, 3.06), upm)])  # reaches a hair into both wall ends
+    entrance = _opening("DOOR", (2.0, -0.1), 0.0, 0.9, 0.2, upm)
+    assert cell.geom_type == "Polygon"
+    rooms, _ = door_bounded_rooms([cell], walls, [entrance], _floor([box(0, 0, 4.4, 6), box(4.6, 0, 7, 6)], [], upm, grid), grid, upm)
+    assert _areas(rooms, upm) == pytest.approx([2.4 * 6.0, 4.4 * 6.0], rel=0.02)
+
+
+@pytest.mark.parametrize("upm", UPMS)
 def test_unmeasured_ground_outside_the_wall_line_never_becomes_room_floor(upm: float) -> None:
     walls, openings, cores = _flat_with_hall("DOOR", upm)
     gap = _s(box(3.2, 5.9, 5.8, 6.3), upm)  # north wall above the hall not measured

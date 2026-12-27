@@ -311,6 +311,11 @@ SIGNATURE_SIZE_TOLERANCE = 0.25
 SIGNATURE_ANGLE_TOLERANCE_DEG = 12.0
 # strict resolution: two candidates whose scores (about metres) differ by less than this are ambiguous
 SIGNATURE_AMBIGUITY_MARGIN_M = 0.05
+# a room is found again by its floor: each of the two covers this share of the other one, so only one room can match
+SIGNATURE_ROOM_OVERLAP = 0.60
+SIGNATURE_ROOM_SAME = 0.80  # ... and this share when an edit also changes its outline
+SIGNATURE_LOOSE_SIZE = 0.50  # an element whose size was measured anew, for edits that do not touch its geometry
+LOOSE_OPS = frozenset({"rename_room", "rename_rooms_bulk", "rename_element", "set_room_heights", "set_wall_height", "set_furniture_class"})
 
 
 def signature_of(plan: BuildingPlan, element_id: str) -> dict[str, Any] | None:
@@ -337,7 +342,8 @@ def signature_of(plan: BuildingPlan, element_id: str) -> dict[str, Any] | None:
     if kind == "room":
         polygon = _room_polygon(element)
         centre = polygon.centroid if polygon is not None else Point(element.label_point)
-        return {"kind": kind, "name": element.name, "center": [_r(centre.x / upm), _r(centre.y / upm)], "area_m2": _r(element.area_m2, 2)}
+        outline = {} if polygon is None else {"outline": [[_r(x / upm, 2), _r(y / upm, 2)] for x, y in polygon.exterior.coords[:-1]]}
+        return {"kind": kind, "name": element.name, "center": [_r(centre.x / upm), _r(centre.y / upm)], "area_m2": _r(element.area_m2, 2), **outline}
     polygon = _polygon_of(element.get("footprint"))
     centre = polygon.centroid if polygon is not None else Point(0, 0)
     return {"kind": kind, "label": element.get("label"), "center": [_r(centre.x / upm), _r(centre.y / upm)]}
@@ -347,7 +353,24 @@ def _size_ok(a: float, b: float, tolerance: float) -> bool:
     return abs(a - b) <= tolerance * max(abs(a), abs(b), 1e-6)
 
 
-def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str, Any]) -> float | None:
+def _shared_floor(sig: dict[str, Any], current: dict[str, Any]) -> float | None:
+    """The smaller of the two shares two rooms cover of each other; None when one was stored without its outline."""
+    shapes = [Polygon(item["outline"]).buffer(0) if len(item.get("outline") or ()) >= 3 else None for item in (sig, current)]
+    if any(shape is None or shape.area <= 0.0 for shape in shapes):
+        return None
+    return float(shapes[0].intersection(shapes[1]).area / max(shapes[0].area, shapes[1].area))
+
+
+def same_geometry(plan: BuildingPlan, element_id: str, sig: dict[str, Any]) -> bool:
+    """The element found for ``sig`` still has its place and size: an edit may change its geometry or delete it."""
+    found = find_element(plan, element_id)
+    if found is None or found[0] != sig.get("kind") or _signature_score(plan, found[0], found[1], sig) is None:
+        return False
+    shared = _shared_floor(sig, signature_of(plan, element_id) or {}) if found[0] == "room" else None
+    return shared is None or shared >= SIGNATURE_ROOM_SAME
+
+
+def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str, Any], size_tolerance: float = SIGNATURE_SIZE_TOLERANCE) -> float | None:
     """Distance score (lower is better) when ``element`` matches ``sig`` within the tolerances, else None."""
     current = signature_of(plan, _element_id(element))
     if current is None or current.get("kind") != sig.get("kind"):
@@ -368,7 +391,7 @@ def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str,
         across = abs(float((mid_b - a0) @ np.asarray((-direction[1], direction[0]))))
         if across > pos:
             return None
-        if not _size_ok(float(sig["length_m"]), float(current["length_m"]), SIGNATURE_SIZE_TOLERANCE):
+        if not _size_ok(float(sig["length_m"]), float(current["length_m"]), size_tolerance):
             return None
         if abs(float(sig["thickness_m"]) - float(current["thickness_m"])) > max(0.05, SIGNATURE_SIZE_TOLERANCE * float(sig["thickness_m"])):
             return None
@@ -386,11 +409,16 @@ def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str,
         distance = math.dist(sig["center"], current["center"])
         if distance > pos:
             return None
-        if not all(_size_ok(float(a), float(b), SIGNATURE_SIZE_TOLERANCE) for a, b in zip(sig["size_m"], current["size_m"])):
+        if not all(_size_ok(float(a), float(b), size_tolerance) for a, b in zip(sig["size_m"], current["size_m"])):
             return None
         same_label = str(sig.get("label") or "") == str(current.get("label") or "")
+        if size_tolerance > SIGNATURE_SIZE_TOLERANCE and not same_label:
+            return None
         return distance + (0.0 if same_label else 0.1)
     if kind == "room":
+        shared = _shared_floor(sig, current)
+        if shared is not None:
+            return 1.0 - shared if shared >= SIGNATURE_ROOM_OVERLAP else None
         distance = math.dist(sig["center"], current["center"])
         if distance > max(pos, 0.5 * math.sqrt(max(float(sig["area_m2"]), 0.0)) * 0.5):
             return None
@@ -407,7 +435,8 @@ def resolve_signature(plan: BuildingPlan, sig: dict[str, Any] | None, preferred_
     ``strict`` (used when stored edits are re-applied): the best match must be clear.  When another candidate also lies
     within the tolerances and its score differs by less than :data:`SIGNATURE_AMBIGUITY_MARGIN_M`, an :class:`EditError`
     with key ``assistant.history.ambiguous`` is raised instead of silently picking one.  ``preferred_id`` only wins
-    such a tie when its geometry is unchanged (score ~0: the same element, ids did not move).
+    such a tie when its geometry is unchanged (score ~0: the same element, ids did not move).  An element that only fits with
+    another size is found as well; :func:`same_geometry` tells it from one that still fits.
     """
     if not sig or sig.get("kind") not in ELEMENT_KINDS:
         return None
@@ -423,10 +452,12 @@ def resolve_signature(plan: BuildingPlan, sig: dict[str, Any] | None, preferred_
             if score is not None and (best is None or score < best[0]):
                 best = (score, _element_id(element))
         return None if best is None else best[1]
-    scored = sorted(
-        (score, _element_id(element)) for element in _collection(plan, kind)
-        if (score := _signature_score(plan, kind, element, sig)) is not None
-    )
+    scored: list[tuple[float, str]] = []
+    for tolerance in (SIGNATURE_SIZE_TOLERANCE, SIGNATURE_LOOSE_SIZE):
+        scored = scored or sorted(
+            (score, _element_id(element)) for element in _collection(plan, kind)
+            if (score := _signature_score(plan, kind, element, sig, tolerance)) is not None
+        )
     if not scored:
         return None
     by_id = {element_id: score for score, element_id in scored}

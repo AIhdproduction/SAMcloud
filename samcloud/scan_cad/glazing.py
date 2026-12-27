@@ -153,9 +153,11 @@ def _narrow(mask: np.ndarray) -> np.ndarray:
     return np.isin(labels, [index for index in range(1, count + 1) if (labels == index).sum() * CELL_M <= MAX_POST_M])
 
 
-def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTree | None = None, like: Pane | None = None) -> list[Pane]:
+def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTree | None = None, like: Pane | None = None,
+                  last_field: bool = False) -> list[Pane]:
     """Panes between the posts of ``band``; ``points``: x, y, height, class of everything near the plane.  ``like``: the median pane of
-    the row ``band`` goes on; then a pane is one like it with a whole frame, whatever class the frame was given."""
+    the row ``band`` goes on; then a pane is one like it with a whole frame, whatever class the frame was given.  ``last_field``: other
+    glazing stands at both ends of ``band``, which holds one field of the row; a curtain may hide up to half of its pane."""
     relative = points[:, :2] - band.start
     along = relative @ band.direction
     near = (np.abs(relative @ band.facing) <= DEPTH_M) & (along >= -0.3) & (along <= band.length + 0.3) & (points[:, 2] >= 0) & (points[:, 2] < top_m)
@@ -267,7 +269,8 @@ def panes_of_band(points: np.ndarray, band: ScanFace, top_m: float, rooms: cKDTr
     panes = [pane for pane in panes if pane.width >= MIN_PANE_M or not any(
         other is not pane and abs(float((other.center - pane.center) @ pane.axis)) < (other.width + pane.width) / 2 + MAX_POST_M for other in panes)]
     if like is not None:
-        return [replace(pane, sill=like.sill, head=like.head) for pane in panes if pane.frame >= WHOLE_FRAME and abs(pane.width - like.width) <= 0.25 * like.width
+        narrowest = 0.5 if last_field else 0.75
+        return [replace(pane, sill=like.sill, head=like.head) for pane in panes if pane.frame >= WHOLE_FRAME and narrowest * like.width <= pane.width <= 1.25 * like.width
                 and abs(pane.sill - like.sill) <= SAME_HEIGHT_M and abs(pane.head - like.head) <= SAME_HEIGHT_M]
     if len(panes) < ROW_OF_PANES:
         return [pane for pane in panes if pane.window_frame >= MIN_WINDOW_FRAME]
@@ -302,7 +305,8 @@ def _sashes(panes: list[Pane], band: ScanFace, depth: np.ndarray) -> list[Pane]:
     """Two panes of one height with only a frame between them are one window: two narrow sashes, or a pane that a joint, a stile
     or the edge of an open sash cuts in two.  ``depth`` of what stands in the columns of ``band``."""
     # the posts of a row stand at one distance: a pane wider than the others took a post for a stile
-    widest = 1.25 * float(np.median([pane.width for pane in panes])) if len(panes) >= ROW_OF_PANES else MAX_PANE_M
+    usual = float(np.median([pane.width for pane in panes]))
+    widest = 1.25 * usual if len(panes) >= ROW_OF_PANES else MAX_PANE_M
     result: list[Pane] = []
     for pane in panes:  # in the order along the band
         last = result[-1] if result else None
@@ -314,7 +318,11 @@ def _sashes(panes: list[Pane], band: ScanFace, depth: np.ndarray) -> list[Pane]:
         width = last.width + apart + pane.width
         sashes = max(last.width, pane.width) <= MAX_SASH_M and apart <= MEETING_STILE_M
         # glass down to the floor may be a door beside fixed glass
-        cut = min(last.width, pane.width) >= MIN_PANE_M and min(last.sill, pane.sill) > DOOR_RAIL_M and width <= widest and max(apart, depth[max(first - 1, 0):end + 1].max(initial=0.0)) <= STILE_M + CELL_M / 2
+        between = depth[max(first - 1, 0):end + 1].max(initial=0.0)
+        # a strip that makes a pane of the row only with the next one: what cuts it off stands near the glass and is no post, however deep
+        strip = len(panes) >= ROW_OF_PANES and min(last.width, pane.width) < 0.4 * usual and width >= 0.8 * usual and math.isfinite(between)
+        cut = (min(last.width, pane.width) >= MIN_PANE_M - CELL_M / 2 and min(last.sill, pane.sill) > DOOR_RAIL_M and width <= widest
+               and apart <= STILE_M + CELL_M / 2 and (between <= STILE_M + CELL_M / 2 or strip))
         if not (sashes or cut):
             result.append(pane)
             continue
@@ -407,7 +415,7 @@ def _next_panes(found: list[tuple[ScanFace, list[Pane]]], index: int, line: Scan
         piece = replace(piece, start=piece.start + forward * first, end=piece.start + forward * last)
     if piece.length < row.width:
         return None
-    added = [pane for pane in panes_of_band(points, piece, top_m, rooms, row)
+    added = [pane for pane in panes_of_band(points, piece, top_m, rooms, row, joined is not None and piece.length <= row.width + 2 * MAX_POST_M)
              if not any(_crosses(pane, band) or _same_window(pane, [other for other in others if not any(other is part for part in cut)]) for band, others in found if others)]
     panes[:] = [pane for pane in panes if not (any(pane is part for part in cut) and _same_window(pane, added))]
     panes += added
