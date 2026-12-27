@@ -12,7 +12,7 @@ from html import escape
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import ezdxf
 from ezdxf import colors
@@ -601,8 +601,8 @@ def _copy_tree(source: Path, destination: Path) -> None:
 def build_project_package(project_dir: Path | str, package_dir: Path | str, *, config: dict[str, Any],
                           progress_for_phase: Callable[[int], Callable[[float, str], None]], check: Callable[[], None],
                           max_points: int, converter: Path | None = None, photos: bool = False,
-                          splat: str | None = None) -> dict[str, Any]:
-    """Build the point cloud, DXF and IFC views for a project-share package; ``photos`` adds the pixelated photos, ``splat`` that splat file."""
+                          splat: str | Iterable[str] | None = None) -> dict[str, Any]:
+    """Build the point cloud, DXF and IFC views for a project-share package; ``photos`` adds the pixelated photos, ``splat`` that splat file or those files."""
     directory, package = Path(project_dir), Path(package_dir)
     prepare = progress_for_phase(0)
     points, original = export.prepare_points(directory, max_points, prepare, check)

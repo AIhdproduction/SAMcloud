@@ -10,7 +10,16 @@ from typing import Any
 from samcloud.share.providers.base import ProgressCallback, ProviderError, ShareProvider
 from samcloud.share.providers.local import LocalProvider
 
-__all__ = ["LocalProvider", "ProgressCallback", "ProviderError", "ShareProvider", "get_provider"]
+__all__ = ["LocalProvider", "ProgressCallback", "ProviderError", "ShareProvider", "get_provider", "max_file_bytes"]
+
+
+def max_file_bytes(name: str) -> int | None:
+    """Largest single file the provider ``name`` takes (``None`` = unlimited); needs no credentials."""
+    if name == "cloudflare_r2":
+        from samcloud.share.providers.cloudflare_r2 import CloudflareR2Provider
+
+        return CloudflareR2Provider.max_file_bytes
+    return ShareProvider.max_file_bytes
 
 
 def get_provider(config: dict[str, Any], project_dir: Path | str | None = None, name: str | None = None) -> ShareProvider:

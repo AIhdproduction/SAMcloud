@@ -125,10 +125,13 @@ class CellMesh extends SplatMesh {
     }
   }
 
+  /* Spark's program caches keep a reference to every mesh ever drawn: let go of the arrays too, not only of the textures. */
   dispose() {
-    this.cells?.value.dispose();
-    this.packedSplats.extra.sh1Texture?.value.dispose();
+    const { packedSplats } = this, textures = [this.cells?.value, packedSplats.extra.sh1Texture?.value, packedSplats.source];
     super.dispose();
+    for (const texture of textures) if (texture) { texture.dispose(); texture.image.data = null; }
+    packedSplats.packedArray = null;
+    packedSplats.extra = {};
   }
 }
 

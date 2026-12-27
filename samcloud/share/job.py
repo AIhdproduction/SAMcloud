@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from samcloud.acquisition.scan import is_scan
 from samcloud.share import export
@@ -107,8 +107,8 @@ SPLAT = ShareKind("splat", "splat_share", Path("reports") / "splat_share_progres
 KINDS = (POINTCLOUD, PROJECT, SPLAT)
 
 
-def share_kind(kind: ShareKind, *, photos: bool = False, splat: str | None = None) -> ShareKind:
-    """``kind`` with the chosen parts: pixelated photos (project) and the splat file (project, splat alone)."""
+def share_kind(kind: ShareKind, *, photos: bool = False, splat: str | Iterable[str] | None = None) -> ShareKind:
+    """``kind`` with the chosen parts: pixelated photos (project) and the splat file or files (project, splat alone)."""
     if kind.name == PROJECT.name and photos:
         kind = replace(kind, phases=_PROJECT_PHOTO_PHASES, build=partial(kind.build, photos=True))
     if kind.name in (PROJECT.name, SPLAT.name) and splat:
@@ -224,7 +224,7 @@ class ShareJob:
     def __init__(self, project_dir: Path | str, *, config: dict[str, Any] | None = None,
                  provider: ShareProvider | None = None, max_points: int | None = None,
                  project_manager: Any | None = None, converter: Path | None = None, kind: ShareKind = POINTCLOUD,
-                 photos: bool = False, splat: str | None = None) -> None:
+                 photos: bool = False, splat: str | Iterable[str] | None = None) -> None:
         kind = share_kind(kind, photos=photos, splat=splat)
         self.project_dir = Path(project_dir).resolve()
         self.config = config if config is not None else export.load_share_config()

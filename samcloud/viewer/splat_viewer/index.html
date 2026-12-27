@@ -34,7 +34,12 @@
     <strong id="notice-title"></strong>
     <progress id="notice-bar" max="1" data-label-de="Ladefortschritt" data-label-en="Loading progress" hidden></progress>
     <p id="notice-text"></p>
-    <button type="button" id="retry" data-de="Nochmals versuchen" data-en="Try again" hidden></button>
+    <div class="answers">
+      <button type="button" id="accept" data-de="Laden" data-en="Load" hidden></button>
+      <button type="button" id="cancel" data-de="Abbrechen" data-en="Cancel" hidden></button>
+      <button type="button" id="close" data-de="Schliessen" data-en="Close" hidden></button>
+      <button type="button" id="retry" data-de="Nochmals versuchen" data-en="Try again" hidden></button>
+    </div>
   </section>
   <div class="pad" id="pad" role="group" data-label-de="Bewegen" data-label-en="Move" hidden>
     <button type="button" data-key="KeyW" data-label-de="Vorwärts" data-label-en="Forward">▲</button>

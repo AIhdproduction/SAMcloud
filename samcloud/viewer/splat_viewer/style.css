@@ -36,7 +36,9 @@ button:focus-visible, select:focus-visible { outline: 2px solid #26b7ef; outline
 .notice progress::-moz-progress-bar { background: #26b7ef; }
 .notice.is-error { border-color: #ef6b73; }
 .notice.is-error strong { color: #ffd9dc; }
+.notice .answers { display: flex; justify-content: center; gap: 8px; }
 .notice button { margin-top: 14px; }
+#accept { border-color: #26b7ef; background: #16516c; color: #fff; }
 
 .pad { position: absolute; z-index: 30; left: 12px; bottom: calc(48px + env(safe-area-inset-bottom)); display: grid; grid-template-areas: "q w e" "a s d"; grid-template-columns: repeat(3, 48px); gap: 6px; }
 .pad button { min-height: 48px; padding: 0; background: rgba(16, 33, 49, .82); font-size: 16px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
@@ -62,6 +64,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid #26b7ef; outline
   .toolbar > button { flex: 0 0 auto; }
   .toolbar select { flex: 1 1 0; min-width: 0; max-width: none; padding: 7px 4px 7px 8px; }
   .toolbar #file { flex-grow: 1.5; }
+  .toolbar:has(#file:not([hidden])) select { flex: 1 1 40%; }  /* a row of their own: the size of the file has to be readable */
 }
 /* the help is about mouse and keyboard; a finger finds its way with the pad */
 @media (max-width: 300px) {

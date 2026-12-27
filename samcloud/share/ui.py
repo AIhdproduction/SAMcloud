@@ -33,8 +33,8 @@ from samcloud.share.job import (
 )
 from samcloud.share.photos import estimate
 from samcloud.share.project import project_share_available
-from samcloud.share.providers import ProviderError
-from samcloud.share.splat import DEFAULT_FILE, file_sizes, splat_outdated, splat_share_available
+from samcloud.share.providers import ProviderError, max_file_bytes
+from samcloud.share.splat import PRESELECTED, file_sizes, shared_files, splat_outdated, splat_share_available
 from samcloud.splat.licence import licence_of
 from samcloud.splat.meta import load_splat_meta
 
@@ -46,6 +46,10 @@ def provider_name(config: dict[str, Any] | None = None) -> str:
     """Provider in effect (environment override, else ``config/share.yaml``)."""
     config = config if config is not None else export.load_share_config()
     return str(os.environ.get("SAMCLOUD_SHARE_PROVIDER") or config.get("provider") or "cloudflare_r2")
+
+
+def _splat_label(key: str, megabytes: float) -> str:
+    return t(f"share.splat.file_{key}", size=max(1, round(megabytes)))
 
 
 def needs_credentials() -> bool:
@@ -208,8 +212,9 @@ class ShareDialog:
         self._text: ui.label | None = None
         self.photos = kind is PROJECT  # "share photos (pixelated)" is on by default
         self.splat_sizes = {} if kind is POINTCLOUD else file_sizes(self.project_dir)
-        # the file to share, None = without the splat; the small one is the default, "Fein" is offered with its size
-        self.splat = DEFAULT_FILE if DEFAULT_FILE in self.splat_sizes else next(iter(self.splat_sizes), None)
+        self.splat_limit = max_file_bytes(provider_name()) if self.splat_sizes else None
+        self.splats = self._preselected_splats()  # the files to share, empty = without the splat
+        self._go: list[ui.button] = []  # the buttons that start a share
         self._photo_estimate: dict[str, Any] | None = None
 
     # opening -----------------------------------------------------------------------------------
@@ -239,6 +244,16 @@ class ShareDialog:
         return translate_or(f"share.{self.kind.name}.{key}", fallback, **params)
 
     # state -------------------------------------------------------------------------------------
+    def _splat_fits(self, key: str) -> bool:
+        return self.splat_limit is None or self.splat_sizes[key] <= self.splat_limit
+
+    def _preselected_splats(self) -> list[str]:
+        """What the present link holds when it was made with this choice, else the compact and the fine file."""
+        fitting = [key for key in self.splat_sizes if self._splat_fits(key)]
+        before = (get_share(self.project_dir, kind=self.kind) or {}).get("splat") if fitting else None
+        wanted = before["files"] if isinstance(before, dict) and before.get("files") else PRESELECTED
+        return [key for key in fitting if key in wanted] or fitting[:1]
+
     def _state_key(self) -> tuple[Any, ...]:
         progress = share_manager.status(self.project_dir, kind=self.kind)
         block = get_share(self.project_dir, kind=self.kind)
@@ -285,6 +300,7 @@ class ShareDialog:
     def render(self) -> None:
         assert self.body is not None
         self.body.clear()
+        self._go = []
         self._bar = self._text = None
         self._view = self._state_key()
         progress = share_manager.status(self.project_dir, kind=self.kind)
@@ -307,8 +323,16 @@ class ShareDialog:
     def _footer(self, *buttons: tuple[str, Any, str]) -> None:
         with ui.row().classes("w-full justify-end gap-2"):
             for label, handler, marker in buttons:
-                ui.button(label, on_click=handler).props("outline" if marker != "share-start" else "").mark(marker)
+                button = ui.button(label, on_click=handler).props("outline" if marker != "share-start" else "").mark(marker)
+                if marker in ("share-start", "share-recreate"):
+                    self._go.append(button)
             ui.button(self._t("close"), on_click=self.close).props("flat").mark("share-close")
+        self._allow_start()
+
+    def _allow_start(self) -> None:
+        """A share of the splat alone needs at least one file."""
+        for button in self._go:
+            button.set_enabled(self.kind is not SPLAT or bool(self.splats))
 
     def _render_photo_choice(self) -> None:
         """Checkbox "share photos (pixelated)" with the number of images and the additional package size."""
@@ -340,23 +364,29 @@ class ShareDialog:
         ui.timer(0.1, count, once=True)
 
     def _render_splat_choice(self) -> None:
-        """Project: checkbox "share splat"; both kinds: the file with its size when there is more than one."""
+        """One checkbox per splat file with its size, locked with the reason when the storage does not take it, and the sum."""
         if not self.splat_sizes:
             if self.kind is PROJECT and splat_outdated(self.project_dir):
                 ui.label(t("share.splat.outdated")).classes("text-sm text-warning").mark("share-splat-outdated")
             return
-        first = next(iter(self.splat_sizes))
-        options = {key: t(f"share.splat.file_{key}", size=max(1, round(size / 1e6))) for key, size in self.splat_sizes.items()}
-        chosen = self.splat or (DEFAULT_FILE if DEFAULT_FILE in options else first)
+        boxes: dict[str, ui.checkbox] = {}
 
         def update() -> None:
-            self.splat = files.value if include is None or include.value else None
-            files.set_enabled(self.splat is not None)
+            self.splats = [key for key, box in boxes.items() if box.value]
+            if self.splats:
+                total.set_text(t("share.splat.total", size=max(1, round(sum(self.splat_sizes[key] for key in self.splats) / 1e6))))
+            else:
+                total.set_text(t("share.splat.without" if self.kind is PROJECT else "share.splat.none_chosen"))
+            self._allow_start()
 
-        include = None
-        if self.kind is PROJECT:
-            include = ui.checkbox(t("share.splat.include"), value=self.splat is not None, on_change=update).mark("share-splat")
-        files = ui.select(options, value=chosen, label=t("share.splat.file"), on_change=update).props("outlined dense").classes("w-full").mark("share-splat-file")
+        ui.label(t("share.splat.include")).classes("text-sm font-medium").mark("share-splat")
+        with ui.column().classes("w-full gap-0"):
+            for key, size in self.splat_sizes.items():
+                boxes[key] = ui.checkbox(_splat_label(key, size / 1e6), value=key in self.splats, on_change=update).mark(f"share-splat-{key}")
+                if not self._splat_fits(key):
+                    boxes[key].set_enabled(False)
+                    ui.label(t("share.splat.file_too_large", limit=round(self.splat_limit / 1e6))).classes("text-xs text-warning q-pl-xl").mark(f"share-splat-{key}-locked")
+        total = ui.label("").classes("text-sm").mark("share-splat-total")
         ui.label(t("share.splat.hint")).classes("text-xs sam-muted")
         meta = load_splat_meta(self.project_dir)
         if meta is not None:
@@ -427,7 +457,7 @@ class ShareDialog:
                         ui.label(self._t("photos_withheld", count=photos["withheld"])).classes("text-xs text-warning").mark("share-photos-withheld")
             splat = block.get("splat")
             if isinstance(splat, dict):
-                ui.label(t(f"share.splat.file_{splat['file']}", size=max(1, round(splat["size_mb"])))).classes("text-xs sam-muted").mark("share-splat-result")
+                ui.label(" · ".join(_splat_label(key, size) for key, size in shared_files(splat).items())).classes("text-xs sam-muted").mark("share-splat-result")
                 if splat.get("fallback"):
                     ui.label(t("share.splat.fallback")).classes("text-xs text-warning").mark("share-splat-fallback")
             with ui.row().classes("gap-2"):
@@ -460,7 +490,7 @@ class ShareDialog:
             ui.label(self._t("confirm")).classes("text-sm")
             if self.photos:
                 ui.label(self._t("confirm_photos")).classes("text-sm").mark("share-confirm-photos")
-            if self.kind is PROJECT and self.splat:
+            if self.kind is PROJECT and self.splats:
                 ui.label(t("share.splat.confirm")).classes("text-sm").mark("share-confirm-splat")
             with ui.row().classes("justify-end w-full gap-2"):
                 ui.button(self._t("confirm_no"), on_click=confirm.close).props("flat").mark("share-confirm-no")
@@ -474,7 +504,7 @@ class ShareDialog:
         if self.kind is SPLAT:
             return ["splat_share_confirmed"]
         return ["project_share_confirmed", *(["project_share_photos_confirmed"] if self.photos else []),
-                *(["project_share_splat_confirmed"] if self.splat else [])]
+                *(["project_share_splat_confirmed"] if self.splats else [])]
 
     def _confirmed(self, confirm: ui.dialog) -> None:
         manager = ProjectManager()
@@ -488,7 +518,7 @@ class ShareDialog:
     def _launch(self) -> None:
         try:
             share_manager.start(self.project_dir, kind=self.kind, **({"photos": True} if self.photos else {}),
-                                **({"splat": self.splat} if self.splat else {}))
+                                **({"splat": list(self.splats)} if self.splats else {}))
         except Exception as error:  # e.g. missing credentials: show it, never hang
             LOGGER.warning("share start failed: %s", error)
             ui.notify(str(error), type="negative")
@@ -508,7 +538,7 @@ class ShareDialog:
         self.render()
 
     def recreate(self) -> None:
-        if self.photos or self.splat:
+        if self.photos or self.splats:
             self.start()  # asks once more when photos or the splat are new in this share
         else:
             self._launch()

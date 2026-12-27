@@ -65,7 +65,7 @@ def test_splat_alone_contains_only_viewer_file_and_reduced_meta(tmp_path: Path) 
     assert not splat_share.splat_share_available(directory)
     add_splat(directory, {"fine": 900, "compact": 300})
     result, site = _share(directory, tmp_path, kind=job.SPLAT)
-    assert result and result["splat"] == {"file": "compact", "size_mb": 0.0, "splats": 150, "fallback": False} and result["points"] == 150
+    assert result and result["splat"] == {"file": "compact", "size_mb": 0.0, "splats": 150, "fallback": False, "files": {"compact": 0.0}} and result["points"] == 150
     root = site / result["share_id"]
     assert sorted(path.name for path in (root / "data").rglob("*") if path.is_file()) == ["compact.spz", "share.json", "splat_meta.json"]
     assert not list(root.rglob("*.jpg"))
@@ -108,6 +108,24 @@ def test_size_limit_falls_back_to_compact_or_stops_with_a_reason(tmp_path: Path)
     assert result is None and progress["state"] == "error" and "too large" in progress["error"]
 
 
+def test_several_files_are_shared_and_only_those_that_are_too_large_stay_out(tmp_path: Path) -> None:
+    directory = make_project(tmp_path, with_cloud=False)
+    add_splat(directory, {"rooms": 800_000, "fine": 900_000, "compact": 300_000})
+    result, site = _share(directory, tmp_path, kind=job.SPLAT, splat=["fine", "compact"])
+    assert result["splat"] == {"file": "fine", "size_mb": 1.2, "splats": 450_000, "fallback": False, "files": {"compact": 0.3, "fine": 0.9}}
+    data = site / result["share_id"] / "data"
+    meta = json.loads((data / "splat_meta.json").read_text(encoding="utf-8"))
+    assert set(meta["files"]) == {"compact", "fine"} and meta["default_file"] == "fine", "a computer starts with the fine file"
+    assert sorted(path.name for path in (data / "web").iterdir()) == ["compact.spz", "fine.spz"]
+    assert "private" not in (data / "splat_meta.json").read_text(encoding="utf-8")
+    assert json.loads((data / "share.json").read_text(encoding="utf-8"))["splats"] == 0
+    result, _site = _share(directory, tmp_path, kind=job.SPLAT, splat=["compact", "fine", "rooms"], limit=850_000)
+    assert result["splat"]["files"] == {"compact": 0.3, "rooms": 0.8} and result["splat"]["fallback"] is True
+    assert job.get_share(directory, kind=job.SPLAT)["splat"] == result["splat"], "the project file keeps the choice"
+    result, _site = _share(directory, tmp_path, kind=job.SPLAT, splat=["compact", "rooms"])
+    assert result["splat"]["file"] == "rooms" and result["splat"]["fallback"] is False
+
+
 def test_a_splat_that_is_switched_off_is_not_shared(tmp_path: Path) -> None:
     directory = make_project(tmp_path, with_cloud=False)
     add_splat(directory, {"compact": 300})
@@ -132,8 +150,8 @@ def test_ply_header_with_a_local_path_is_reported(tmp_path: Path) -> None:
     assert export.scan_package(tmp_path) == ["absolute path: a.ply", "image file: logo.png"]
 
 
-@pytest.mark.parametrize("chosen", [None, "fine"])
-def test_project_share_with_and_without_splat(tmp_path: Path, chosen: str | None) -> None:
+@pytest.mark.parametrize("chosen", [None, "fine", ["compact", "fine"]])
+def test_project_share_with_and_without_splat(tmp_path: Path, chosen: str | list[str] | None) -> None:
     directory = make_project(tmp_path, "demo", points=400)
     (directory / "products" / "dxf" / "export").mkdir(parents=True)
     drawing = ezdxf.new()
@@ -147,7 +165,7 @@ def test_project_share_with_and_without_splat(tmp_path: Path, chosen: str | None
     views = json.loads((package / "data" / "project.json").read_text(encoding="utf-8"))["views"]
     assert (package / "splat").exists() is bool(chosen) and views == (["dxf", "pc", "splat"] if chosen else ["dxf", "pc"]) and ("splat" in result) is bool(chosen)
     if chosen:
-        assert (package / "splat" / "data" / "web" / "fine.spz").is_file() and not list(package.rglob("compact.spz"))
+        assert (package / "splat" / "data" / "web" / "fine.spz").is_file() and len(list(package.rglob("compact.spz"))) == (chosen != "fine")
         page = (package / "splat" / "index.html").read_text(encoding="utf-8")
         assert '../js/register.js" data-root="../" data-view="splat"' in page and "../css/register.css" in page
 
@@ -238,17 +256,47 @@ async def test_splat_button_opens_its_own_dialog(tmp_path: Path, monkeypatch: py
     async with _page_user("/", route, directory, monkeypatch) as user:
         user.find(marker="splat-share-button").click()
         await user.should_see("Share splat via QR code")
-        select = _element(user, "share-splat-file")
-        assert select.value == "compact" and select.options == {"compact": "Compact (30 MB)", "fine": "Fine (90 MB)"}
-        assert _markers(user, "share-photos") == _markers(user, "share-splat") == 0
+        compact, fine, total = (_element(user, f"share-splat-{name}") for name in ("compact", "fine", "total"))
+        assert compact.value is fine.value is True and (compact.text, fine.text) == ("Compact (30 MB)", "Fine (90 MB)")
+        assert total.text == "Splat in total: 120 MB" and _markers(user, "share-photos") == 0
         with user:
-            select.value = "fine"
+            compact.value = fine.value = False
+        assert not _element(user, "share-start").enabled and total.text == "Choose at least one file."
+        with user:
+            fine.value = True
+        assert _element(user, "share-start").enabled and total.text == "Splat in total: 90 MB"
         user.find(marker="share-start").click()
         await user.should_see("is not pixelated")
         assert not started
         user.find(marker="share-confirm-yes").click()
         await user.should_see(marker="share-dialog")
-    assert started == [{"kind": job.SPLAT, "splat": "fine"}]
+    assert started == [{"kind": job.SPLAT, "splat": ["fine"]}]
+
+
+@pytest.mark.anyio
+async def test_files_too_large_for_the_storage_are_locked_with_the_reason(tmp_path, monkeypatch, started) -> None:
+    directory = make_project(tmp_path, with_cloud=False)
+    add_splat(directory, {"rooms": 80_000_000, "fine": 90_000_000, "compact": 30_000_000})
+    monkeypatch.setattr(share_ui, "max_file_bytes", lambda _name: 85_000_000)
+    async with _page_user("/", _route(lambda: share_ui.ShareDialog(directory, kind=job.SPLAT).open()), directory, monkeypatch) as user:
+        await user.should_see(marker="share-splat-fine-locked")
+        fine, compact, rooms = (_element(user, f"share-splat-{key}") for key in ("fine", "compact", "rooms"))
+        assert not fine.enabled and fine.value is False and "at most 85 MB" in _element(user, "share-splat-fine-locked").text
+        assert compact.enabled and compact.value and rooms.enabled and not rooms.value and _markers(user, "share-splat-rooms-locked") == 0
+        with user:
+            rooms.value = True
+        assert _element(user, "share-splat-total").text == "Splat in total: 110 MB"
+        user.find(marker="share-start").click()
+        await user.should_see(marker="share-confirm-yes")
+        user.find(marker="share-confirm-yes").click()
+        await user.should_see(marker="share-dialog")
+    assert started == [{"kind": job.SPLAT, "splat": ["compact", "rooms"]}]
+
+
+def test_the_limit_is_known_without_credentials() -> None:
+    from samcloud.share.providers import max_file_bytes
+
+    assert max_file_bytes("cloudflare_r2") == 5 * 1024**3 and max_file_bytes("local") is None
 
 
 @pytest.mark.anyio
@@ -262,32 +310,38 @@ async def test_project_dialog_offers_the_splat(tmp_path: Path, monkeypatch: pyte
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     async with _page_user("/", _route(lambda: share_ui.ShareDialog(directory, kind=job.PROJECT).open()), directory, monkeypatch) as user:
         await user.should_see(marker="share-splat")
-        assert _element(user, "share-splat").value is True
+        boxes = [_element(user, f"share-splat-{key}") for key in ("compact", "fine")]
+        assert all(box.value for box in boxes)
         if not include:
             with user:
-                _element(user, "share-splat").value = False
+                for box in boxes:
+                    box.value = False
+            assert _element(user, "share-splat-total").text == "Without splat" and _element(user, "share-start").enabled
         user.find(marker="share-start").click()
         if include:
             await user.should_see(marker="share-confirm-splat")
             assert not started
             user.find(marker="share-confirm-yes").click()
             await user.should_see(marker="share-dialog")
-    assert started == [{"kind": job.PROJECT, "photos": True, **({"splat": "compact"} if include else {})}]
+    assert started == [{"kind": job.PROJECT, "photos": True, **({"splat": ["compact", "fine"]} if include else {})}]
 
 
 @pytest.mark.anyio
-async def test_result_names_the_smaller_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: list[dict[str, Any]]) -> None:
+@pytest.mark.parametrize("several", [False, True])
+async def test_result_names_the_shared_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: list[dict[str, Any]], several: bool) -> None:
     directory = make_project(tmp_path, with_cloud=False)
-    add_splat(directory, {"fine": 900, "compact": 300})
+    add_splat(directory, {"rooms": 800, "fine": 900, "compact": 300})
     path = directory / "project.samcloud.yml"
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     document["splat_share"] = {"url": "https://example.test/s", "share_id": "s", "provider": "local", "points": 150, "size_mb": 3.0,
-                               "splat": {"file": "compact", "size_mb": 30.1, "splats": 150, "fallback": True}}
+                               "splat": {"file": "compact", "size_mb": 30.1, "splats": 150, "fallback": True,
+                                         **({"files": {"compact": 30.1, "rooms": 80.2}} if several else {})}}  # one file: a link from before the choice
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     async with _page_user("/", _route(lambda: share_ui.ShareDialog(directory, kind=job.SPLAT).open()), directory, monkeypatch) as user:
         await user.should_see("150 splats, 3.0 MB")
-        assert _element(user, "share-splat-result").text == "Compact (30 MB)"
-        assert "smaller file was shared" in _element(user, "share-splat-fallback").text
+        assert _element(user, "share-splat-result").text == ("Compact (30 MB) · Per room (80 MB)" if several else "Compact (30 MB)")
+        assert [_element(user, f"share-splat-{key}").value for key in ("compact", "fine", "rooms")] == ([True, False, True] if several else [True, True, False])
+        assert "was not shared because it is larger" in _element(user, "share-splat-fallback").text
 
 
 def test_dialog_texts_exist_in_both_languages() -> None:

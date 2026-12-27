@@ -18,7 +18,7 @@
     document.getElementById("project-name").textContent = share.project_name;
     document.title = `${share.project_name} – SAMcloud`;
     SAMLanguage.bind(() => {
-      document.getElementById("project-meta").textContent = `${share.created_at} · ${SAMLanguage.number(share.splats)} ${t("splats")}`;
+      document.getElementById("project-meta").textContent = `${share.created_at}${share.splats ? ` · ${SAMLanguage.number(share.splats)} ${t("splats")}` : ""}`;
     });
     document.getElementById("licence-note").hidden = share.non_commercial !== true;
   }).catch(() => { /* only the title is missing */ });
