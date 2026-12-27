@@ -190,7 +190,14 @@ def test_wide_page_layout_class(monkeypatch) -> None:
         def label(self, *args, **kwargs) -> _FakeElement:
             return _FakeElement("label")
 
+        def refreshable(self, function):
+            return function
+
+        def timer(self, *args, **kwargs) -> None:
+            pass
+
     monkeypatch.setattr(layout, "ui", _FakeUI())
+    monkeypatch.setattr("samcloud.app.state.state.active_project_directory", None)
 
     recorded.clear()
     layout.render_page("x", lambda: None, current_path="/dense", wide=True)
