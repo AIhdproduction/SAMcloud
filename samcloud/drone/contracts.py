@@ -510,6 +510,7 @@ _DEFAULT_CONFIG: dict = {
             "symmetry_deg": 5.0,
             "fit_tolerance_m": 0.02,
         },
+        "roof_choice": {"enabled": True},
         "green_roof": {
             "enabled": True,
             "reconstruct": False,
@@ -610,6 +611,7 @@ _DEFAULT_CONFIG: dict = {
             "ridge_max_offset_m": 0.5,
             "direction_min_edge_m": 4.0,
             "direction_min_delta_deg": 10.0,
+            "refine_direction": False,
             "max_rmse_increase_m": 0.05,
             "straighten_outline": True,
             "ridge_share": 0.8,

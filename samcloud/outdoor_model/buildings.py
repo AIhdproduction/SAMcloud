@@ -12,7 +12,7 @@ from samcloud.bim.core.model import (
     OpeningElement, OpeningParams, ParamOrigin, Status, WallElement, WallFunction, WallJustification, WallParams,
     WindowElement, WindowParams,
 )
-from samcloud.buildings.facades import facade_surfaces
+from samcloud.buildings.facades import facade_surfaces, numbering_surfaces
 from samcloud.drone.contracts import BuildingModel, LocalFrame, Opening, QAEntry
 from samcloud.outdoor_model.element_ids import roof_id, tag, tag_element
 
@@ -120,6 +120,34 @@ def _ground_polygon(model: BuildingModel):
     return None if union.is_empty else union
 
 
+def _wall_numbers(model: BuildingModel, hosting: list, merged: list[tuple[object, list[int], int]]) -> list[int]:
+    """The id number of every wall in ``merged``: walls numbered earlier (:func:`numbering_surfaces`) keep their number, so
+    stored edits stay on their wall; of several walls made from one the largest keeps it, the others follow at the end."""
+    corners = np.asarray(model.vertices, float)[np.asarray(model.faces, int)]
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    before = numbering_surfaces(model)
+    position = {face: pos for pos, surface in enumerate(before) for face in surface.face_indices}
+    protected = set()
+    for surface in hosting:
+        share: dict[int, float] = {}
+        for face in position.keys() & set(surface.face_indices):
+            share[position[face]] = share.get(position[face], 0.0) + area[face]
+        protected.update([max(share, key=share.get)] if share else [])
+    former = _merge_small_surfaces(model, before, protected)
+    number_of = {face: number for number, (_, indices, _) in enumerate(former) for face in indices}
+    shared: dict[tuple[int, int], float] = {}
+    for wall, (_, indices, _) in enumerate(merged):
+        for face in number_of.keys() & set(indices):
+            shared[number_of[face], wall] = shared.get((number_of[face], wall), 0.0) + area[face]
+    kept: dict[int, int] = {}
+    for number, wall in sorted(shared, key=lambda key: (-shared[key], key)):
+        if wall not in kept and number not in kept.values():
+            kept[wall] = number
+    new = (wall for wall in range(len(merged)) if wall not in kept)
+    kept.update({wall: len(former) + rank for rank, wall in enumerate(new)})
+    return [kept[wall] for wall in range(len(merged))]
+
+
 def _wall_elements(model: BuildingModel, facades, protected: set[int] | None = None, reveal: float = 0.0) -> tuple[list[WallElement], dict[int, int]]:
     """One WallElement per facade plane; returns the walls and a surface-position -> wall-index map.
 
@@ -131,7 +159,9 @@ def _wall_elements(model: BuildingModel, facades, protected: set[int] | None = N
     walls: list[WallElement] = []
     index_map: dict[int, int] = {}
     footprint = _ground_polygon(model) if reveal > 0 else None
-    for primary, indices, members in _merge_small_surfaces(model, surfaces, protected or set()):
+    merged = _merge_small_surfaces(model, surfaces, protected or set())
+    numbers = _wall_numbers(model, [surfaces[pos] for pos in protected or () if pos < len(surfaces)], merged)
+    for number, (primary, indices, members) in zip(numbers, merged):
         pts = vertices[faces[indices].ravel()]
         z_min, z_max = float(pts[:, 2].min()), float(pts[:, 2].max())
         direction = np.asarray(primary.direction_xy, float)
@@ -144,7 +174,7 @@ def _wall_elements(model: BuildingModel, facades, protected: set[int] | None = N
             index_map[member] = index
         start, shift = _host_axis(origin, direction, getattr(primary, "normal_xy", None), reveal, footprint=footprint, length=length)
         walls.append(WallElement(
-            id=f"building-{model.building_id}-facade-{index}", name=f"Building {model.building_id} facade {index}",
+            id=f"building-{model.building_id}-facade-{number}", name=f"Building {model.building_id} facade {number}",
             building_id=f"building-{model.building_id}", params=WallParams(
                 start=tuple(float(v) for v in start), end=tuple(float(v) for v in start + direction * length),
                 thickness=HOST_THICKNESS_M, height=max(z_max - z_min, 0.1), base_offset=z_min,
