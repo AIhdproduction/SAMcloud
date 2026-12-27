@@ -2518,23 +2518,105 @@ def _filter_stereo_workspace(dense_dir: Path, without: Collection[str] = ()) -> 
 
 STEREO_RETRIES = 3
 STEREO_RETRY_PAUSE_S = 30.0
+STEREO_SIZE_RECORD = "max_image_size.txt"  # beside the maps: the resolution they are computed with
+STEREO_DISK_RESERVE = 1 << 30
 STEREO_MAX_MISSING_SHARE = 0.005  # so few views without a depth map do not cost the run
 # How COLMAP ends after an error it did not catch (Windows, MSVC abort, POSIX); a stopped process ends with another code.
 COLMAP_CRASH_CODES = frozenset({0xC0000409, 0xC0000409 - 2**32, 3, 134, -6})
 
 
-def _stereo_map_complete(path: Path) -> bool:
-    """Whether a COLMAP map holds exactly the values its header (``width&height&channels&``) announces."""
+def _stereo_map_size(path: Path) -> tuple[int, int] | None:
+    """Width and height of a COLMAP map; None unless it holds exactly the values its header (``width&height&channels&``) announces."""
     try:
         with open(path, "rb") as handle:
             header = re.match(rb"(\d+)&(\d+)&(\d+)&", handle.read(64))
             size = os.fstat(handle.fileno()).st_size
     except FileNotFoundError:
-        return False
+        return None
     if header is None:
-        return False
+        return None
     width, height, channels = (int(value) for value in header.groups())
-    return size == header.end() + 4 * width * height * channels
+    return (width, height) if size == header.end() + 4 * width * height * channels else None
+
+
+def _stereo_views(dense_dir: Path) -> list[str]:
+    """The reference images of ``patch-match.cfg``."""
+    config = dense_dir / "stereo" / "patch-match.cfg"
+    if not config.is_file():
+        return []
+    lines = [line.strip() for line in config.read_text(encoding="utf-8").splitlines()]
+    return [line for line in lines if line and not line.startswith("#")][::2]
+
+
+def _stereo_kinds(dense_config: dict) -> tuple[str, ...]:
+    """The maps COLMAP writes per view; the last kind is the final one."""
+    return ("photometric", "geometric") if dense_config.get("use_geometric_consistency", True) else ("photometric",)
+
+
+def _resumed_dense_size(
+    dense_config: dict, outdir: Path, capture_type: str | None, *, check_space: bool = False,
+) -> tuple[int, str | None]:
+    """Resolution of the depth maps a run was started with, so that a workspace never mixes two sizes.
+
+    Known from the record beside the maps, else from the maps themselves, else from the undistorted images, which were
+    written at that size. With ``check_space`` the run stops when the maps still missing do not fit on the disk.
+    """
+    from PIL import Image
+
+    from samcloud.acquisition.preflight import format_gb
+    from samcloud.colmap.alignment import dense_size_settings
+
+    dense_dir = outdir / "dense"
+    views, images = _stereo_views(dense_dir), {}
+    for view in views:
+        try:
+            with Image.open(dense_dir / "images" / view) as image:
+                images[view] = image.size
+        except (OSError, ValueError):
+            continue
+    try:
+        size = int((dense_dir / "stereo" / STEREO_SIZE_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        size = None
+    done: list[tuple[int, int]] = []  # long side of the image and of its map
+    missing: list[tuple[str, int]] = []
+    for view in views:
+        for kind in _stereo_kinds(dense_config):
+            for folder, channels in (("depth_maps", 1), ("normal_maps", 3)):
+                found = _stereo_map_size(dense_dir / "stereo" / folder / f"{view}.{kind}.bin")
+                if found is None:
+                    missing.append((view, channels))
+                elif view in images:
+                    done.append((max(images[view]), max(found)))
+    configured = dense_size_settings(dense_config, capture_type)["max_image_size"]
+    if not images or (size is None and not done and configured != "auto"):
+        return _dense_size_from_inputs(dense_config, outdir, dense_dir / "images", capture_type)
+
+    def fitting(limit: int) -> int:
+        return sum(abs(min(image, limit) - side) <= 1 for image, side in done)  # COLMAP only makes larger images smaller
+
+    longest = max(max(image) for image in images.values())
+    if size is None:
+        size = max({longest, *(side for image, side in done if side < image - 1)}, key=lambda limit: (fitting(limit), limit))
+    if odd := len(done) - fitting(size):
+        print(f"WARNING: {odd} of {len(done)} depth and normal maps were computed at another size than {size}px. They stay as they are.")
+    if check_space and missing:
+        needed = STEREO_DISK_RESERVE
+        for view, channels in missing:
+            width, height = images.get(view, (longest, longest))
+            needed += int(4 * channels * width * height * min(1.0, size / max(width, height)) ** 2)
+        free = shutil.disk_usage(outdir).free
+        if needed > free:
+            sys.exit(
+                f"Zu wenig Speicherplatz für die fehlenden Tiefenkarten in {size} px: {format_gb(needed, 'de')} nötig, "
+                f"{format_gb(free, 'de')} frei auf {outdir.anchor}. Bitte Platz schaffen und erneut fortsetzen. "
+                f"Die fertigen Karten bleiben erhalten, die Auflösung wird nicht verkleinert.\n"
+                f"Not enough disk space for the missing depth maps at {size} px: {format_gb(needed, 'en')} needed, "
+                f"{format_gb(free, 'en')} free on {outdir.anchor}. Please free some space and resume again. "
+                f"The finished maps are kept, the resolution is not reduced."
+            )
+    return size, (f"Dense size {size}px kept from the run that was started "
+                  f"({len(views) * len(_stereo_kinds(dense_config)) * 2 - len(missing)} depth and normal maps are there, {len(missing)} are missing).")
 
 
 def _open_stereo_maps(dense_dir: Path, kinds: tuple[str, ...]) -> tuple[list[tuple[str, str]], int]:
@@ -2542,17 +2624,13 @@ def _open_stereo_maps(dense_dir: Path, kinds: tuple[str, ...]) -> tuple[list[tup
 
     COLMAP takes any existing file for a finished map, so a file cut short is deleted here. Only call while COLMAP is not running.
     """
-    config = dense_dir / "stereo" / "patch-match.cfg"
-    if not config.is_file():
-        return [], 0
-    lines = [line.strip() for line in config.read_text(encoding="utf-8").splitlines()]
-    views = [line for line in lines if line and not line.startswith("#")][::2]
+    views = _stereo_views(dense_dir)
     todo = []
     for view in views:
         for kind in kinds:
             for folder in ("depth_maps", "normal_maps"):
                 path = dense_dir / "stereo" / folder / f"{view}.{kind}.bin"
-                if _stereo_map_complete(path):
+                if _stereo_map_size(path) is not None:
                     continue
                 if path.is_file():
                     print(f"WARNING: Incomplete map is computed again: {path}")
@@ -2574,14 +2652,16 @@ def _run_dense_stereo(
     excluded = _filter_stereo_workspace(dense_dir)
     patch_match = dense_profile(dense_config, capture_type)["patch_match"]
     summary.settings["dense_patch_match"] = dict(patch_match)
-    geometric = bool(dense_config.get("use_geometric_consistency", True))
+    kinds = _stereo_kinds(dense_config)
+    geometric = len(kinds) == 2
     command = [colmap, "patch_match_stereo", "--workspace_path", str(dense_dir),
                "--PatchMatchStereo.geom_consistency", "1" if geometric else "0",
                "--PatchMatchStereo.gpu_index", str(dense_gpu_index),
                "--PatchMatchStereo.num_iterations", str(dense_num_iterations),
                "--PatchMatchStereo.max_image_size", str(dense_max_image_size),
                *patch_match_arguments(patch_match)]
-    kinds = ("photometric", "geometric") if geometric else ("photometric",)
+    if (dense_dir / "stereo").is_dir():
+        (dense_dir / "stereo" / STEREO_SIZE_RECORD).write_text(f"{dense_max_image_size}\n", encoding="utf-8")
     todo, views = _open_stereo_maps(dense_dir, kinds)
     at_start = len(todo)
     for attempt in range(STEREO_RETRIES + 1):
@@ -4294,7 +4374,7 @@ def main():
         )
         return
     if args.resume_classification:
-        dense_max_image_size, dense_reason = _dense_size_from_inputs(dense_config, outdir, outdir / "dense" / "images", getattr(args, "capture_type", None))
+        dense_max_image_size, dense_reason = _resumed_dense_size(dense_config, outdir, getattr(args, "capture_type", None))
         if dense_reason:
             print(dense_reason)
         summary.settings["dense_max_image_size"] = dense_max_image_size
@@ -4305,7 +4385,7 @@ def main():
         )
         return
     if args.resume_dense_stereo:
-        dense_max_image_size, dense_reason = _dense_size_from_inputs(dense_config, outdir, outdir / "dense" / "images", getattr(args, "capture_type", None))
+        dense_max_image_size, dense_reason = _resumed_dense_size(dense_config, outdir, getattr(args, "capture_type", None), check_space=True)
         if dense_reason:
             print(dense_reason)
         summary.settings["dense_max_image_size"] = dense_max_image_size

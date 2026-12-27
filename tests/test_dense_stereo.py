@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from samcloud.colmap.plane_fill import write_colmap_array
 from samcloud.engine import pipeline
@@ -325,7 +326,7 @@ def test_a_half_written_map_is_computed_again_and_finished_maps_stay(tmp_path: P
     assert run.start() == [] and len(run.calls) == 2
     assert ready.read_bytes() == before
     for name in ("v001.jpg", "v005.jpg"):
-        assert pipeline._stereo_map_complete(run.stereo / "depth_maps" / f"{name}.geometric.bin")
+        assert pipeline._stereo_map_size(run.stereo / "depth_maps" / f"{name}.geometric.bin") == (2, 2)
 
 
 def test_views_missing_without_an_error_are_left_out(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -374,3 +375,94 @@ def test_a_retry_in_the_first_pass_goes_on_where_it_was() -> None:
     for view in [50, *range(21, 41)]:  # one photometric map, then the rest of the second pass
         estimator.parse_line(f"Processing view {view} / 100")
     assert estimator.current.done_fraction == pytest.approx(0.695)
+
+
+# --- a resumed run keeps the resolution it was started with ---------------------------------------------------------------
+
+def _workspace(tmp_path: Path, images: dict[str, tuple[int, int]], maps: dict[str, tuple[int, int]]) -> Path:
+    """Undistorted images (narrow, only the long side counts) and, for some of them, the four finished maps of a run that ended early."""
+    outdir = tmp_path / "project" / "products"
+    stereo = outdir / "dense" / "stereo"
+    for folder in (stereo / "depth_maps", stereo / "normal_maps", outdir / "dense" / "images", outdir / "dense" / "sparse"):
+        folder.mkdir(parents=True)
+    (outdir / "image_list.txt").write_text("".join(f"{name}\n" for name in images), encoding="utf-8")
+    (stereo / "patch-match.cfg").write_text("".join(f"{name}\n__auto__, 20\n" for name in images), encoding="utf-8")
+    (stereo / "fusion.cfg").write_text("".join(f"{name}\n" for name in images), encoding="utf-8")
+    for name, size in images.items():
+        Image.new("L", size).save(outdir / "dense" / "images" / name)
+    for name, (width, height) in maps.items():
+        for kind in ("photometric", "geometric"):
+            for folder, channels in (("depth_maps", 1), ("normal_maps", 3)):
+                header = f"{width}&{height}&{channels}&".encode()
+                with open(stereo / folder / f"{name}.{kind}.bin", "wb") as handle:
+                    handle.write(header)
+                    handle.truncate(len(header) + 4 * width * height * channels)
+    return outdir
+
+
+def _resumed_size(outdir: Path, monkeypatch, free: int, flag: str = "--resume-dense-stereo") -> int:
+    sizes: list[int] = []
+    monkeypatch.setattr(pipeline.shutil, "disk_usage", lambda _: SimpleNamespace(total=1 << 50, used=0, free=free))
+    for name in ("_resume_dense_stereo", "_resume_classification"):
+        monkeypatch.setattr(pipeline, name, lambda *args: sizes.append(args[6]))
+    monkeypatch.setattr(sys, "argv", ["pipeline", "--capture-type", "camera", "--outdir", str(outdir), flag])
+    pipeline.main()
+    return sizes[0]
+
+
+_GB = 1 << 30
+
+
+def test_finished_maps_need_no_space_and_keep_the_size(tmp_path: Path, monkeypatch) -> None:
+    images = {f"v{index:02d}.png": (1920, 8) for index in range(60)}
+    outdir = _workspace(tmp_path, images, {name: (1920, 8) for name in list(images)[:59]})
+    assert _resumed_size(outdir, monkeypatch, 2 * _GB) == 1920  # all 60 would need about 6 GB
+
+
+def test_a_run_started_smaller_stays_smaller(tmp_path: Path, monkeypatch) -> None:
+    images = {"a.png": (2000, 20), "b.png": (2000, 20), "c.png": (1500, 10), "d.png": (2000, 20)}
+    outdir = _workspace(tmp_path, images, {"a.png": (1700, 17), "b.png": (1700, 17), "c.png": (1500, 10)})
+    assert _resumed_size(outdir, monkeypatch, 1 << 50) == 1700
+
+
+def test_photos_are_not_reduced_a_second_time(tmp_path: Path, monkeypatch) -> None:
+    images = {"a.png": (2900, 20), "b.png": (2900, 20)}  # written at 2900 px from 5280 px photos
+    outdir = _workspace(tmp_path, images, {"a.png": (2900, 20)})
+    assert _resumed_size(outdir, monkeypatch, 1 << 50) == 2900
+
+
+def test_the_recorded_size_decides_when_the_finished_maps_leave_it_open(tmp_path: Path, monkeypatch) -> None:
+    outdir = _workspace(tmp_path, {"small.png": (1500, 10), "large.png": (2900, 20)}, {"small.png": (1500, 10)})
+    (outdir / "dense" / "stereo" / "max_image_size.txt").write_text("2100\n", encoding="utf-8")
+    assert _resumed_size(outdir, monkeypatch, 1 << 50) == 2100
+
+
+def test_a_few_maps_of_another_size_do_not_decide_and_stay(tmp_path: Path, monkeypatch, capsys) -> None:
+    images = {name: (1920, 8) for name in ("a.png", "b.png", "c.png", "d.png")}
+    outdir = _workspace(tmp_path, images, {"a.png": (1920, 8), "b.png": (1920, 8), "c.png": (1520, 6)})
+    assert _resumed_size(outdir, monkeypatch, 1 << 50) == 1920
+    assert "4 of 12 depth and normal maps were computed at another size" in capsys.readouterr().out
+    assert (outdir / "dense" / "stereo" / "depth_maps" / "c.png.geometric.bin").is_file()
+
+
+def test_too_little_space_stops_with_a_message_in_both_languages(tmp_path: Path, monkeypatch) -> None:
+    images = {name: (1920, 8) for name in ("a.png", "b.png")}
+    outdir = _workspace(tmp_path, images, {"a.png": (1920, 8)})
+    needed = _GB + 32 * 1920 * 8  # the four maps of one view and the reserve
+    with pytest.raises(SystemExit) as stopped:
+        _resumed_size(outdir, monkeypatch, needed - 1)
+    assert "Zu wenig Speicherplatz" in str(stopped.value) and "Not enough disk space" in str(stopped.value)
+    assert "1920 px" in str(stopped.value)
+    assert _resumed_size(outdir, monkeypatch, needed) == 1920
+
+
+def test_nothing_missing_never_stops_and_classification_reports_the_real_size(tmp_path: Path, monkeypatch) -> None:
+    outdir = _workspace(tmp_path, {"a.png": (1920, 8)}, {"a.png": (1920, 8)})
+    assert _resumed_size(outdir, monkeypatch, 0) == 1920
+    assert _resumed_size(outdir, monkeypatch, 0, "--resume-classification") == 1920
+
+
+def test_a_started_run_records_its_size(tmp_path: Path, monkeypatch) -> None:
+    run = _StereoRun(tmp_path, monkeypatch, [{}], count=3)
+    run.start()
+    assert (run.stereo / pipeline.STEREO_SIZE_RECORD).read_text(encoding="utf-8").strip() == "1000"
