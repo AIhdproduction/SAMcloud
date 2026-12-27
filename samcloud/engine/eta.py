@@ -237,10 +237,33 @@ def _photo_share(path: Path, capture_type: str) -> float | None:
             share = classification_units(1, size, capture_type, settings.get("class_set"), int(settings.get("sam_tile_size", 1008)))
             if share > 1 / 12:  # photos of a single tile had another unit
                 runs[report["started_at"]] = share
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
             continue
     weights = [(0.6 ** age, runs[start]) for age, start in enumerate(sorted(runs, reverse=True))]
     return sum(weight * share for weight, share in weights) / sum(weight for weight, _ in weights) if weights else None
+
+
+def _stored_rates(path: Path) -> dict:
+    """Content of the rate file; whatever is unreadable or has another structure counts as empty, an estimate never
+    stops a run."""
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    profiles = stored.get("profiles")
+    return {**stored, "rates": stored["rates"] if isinstance(stored.get("rates"), dict) else {},
+            "profiles": {name: rates for name, rates in profiles.items() if isinstance(rates, dict)} if isinstance(profiles, dict) else {}}
+
+
+def _positive(value) -> float:
+    """``value`` as a usable rate, 0 for anything else."""
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return 0.0
+    return number if 0 < number < float("inf") else 0.0
 
 
 class RateStore:
@@ -276,20 +299,15 @@ class RateStore:
         if classifier == "flurseg":
             self.rates["classification"] = FLURSEG_RATE
         if path is not None and path.is_file():
-            try:
-                stored = json.loads(path.read_text(encoding="utf-8"))
-                learned = stored.get("profiles", {}).get(profile, {}) if profile else stored.get("rates", {})
-                for key in self.rates:
-                    value = float(learned.get(self._stored_key.get(key, key), 0))
-                    if value > 0:
-                        self.rates[key] = value
-                earlier = float(learned.get("classification", 0))  # per photo: needs the photo sizes of its runs
-                if self._stored_key.get("classification") == "classification@12tiles" not in learned and earlier > 0:
-                    share = _photo_share(path, profile)
-                    if share:
-                        self.rates["classification"] = earlier / share
-            except (OSError, ValueError, TypeError, AttributeError):
-                pass
+            stored = _stored_rates(path)
+            learned = stored.get("profiles", {}).get(profile, {}) if profile else stored.get("rates", {})
+            for key in self.rates:
+                self.rates[key] = _positive(learned.get(self._stored_key.get(key, key))) or self.rates[key]
+            earlier = _positive(learned.get("classification"))  # per photo: needs the photo sizes of its runs
+            if self._stored_key.get("classification") == "classification@12tiles" not in learned and earlier:
+                share = _photo_share(path, profile)
+                if share:
+                    self.rates["classification"] = earlier / share
 
     def rate(self, stage: str) -> float:
         return self.rates.get(stage, 1.0)
@@ -308,10 +326,7 @@ class RateStore:
         if self.profile is None:
             self.path.write_text(json.dumps({"rates": rates}, indent=2), encoding="utf-8")
             return
-        try:
-            stored = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
-        except (OSError, ValueError):
-            stored = {}
+        stored = _stored_rates(self.path)
         profiles = stored.setdefault("profiles", {})
         profiles[self.profile] = {**profiles.get(self.profile, {}), **rates}  # keeps the times of the other engine
         self.path.write_text(json.dumps(stored, indent=2), encoding="utf-8")

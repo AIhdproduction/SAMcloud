@@ -59,6 +59,38 @@ def test_a_rate_per_photo_is_converted_with_the_sizes_of_its_runs(tmp_path) -> N
     assert eta.RateStore(path, profile="drone_gps").rate("classification") == pytest.approx(mixed.rate("classification"))  # converted once
 
 
+@pytest.mark.parametrize("content", [
+    "[1, 2]", '"x"', "null", "7", "{broken", '{"profiles": [1]}', '{"profiles": null}', '{"profiles": {"drone_gps": [1, 2]}}',
+    '{"profiles": {"drone_gps": "x"}, "rates": [1]}', '{"profiles": {"drone_gps": {"mapping": Infinity, "dense_stereo": [1]}}}'])
+@pytest.mark.parametrize("profile", ["drone_gps", None])
+def test_a_rate_file_of_another_structure_never_stops_a_run(tmp_path, content, profile) -> None:
+    path = tmp_path / "rates.json"
+    path.write_text(content, encoding="utf-8")
+    store = eta.RateStore(path, alpha=1.0, profile=profile)
+    assert store.rates == eta.RateStore(None, profile=profile).rates  # the starting rates
+    store.update("mapping", 50.0, 10.0)
+    store.save()
+    assert eta.RateStore(path, profile=profile).rate("mapping") == 5
+
+
+def test_a_wrong_rate_does_not_cost_the_others_and_other_profiles_stay(tmp_path) -> None:
+    path = tmp_path / "rates.json"
+    path.write_text('{"profiles": {"drone_gps": {"feature_extraction@commercial": "x", "dense_stereo": 7.5}, "camera": {"mapping": 2}}}', encoding="utf-8")
+    store = eta.RateStore(path, profile="drone_gps")
+    assert store.rate("dense_stereo") == 7.5 and store.rate("feature_extraction") == eta.PHOTO_RATES["feature_extraction"]
+    store.save()
+    assert json.loads(path.read_text(encoding="utf-8"))["profiles"]["camera"] == {"mapping": 2}
+
+
+@pytest.mark.parametrize("size", [float("inf"), float("nan"), None, "x", [1], 0, -5])
+def test_a_report_with_an_impossible_size_is_left_out(tmp_path, size) -> None:
+    path = _learned(tmp_path, classification=30.0)
+    _report(tmp_path, "broken", "2026-01-02", size)
+    assert eta.RateStore(path, profile="drone_gps").rate("classification") == eta.PHOTO_RATES["classification"]
+    _report(tmp_path, "good", "2026-01-01", 2900)
+    assert eta.RateStore(path, profile="drone_gps").rate("classification") == pytest.approx(30)
+
+
 def test_a_continued_run_classified_the_large_photos(tmp_path) -> None:
     path = _learned(tmp_path, classification=30.0)
     _report(tmp_path, "gcp", "2026-01-01", 2000, "Dense size 2000px from 2900px input", **{"Feature extraction": 0})
