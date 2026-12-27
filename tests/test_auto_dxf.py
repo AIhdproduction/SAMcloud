@@ -126,6 +126,7 @@ def test_stage_is_not_called_when_disabled_or_never_requested(tmp_path: Path, mo
 
 def test_cli_runs_the_stage_after_main_only_when_main_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     order: list[str] = []
+    monkeypatch.setattr("sys.argv", ["pipeline", "--capture-type", "camera", "--outdir", str(tmp_path / "products")])
     monkeypatch.setattr(pipeline, "main", lambda: order.append("main"))
     monkeypatch.setattr(pipeline, "run_auto_dxf_stage", lambda: order.append("stage"))
     pipeline.run_cli()
