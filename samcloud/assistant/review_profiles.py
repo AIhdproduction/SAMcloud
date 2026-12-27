@@ -32,7 +32,8 @@ class ReviewProfile:
 
 
 DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
-    "default": {**ReviewProfile().to_dict(), "models": {"claude-opus-5-5": {"review_effort": "xhigh"}}},
+    "default": {**ReviewProfile().to_dict(), "models": {"claude-opus-5-6": {"review_effort": "xhigh"},
+                                                        "claude-opus-5-5": {"review_effort": "xhigh"}}},
 }
 _FIELDS = {item.name for item in fields(ReviewProfile)} - {"provider"}
 MIN_LONG_SIDE = 256

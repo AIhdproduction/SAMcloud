@@ -44,7 +44,9 @@ OLLAMA_THINK_LEVELS: tuple[str, ...] = ("off", "on")
 
 # Context windows of the Claude models (shared by the API-key and the subscription adapter).
 CLAUDE_CONTEXT_TOKENS: dict[str, int] = {
+    "claude-opus-5-6": 1_000_000,
     "claude-opus-5-5": 1_000_000,
+    "claude-sonnet-5-6": 1_000_000,
     "claude-sonnet-5-5": 1_000_000,
     "claude-haiku-5-5": 1_000_000,
 }

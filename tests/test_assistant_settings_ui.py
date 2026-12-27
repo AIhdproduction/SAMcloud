@@ -347,14 +347,16 @@ async def test_claude_subscription_has_token_field_instead_of_api_key(
         assert "No token stored" in _element(user, "assistant-oauth-status").text
         assert not _element(user, "assistant-oauth-clear").enabled
         select = _element(user, "assistant-model-select")
-        assert list(select.options)[:4] == [
+        assert list(select.options)[:6] == [
             "auto-opus",
+            "claude-opus-5-6",
             "claude-opus-5-5",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
         ]
         assert (
-            select.options["auto-opus"] == "Automatic – newest Opus (claude-opus-5-5)"
+            select.options["auto-opus"] == "Automatic – newest Opus (claude-opus-5-6)"
             and select.value == "auto-opus"
         )
         _set(user, "assistant-oauth-token", token)
