@@ -162,6 +162,46 @@ def test_the_replacement_of_something_that_stays_is_left_out_with_its_deletion(t
     assert [item["op"] for item in _history(domain).edits()[0]["refused_ops"]] == ["delete_furniture", "add_custom_element"]
 
 
+@pytest.mark.parametrize("second, kept", [(0.0, 2), (1.3, 3)])
+def test_an_added_piece_the_new_computation_found_itself_is_not_added_again(tmp_path: Path, second: float, kept: int) -> None:
+    """The scan shows it now: one table.  Another table right beside it stays."""
+    domain, plan = _with_ghost(tmp_path)
+    ghost = plan.furniture.pop()
+    save_plan_model(plan, domain.plan_path.parent)
+    _store(domain, EditOp("add_custom_element", None, {**TABLE, "placement": {"x": 6.6, "y": 3.6}}), EditOp("rename_room", "R001", {"name": "Stube", "name_en": "Parlour"}), source=None)
+    fresh = renumbered_recompute(plan)
+    ghost.id, ghost.footprint = "F002", [[x, y - second] for x, y in ghost.footprint]
+    fresh.furniture.append(ghost)
+    after, record = _recomputed(domain, fresh)
+    assert len(after.furniture) == kept and "Stube" in {room.name for room in after.rooms}
+    assert [item["code"] for item in record.get("refused_ops", [])] == ["assistant.edit.furniture_found"] * (3 - kept)
+
+
+def test_a_piece_the_same_edit_puts_in_the_place_of_another_is_added(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("add_custom_element", None, {**TABLE, "placement": {"x": 6.6, "y": 3.6}}), EditOp("delete_furniture", "F002", {}), source=None)
+    history = _history(domain)
+    history.data["edits"][0]["ops"][0]["params"].pop("_beside")  # stored before that was noted
+    history._write()
+    after, record = _recomputed(domain, renumbered_recompute(plan))
+    assert len(after.furniture) == 2 and "refused_ops" not in record
+
+
+@pytest.mark.parametrize("x, kept", [(6.6, True), (2.0, False)])
+def test_what_was_to_be_replaced_stays_when_the_replacement_is_refused(tmp_path: Path, x: float, kept: bool) -> None:
+    """Only in its place: a deletion elsewhere in the same edit goes on."""
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("add_custom_element", None, {**TABLE, "placement": {"x": x, "y": 3.6}}), EditOp("delete_furniture", "F002", {}),
+           EditOp("rename_room", "R001", {"name": "Stube", "name_en": "Parlour"}))
+    history = _history(domain)
+    params = history.data["edits"][0]["ops"][0]["params"]
+    params["_refs"], params["note_wall"] = {}, "W999"  # names a wall nothing finds again
+    history._write()
+    after, record = _recomputed(domain, renumbered_recompute(plan))
+    assert len(after.furniture) == 1 + kept and "Stube" in {room.name for room in after.rooms}
+    assert [item["index"] for item in record["refused_ops"]] == ([0, 1] if kept else [0])
+
+
 def _recomputed(domain: IndoorDomain, plan: Any) -> tuple[Any, dict[str, Any]]:
     save_plan_model(plan, domain.plan_path.parent)
     ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())

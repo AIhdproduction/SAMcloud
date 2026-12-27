@@ -382,6 +382,20 @@ def _item(identifier: str, label: str, semantic: str, footprint: Polygon, **extr
     return PlanFurniture(identifier, label=label, semantic_label=semantic, footprint=ring, **defaults)
 
 
+def test_one_thing_is_one_piece_and_neighbours_stay() -> None:
+    from samcloud.bim.furniture_recon.discover import drop_doubles, same_piece
+
+    high = {"z_min": 0.0, "z_max": 0.75}
+    table, part = _item("F001", "Tisch", "table", shapely_box(0, 0, 2, 1), **high), _item("F002", "Tisch", "table", shapely_box(1.1, 0.1, 2.05, 0.9), **high)
+    beside, chair = _item("F003", "Tisch", "table", shapely_box(1.98, 0, 4, 1), **high), _item("F004", "Stuhl", "chair", shapely_box(0.5, 0.1, 0.9, 0.5), **high)
+    screen, above = (_item(name, "Bildschirm", "screen", shapely_box(3, 0.4, 3.5, 0.5), z_min=low, z_max=low + 0.4) for name, low in (("F005", 0.75), ("F006", 1.2)))
+    items = [part, table, beside, chair, screen, above]
+    assert [(entry["id"], entry["same_as"]) for entry in drop_doubles(items, 1.0)] == [("F002", "F001")]
+    assert items == [table, beside, chair, screen, above]
+    desk, shelf = _item("F007", "Schreibtisch", "desk", shapely_box(0.1, 0, 2, 1), **high), _item("F008", "Regal", "shelf", shapely_box(0, 0, 2, 0.95), **high)
+    assert same_piece(desk, table, 1.0) and same_piece(shelf, table, 1.0) and not same_piece(chair, table, 1.0)
+
+
 def test_pipeline_table_and_chair_under_it_keep_their_own_points() -> None:
     rng = np.random.default_rng(13)
     table = table_with_legs(rng) + np.array([2.0, 1.0, 0.0])
