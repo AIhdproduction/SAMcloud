@@ -1194,6 +1194,21 @@ def check_not_there(ctx: _Context, op: EditOp, item: PlanFurniture) -> None:
         raise EditError(f"The plan already has this piece: {found.id} ({found.label}).", key=FOUND_KEY, params={"id": found.id})
 
 
+def _drop_found_twice(ctx: _Context, target: str | None, base: BuildingPlan) -> list[Change]:
+    """A stored edit names a piece the new computation has found a second time under that name: the smaller automatic one goes."""
+    from samcloud.bim.furniture_recon.discover import same_piece
+    from shapely.geometry import Polygon
+
+    named = _require(ctx.plan, target, "furniture")
+    automatic = {item.id for item in base.furniture if item.layer != MANUAL_LAYER}
+    area = lambda item: Polygon(item.footprint).area if len(item.footprint) > 2 else 0.0  # noqa: E731
+    doubles = [item for item in ctx.plan.furniture if item is not named and item.id in automatic and item.semantic_label == named.semantic_label
+               and area(item) <= area(named) and same_piece(item, named, ctx.upm)]
+    for item in doubles:
+        ctx.plan.furniture.remove(item)
+    return [Change(item.id, "furniture", "removed", snapshot(ctx.plan, "furniture", item), None, f"same piece as {named.id}") for item in doubles]
+
+
 def _op_add_furniture(ctx: _Context, op: EditOp) -> list[Change]:
     from samcloud.assistant.pointcloud import parse_box
 
@@ -1679,6 +1694,8 @@ class Proposal:
 
             self.visible_links[len(self.ops)] = check_indoor(self.plan, work, changes, op.params, self.visible_cloud(),
                                                              self.visible_start or self.base)
+        if replay and op.op == "set_furniture_class":
+            changes = [*changes, *_drop_found_twice(ctx, op.target, self.base)]
         if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
             check_room_name_policy(op)  # replays as it was accepted)
         created = [change.element_id for change in changes if change.change == "added"]

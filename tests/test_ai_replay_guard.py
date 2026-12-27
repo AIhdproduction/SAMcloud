@@ -177,6 +177,25 @@ def test_an_added_piece_the_new_computation_found_itself_is_not_added_again(tmp_
     assert [item["code"] for item in record.get("refused_ops", [])] == ["assistant.edit.furniture_found"] * (3 - kept)
 
 
+@pytest.mark.parametrize("aside, kept", [(0.05, 2), (1.3, 3)])
+def test_a_piece_an_edit_names_is_not_there_twice(tmp_path: Path, aside: float, kept: int) -> None:
+    """The next computation calls a part of it so itself.  The same piece right beside it stays."""
+    domain, plan = _with_ghost(tmp_path)
+    ghost = next(item for item in plan.furniture if item.id == "F002")
+    ghost.label = ghost.semantic_label = "Möbel"
+    save_plan_model(plan, domain.plan_path.parent)
+    _store(domain, EditOp("set_furniture_class", "F002", {"kind": "chair"}), source=None)
+    fresh = renumbered_recompute(plan)
+    part = copy.deepcopy(next(item for item in fresh.furniture if item.label == "Möbel"))
+    x0, y0 = (min(point[axis] for point in part.footprint) for axis in (0, 1))
+    part.id, part.label, part.semantic_label = "F090", "Stuhl", "chair"
+    part.footprint = [[x0 + 0.6 * (x - x0), y0 + aside + 0.6 * (y - y0)] for x, y in part.footprint]
+    fresh.furniture.append(part)
+    after, record = _recomputed(domain, fresh)
+    assert len(after.furniture) == kept and sum(item.label == "Stuhl" for item in after.furniture) == kept - 1
+    assert "refused_ops" not in record
+
+
 def test_a_piece_the_same_edit_puts_in_the_place_of_another_is_added(tmp_path: Path) -> None:
     domain, plan = _with_ghost(tmp_path)
     _store(domain, EditOp("add_custom_element", None, {**TABLE, "placement": {"x": 6.6, "y": 3.6}}), EditOp("delete_furniture", "F002", {}), source=None)
