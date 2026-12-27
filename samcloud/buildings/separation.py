@@ -486,6 +486,18 @@ def largest_part(shape) -> Polygon:
     return max(parts, key=lambda part: part.area) if parts else Polygon()
 
 
+def keeps_together(outline, parts: list[dict], wing_m2: float = 10.0) -> list[dict]:
+    """The open ``parts`` (records with an ``outline``) that can be cut out of a building without cutting off a wing of
+    it: only the largest rest is built again, a wing behind a covered passage would be gone."""
+    kept: list[dict] = []
+    for part in sorted(parts, key=lambda item: Polygon(item["outline"]).area):
+        cut = unary_union([Polygon(item["outline"]) for item in (*kept, part)]).buffer(0.05, join_style=2)
+        rest = sorted((piece.area for piece in _polygons(outline.difference(cut))), reverse=True)
+        if len(rest) < 2 or rest[1] < wing_m2:
+            kept.append(part)
+    return [part for part in parts if part in kept]
+
+
 def own_chimneys(chimneys: list[dict], dsm_xyz: np.ndarray, seam=None, pipe_above_m: float = 1.0) -> list[dict]:
     """``chimneys`` without the ones a roof step feigns along the border of a separated building: a body no cloud point
     carries, one that does not rise above the neighbour's roof beside it, and a facade pipe that does not rise above

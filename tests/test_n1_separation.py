@@ -14,7 +14,7 @@ from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 from samcloud.buildings.canopies import roof_footprint
-from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, inner_corners, out_to_roof_edge, own_chimneys, settle_roof_strips, up_to_walls, without_spikes
+from samcloud.buildings.separation import Seam, beside, build_order, far_below, ground_footprint, in_order, inner_corners, keeps_together, out_to_roof_edge, own_chimneys, settle_roof_strips, up_to_walls, without_spikes
 from samcloud.drone.contracts import BuildingInstance, LocalFrame, PointSet, load_drone_config
 from samcloud.drone.semantics import segment_buildings
 
@@ -387,6 +387,13 @@ def test_a_roof_step_beside_the_border_is_no_chimney():
     empty = {"center": [2.0, 1.0], "top_z": 4.2}
     wall = {"center": [5.0, 1.0], "top_z": 6.2, "source": "facade_pipe"}
     assert own_chimneys([real, step, high, empty, pipe, wall], dsm, seam) == [real, high, pipe]
+
+
+def test_a_passage_between_two_wings_is_not_cut_out():
+    building = unary_union([HOUSE, box(14, 4, 18, 6), box(18, 0, 26, 8)])
+    passage, porch = ({"outline": list(shape.exterior.coords)[:-1]} for shape in (box(14, 4, 18, 6), box(3, 0, 7, 2)))
+    assert keeps_together(building, [passage, porch]) == [porch]  # without the passage only the larger wing would be built
+    assert keeps_together(HOUSE, [porch]) == [porch]
 
 
 def test_a_roof_mostly_below_the_overhang_keeps_its_plane(tmp_path):

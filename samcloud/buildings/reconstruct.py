@@ -25,7 +25,7 @@ from samcloud.buildings.overhang import (
 from samcloud.buildings.partition import Partition, partition_footprint, partition_from_raster, plane_lines
 from samcloud.buildings.straighten import UNREPAIRABLE, _cell_membership, _residuals, local_rises
 from samcloud.buildings.roof_closure import roof_closure_settings
-from samcloud.buildings.separation import OVERHANG_REACH_M, beside, bridged, largest_part, on_seam, own_chimneys, out_to_roof_edge, up_to_walls, without_spikes
+from samcloud.buildings.separation import OVERHANG_REACH_M, beside, bridged, keeps_together, largest_part, on_seam, own_chimneys, out_to_roof_edge, up_to_walls, without_spikes
 from samcloud.buildings.outline_clean import clean_outline, outline_clean_settings, remove_notches
 from samcloud.buildings.regularize import regularize_footprint, regularize_roof_planes, regularize_settings
 from samcloud.buildings.chimneys import chimney_settings, detect_facade_pipes, detect_roof_chimneys, drop_floating_chimneys
@@ -1356,6 +1356,11 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
 
         # found on the first build, whichever roof is kept in the end
         parts = open_parts(first, np.asarray(context.xyz, float), np.asarray(context.classes), kwargs["dtm_sampler"], canopy_cfg)
+        separated = kwargs.get("seam") is not None or "to_roof_edge" in ((cfg.get("buildings") or {}).get("separation") or {})
+        if separated:
+            from samcloud.buildings.canopies import roof_footprint
+
+            parts = keeps_together(roof_footprint(first.vertices, first.faces, first.face_roles), parts)
         if not parts:
             return best({})
         region = unary_union([Polygon(part["outline"]) for part in parts]).buffer(0.05, join_style=2)
@@ -1383,6 +1388,9 @@ def reconstruct_building(instance_points: PointSet, building_id, **kwargs) -> Bu
             if isinstance(piece, Polygon) and piece.area >= 2.0:
                 records.append({**part, "outline": np.asarray(piece.exterior.coords)[:-1, :2].round(4).tolist(), "area_m2": round(float(piece.area), 2)})
         rebuilt.heights["open_parts"] = records
+        if separated and dsm is not None and len(dsm) and rebuilt.heights.get("chimneys"):  # the edge of the open part is no chimney either
+            above = float(chimney_settings((cfg.get("buildings") or {}).get("chimneys"))["pipe_above_roof_m"])
+            rebuilt.heights["chimneys"] = own_chimneys(rebuilt.heights["chimneys"], dsm, kwargs.get("seam"), above)
         return rebuilt
     except Exception as exc:  # noqa: BLE001 - the closed building stays
         return best({"open_parts_error": f"{type(exc).__name__}: {exc}"})
