@@ -110,6 +110,30 @@ def test_two_tables_apart_stay_two():
     assert all(_box(t) == _size(1.6, 0.8) for t in tables)
 
 
+def _smooth_plate(scene, x0, y0, x1, y1, seen):
+    """A plate that returns the laser at its edges and in the pieces ``seen`` only."""
+    scene.top(x0, y0, x1, y1, 0.75, name="table", keep=lambda x, y: (np.minimum(np.minimum(x - x0, x1 - x), np.minimum(y - y0, y1 - y)) < 0.03)
+              | np.any([(x > a) & (x < c) & (y > b) & (y < d) for a, b, c, d in seen], axis=0))
+
+
+def test_pieces_of_a_smooth_plate_are_one_table_up_to_its_edges():
+    scene = Scene()
+    _smooth_plate(scene, 0.0, 0.0, 1.7, 2.6, [(0.3, 0.4, 0.9, 1.1), (0.6, 1.6, 1.4, 2.2)])
+    _smooth_plate(scene, 2.4, 0.0, 4.1, 2.6, [(2.8, 0.8, 3.6, 1.8)])  # the next table is not part of it
+    scene.face((1.0, 1.2), (1.4, 1.2), 0.80, 1.15, cls=WALL)  # a screen on it taken for a wall
+    tables, _chairs, refused = scene.find()
+    assert len(tables) == 2, refused
+    assert all(_box(table) == _size(1.7, 2.6) for table in tables)
+
+
+def test_a_plate_does_not_go_on_behind_a_wall():
+    scene = Scene()
+    _smooth_plate(scene, 0.0, 0.0, 1.7, 2.6, [(0.2, 0.4, 0.8, 2.2)])
+    scene.face((1.0, -0.5), (1.0, 3.0), 0.02, 2.4, cls=WALL)
+    tables, _chairs, refused = scene.find()
+    assert len(tables) == 1 and tables[0].polygon.bounds[2] < 1.0, refused
+
+
 def test_round_and_l_shaped_tables_keep_their_outline():
     scene = Scene()
     scene.top(0.0, 0.0, 1.2, 1.2, 0.74, name="table", keep=lambda x, y: (x - 0.6) ** 2 + (y - 0.6) ** 2 <= 0.36)
