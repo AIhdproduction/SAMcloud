@@ -1682,6 +1682,17 @@ def test_stile_or_joint_does_not_cut_a_pane():
     assert pane == pytest.approx((2.5, 2.8), abs=0.12)
 
 
+def test_a_strip_cut_off_a_pane_of_a_row_is_no_window_of_its_own():
+    from samcloud.scan_cad.glazing import panes_of_band
+    from samcloud.scan_cad.walls import ScanFace
+
+    band = ScanFace(np.array([0, 0.1]), np.array([7.5, 0.1]), np.array([0, 1.0]))
+    edge = _post(3.47, 0.3, low=0.8, high=3.4, across=0.1, width=0.05)  # deep like a post, but the posts of the row stand elsewhere
+    assert [pane.width for pane in panes_of_band(np.vstack((_glazed_front(), edge)), band, 3.5)] == pytest.approx([1.4] * 5, abs=0.12)
+    middle = _post(3.75, 0.3, low=0.8, high=3.4, across=0.1, width=0.05)  # two equal halves are two windows
+    assert len(panes_of_band(np.vstack((_glazed_front(), middle)), band, 3.5)) == 6
+
+
 def test_post_separates_two_windows():
     wide = _window((1.0, 1.1), (3.9, 4.0))
     two = [pytest.approx((1.75, 1.3), abs=0.12), pytest.approx((3.25, 1.3), abs=0.12)]

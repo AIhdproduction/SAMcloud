@@ -302,7 +302,8 @@ def _sashes(panes: list[Pane], band: ScanFace, depth: np.ndarray) -> list[Pane]:
     """Two panes of one height with only a frame between them are one window: two narrow sashes, or a pane that a joint, a stile
     or the edge of an open sash cuts in two.  ``depth`` of what stands in the columns of ``band``."""
     # the posts of a row stand at one distance: a pane wider than the others took a post for a stile
-    widest = 1.25 * float(np.median([pane.width for pane in panes])) if len(panes) >= ROW_OF_PANES else MAX_PANE_M
+    usual = float(np.median([pane.width for pane in panes]))
+    widest = 1.25 * usual if len(panes) >= ROW_OF_PANES else MAX_PANE_M
     result: list[Pane] = []
     for pane in panes:  # in the order along the band
         last = result[-1] if result else None
@@ -314,7 +315,11 @@ def _sashes(panes: list[Pane], band: ScanFace, depth: np.ndarray) -> list[Pane]:
         width = last.width + apart + pane.width
         sashes = max(last.width, pane.width) <= MAX_SASH_M and apart <= MEETING_STILE_M
         # glass down to the floor may be a door beside fixed glass
-        cut = min(last.width, pane.width) >= MIN_PANE_M and min(last.sill, pane.sill) > DOOR_RAIL_M and width <= widest and max(apart, depth[max(first - 1, 0):end + 1].max(initial=0.0)) <= STILE_M + CELL_M / 2
+        between = depth[max(first - 1, 0):end + 1].max(initial=0.0)
+        # a strip that makes a pane of the row only with the next one: what cuts it off stands near the glass and is no post, however deep
+        strip = len(panes) >= ROW_OF_PANES and min(last.width, pane.width) < 0.4 * usual and width >= 0.8 * usual and math.isfinite(between)
+        cut = (min(last.width, pane.width) >= MIN_PANE_M - CELL_M / 2 and min(last.sill, pane.sill) > DOOR_RAIL_M and width <= widest
+               and apart <= STILE_M + CELL_M / 2 and (between <= STILE_M + CELL_M / 2 or strip))
         if not (sashes or cut):
             result.append(pane)
             continue
