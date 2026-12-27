@@ -138,6 +138,13 @@ def test_a_doorway_is_measured_from_its_jambs_and_lintel():
     assert (hole.left, hole.right, hole.sill, hole.head) == pytest.approx((2.0, 2.9, 0.0, 2.05), abs=0.03)
 
 
+def test_a_hole_with_a_low_jamb_is_no_doorway():
+    """A parapet beside a passage: something on both sides and a beam above, but no jamb as high as a door."""
+    points = doorway()
+    low = points[(points[:, 0] <= 1.0) | (points[:, 0] > 2.0) | (points[:, 1] < 0.8) | (points[:, 1] > 2.05)]
+    assert po.framed_holes(low, LENGTH) == []
+
+
 @pytest.mark.parametrize("points", [doorway(back=True), doorway(jambs=False), doorway(lintel=False), doorway(right=2.4), doorway(right=4.0), doorway(head=1.5), doorway(head=2.56)],
                          ids=["wall", "no jamb", "no lintel", "slot", "gate", "hatch", "up to the ceiling"])
 def test_no_doorway(points):
@@ -305,16 +312,95 @@ def test_a_view_steep_from_below_does_not_count(tmp_path):
     assert (shown(-5.0).label == po.WINDOW).any() and shown(-13.0) is None
 
 
-def test_a_doorway_behind_a_ghost_of_the_wall_becomes_a_door_on_the_wall(tmp_path):
-    """The wall was read from a surface 20 cm in front of the doorway: the frame, the lintel and the picture still show the door."""
-    layer = doorway(1.8, 2.65, 2.08)
-    points = np.column_stack((layer[:, 0], np.full(len(layer), -0.20), layer[:, 1], np.full(len(layer), 1.0)))
-    frame = [(1, -0.20, 1.68, 1.8, 0.0, 2.2), (1, -0.20, 2.65, 2.77, 0.0, 2.2), (1, -0.20, 1.68, 2.77, 2.08, 2.2)]
-    view = station(tmp_path, 1, (2.2, 2.0, 1.5), frame, wall_y=-1.5)
-    door, = run([view], storey(points=points))
+def frame_at(y, left=1.8, right=2.65, head=2.08):
+    """The mask of a door frame around a hole, as boxes in the plane ``y``."""
+    return [(1, y, left - 0.12, left, 0.0, head + 0.12), (1, y, right, right + 0.12, 0.0, head + 0.12), (1, y, left - 0.12, right + 0.12, head, head + 0.12)]
+
+
+def measured(layer, y):
+    return np.column_stack((layer[:, 0], np.full(len(layer), y), layer[:, 1], np.full(len(layer), 1.0)))
+
+
+HOLE = doorway(1.8, 2.65, 2.08)
+WALL = doorway(back=True)
+LEAF = [(1, -0.30, 1.68, 2.77, 0.0, 2.2)]  # glass and frame, both in the mask
+
+
+def test_a_doorway_with_a_way_through_the_wall_is_a_door(tmp_path):
+    points = measured(HOLE, -0.10)
+    door, = run([station(tmp_path, 1, (2.2, 2.0, 1.5), frame_at(-0.10), wall_y=-1.5)], storey(points=points))
     assert door.kind == "DOOR" and door.evidence == po.PHOTO_DOOR and door.sill_m == 0.0 and door.height_source == "points"
     assert (*door.center, door.width, door.head_m) == pytest.approx((2.225, 0.0, 0.85, 2.08), abs=0.04)
-    assert run([station(tmp_path, 2, (2.2, 2.0, 1.5), [], wall_y=-1.5)], storey(points=points)) == []
+    assert run([station(tmp_path, 2, (2.2, 2.0, 1.5), [], wall_y=-1.5)], storey(points=points)) == []  # no picture of a door
+    # the view ends 25 cm behind the frame, still within a thick wall: a niche
+    assert run([station(tmp_path, 3, (2.2, 2.0, 1.5), frame_at(0.20), wall_y=-0.15)], storey(points=measured(HOLE, 0.20), thickness=0.60)) == []
+
+
+def test_a_doorway_with_a_ghost_surface_in_it_needs_the_door_from_both_sides(tmp_path):
+    """The wall was read from a surface 30 cm beside the doorway that fills the hole: only the other side tells it from a leaf."""
+    points = np.vstack((measured(HOLE, -0.30), measured(WALL, 0.0)))
+    front = station(tmp_path, 1, (2.2, -2.5, 1.5), LEAF, wall_y=0.0)
+    back = station(tmp_path, 2, (2.2, 1.0, 1.5), [(1, -0.30, 2.2, 2.77, 0.0, 2.2)], wall_y=-0.30)  # the leaf stands half open
+    door, = run([front, back], storey(points=points))
+    assert door.kind == "DOOR" and (*door.center, door.width) == pytest.approx((2.225, 0.0, 0.85), abs=0.04)
+    beside = station(tmp_path, 3, (2.2, 1.0, 1.5), [(1, -0.30, 2.55, 3.5, 0.0, 2.2)], wall_y=-0.30)  # the edge of the next door
+    assert run([front, beside], storey(points=points)) == []
+    assert run([front], storey(points=points)) == []
+
+
+@pytest.mark.parametrize("behind", [0.0, 4.0], ids=["the glass shows the wall", "a reflection in the glass"])
+def test_a_glass_leaf_open_in_front_of_a_wall_is_no_door(tmp_path, behind):
+    """Its frame has jambs and a lintel, and its glass returns nothing or a point far behind the wall."""
+    front = [station(tmp_path, 1, (2.2, -2.5, 1.5), LEAF, wall_y=behind), station(tmp_path, 2, (3.2, -2.0, 1.5), LEAF, wall_y=behind)]
+    back = station(tmp_path, 3, (2.2, 2.0, 1.5), [], wall_y=0.15)
+    wall = measured(WALL[::3], 0.15)  # seen from the other room
+    points = np.vstack((measured(HOLE, -0.30), wall))
+    assert run([*front, back], storey(points=points)) == [] and run(front, storey(points=points)) == []
+    assert run(front, storey(points=measured(HOLE, -0.30))) == []  # nobody measured the wall behind it
+    assert run(front, storey(points=np.vstack((measured(HOLE, -0.15), wall)))) == []  # it lies against the wall
+
+
+def test_a_wooden_leaf_open_in_front_of_a_wall_is_no_door(tmp_path):
+    leaf = doorway(back=True)
+    leaf = leaf[(leaf[:, 0] > 1.68) & (leaf[:, 0] < 2.77) & (leaf[:, 1] < 2.2)]
+    front = [station(tmp_path, 1, (2.2, -2.5, 1.5), LEAF, wall_y=-0.30), station(tmp_path, 2, (3.2, -2.0, 1.5), LEAF, wall_y=-0.30)]
+    points = np.vstack((measured(leaf, -0.30), measured(HOLE, 0.0)))  # the wall has the shadow of the leaf
+    assert run([*front, station(tmp_path, 3, (2.2, 2.0, 1.5), [], wall_y=0.15)], storey(points=points)) == []
+
+
+def test_only_the_doorway_beside_an_open_leaf_is_a_door(tmp_path):
+    """The leaf stands open against the wall beside its own doorway."""
+    wall = doorway(3.2, 4.1, 2.08)
+    points = np.vstack((measured(wall, 0.0), measured(HOLE[HOLE[:, 0] < 2.8], -0.30)))
+    boxes = [*LEAF, *frame_at(0.0, 3.2, 4.1)]
+    front = [station(tmp_path, 1, (2.2, -2.5, 1.5), boxes, wall_y=3.0), station(tmp_path, 2, (3.6, -2.0, 1.5), boxes, wall_y=3.0)]
+    door, = run(front, storey(points=points))
+    assert door.kind == "DOOR" and door.center[0] == pytest.approx(3.65, abs=0.04)
+
+
+def test_what_stands_in_front_of_the_wall_hides_it(tmp_path):
+    """The depths of the panorama end 1 m in front of the wall: the window mask belongs to that surface."""
+    def shown(surface):
+        view = station(tmp_path, 1, (2.6, 3.0, 1.5), [WINDOW_BOX], wall_y=surface)
+        return po.wall_picture(view, np.zeros(2), np.array([1.0, 0.0]), 6.0, 2.5, to_reduced)
+
+    assert (shown(0.0).label == po.WINDOW).any() and shown(1.0) is None
+
+
+def test_the_second_pass_of_a_plan_reads_only_changed_walls_again(tmp_path, monkeypatch):
+    views = [station(tmp_path, 1, (1.0, 3.0, 1.5), [WINDOW_BOX]), station(tmp_path, 2, (5.0, 2.5, 1.5), [WINDOW_BOX])]
+    calls, original = [], po._openings_of_wall
+    monkeypatch.setattr(po, "load_stations", lambda *_: (views, to_reduced))
+    monkeypatch.setattr(po, "_openings_of_wall", lambda *a: calls.append(1) or original(*a))
+    frame, points = Frame(np.zeros(3)), rim(2.0, 3.2, 0.9, 2.1, 0.0)
+
+    def found(scan, openings=()):
+        return [(item.kind, item.center) for item in po.photo_openings(tmp_path, frame, 0.0, 2.5, scan, list(openings), 1.0)]
+
+    first = found(storey(points=points))
+    assert len(first) == 1 and found(storey(points=points)) == first and len(calls) == 1
+    assert found(storey(points=points), [SimpleNamespace(center=(2.5, 0.0), width=1.0, axis_angle=0.0)]) == [] and len(calls) == 2
+    assert found(storey(points=points[:0])) == [] and len(calls) == 3  # other points
 
 
 # ------------------------------------------------------------------------------------------------ missing and broken files

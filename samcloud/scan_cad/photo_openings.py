@@ -5,7 +5,8 @@ The classification of a scan keeps what SAM3 saw in every panorama (``products/s
 are projected on the plane of a measured wall, with the depths of the panorama telling what stands in front of that wall.  A
 window has to appear at the same place of the wall from two directions, or from one with the points of its frame around it: what
 is seen *through* the wall plane (another opening, a reflection) moves along the wall with the viewpoint.  A door needs a hole
-with measured jambs and lintel, and a picture that shows a door there.
+with measured jambs and lintel, a picture that shows a door there, and a way through the wall: the frame of a leaf that stands
+open in front of a wall is a hole with jambs and a lintel too, and its glass even sends the rays somewhere behind the wall.
 
 No model runs here, nothing is written, and a project without panoramas or with unreadable ones keeps its openings."""
 
@@ -49,6 +50,7 @@ APPLIANCE, SANITARY = 120, 121
 CARRIER_CODES = (6, 72, 100)  # building, outdoor wall, wall
 HOLE_CELL_M = 0.05
 DOOR_SHOWN = 0.20  # share of door in the frame and the hole of a measured doorway
+CLOSED = 0.25  # share of a doorway with points in the depth of the wall: a wall goes on there (measured: 0.06 open, 0.5 behind a leaf)
 
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, IndexError, EOFError, zipfile.BadZipFile, zlib.error)
 
@@ -297,9 +299,12 @@ def framed_holes(points: np.ndarray, length: float) -> list[Rectangle]:
     return result
 
 
-def door_shown(pictures: list[WallPicture], hole: Rectangle) -> tuple[str, ...]:
-    """The stations that show a door in or around the measured ``hole``, () when one shows a mirror or a cupboard there or no view
-    passes it: a niche and a cupboard have jambs and a lintel too."""
+def door_shown(pictures: list[WallPicture], hole: Rectangle, shift: float = 0.0, *, open_wall: bool = True) -> tuple[str, ...]:
+    """The stations that show a door in or around the measured ``hole``, () when one shows a mirror or a cupboard there or nothing
+    proves a way through the wall: a niche, a cupboard and an open leaf have jambs and a lintel too.
+
+    A view that goes on behind the wall is proof when the frame stands in an ``open_wall`` (:func:`_open_wall`).  Otherwise both
+    sides have to show a door in the hole itself.  ``shift``: of the pictures from the middle of the wall."""
     around = Rectangle(hole.left - 0.12, hole.right + 0.12, 0.10, hole.head + 0.10)
     if any(_foreign(picture, hole) for picture in pictures):
         return ()
@@ -308,10 +313,32 @@ def door_shown(pictures: list[WallPicture], hole: Rectangle) -> tuple[str, ...]:
         label = picture.label[_box(around)]
         seen = label != UNSEEN
         if seen.mean() >= 0.3 and _share(label == DOOR, seen) >= DOOR_SHOWN:
-            showing.append(picture.name)
+            showing.append(picture)
         inside = picture.label[_box(hole)] != UNSEEN
         passed |= inside.mean() >= 0.3 and _share(picture.passed[_box(hole)], inside) >= 0.5
-    return tuple(showing) if passed else ()
+    if open_wall and passed:
+        return tuple(picture.name for picture in showing)
+    for side in (True, False):
+        views = [picture for picture in pictures if (picture.eye[1] + shift > 0) == side]
+        if not views:
+            return ()
+        labels = np.stack([picture.label[_box(hole)] for picture in views])  # what one station cannot see another one may
+        seen = (labels != UNSEEN).any(axis=0)
+        if seen.mean() < 0.3 or _share((labels == DOOR).any(axis=0), seen) < DOOR_SHOWN:  # the edge of the next door is less
+            return ()
+        showing += [picture for picture, label in zip(views, labels) if (label == DOOR).any()]
+    return tuple(dict.fromkeys(picture.name for picture in showing))
+
+
+def _open_wall(layer: np.ndarray, hole: Rectangle, shift: float, thickness: float) -> bool:
+    """The frame of ``hole`` stands within the wall, and in the depth of the wall there are no points in the hole."""
+    if abs(shift) > thickness / 2 + 0.05:
+        return False
+    along, across, height = layer.T
+    left, right, low, high = hole.left + 0.08, hole.right - 0.08, 0.15, hole.head - 0.10
+    points = layer[(np.abs(across) <= thickness / 2 + 0.05) & (along > left) & (along < right) & (height > low) & (height < high)]
+    cells = np.floor((points[:, [0, 2]] - (left, low)) / HOLE_CELL_M).astype(np.int64)
+    return len(np.unique(cells, axis=0)) < CLOSED * (right - left) * (high - low) / HOLE_CELL_M ** 2
 
 
 # ---------------------------------------------------------------------------------------------- panoramas
@@ -378,17 +405,19 @@ class Station:
         return self.front
 
 
-def wall_picture(station: Station, start: np.ndarray, axis: np.ndarray, length: float, top: float, to_reduced: Any) -> WallPicture | None:
+def wall_picture(station: Station, start: np.ndarray, axis: np.ndarray, length: float, top: float, to_reduced: Any,
+                 behind: tuple[float, float] = (IN_WALL_M, IN_WALL_M)) -> WallPicture | None:
     """The part ``length`` x ``top`` of the wall plane from ``start`` (plan metres) as ``station`` shows it; None when it does not.
 
-    ``to_reduced`` maps plan points (metres, height above the floor) to the coordinates of the panoramas."""
+    ``to_reduced`` maps plan points (metres, height above the floor) to the coordinates of the panoramas.  ``behind``: how far
+    behind the plane the wall ends, seen from the side of its normal and from the other side."""
     normal = np.asarray((-axis[1], axis[0]))
     relative = station.centre[:2] - start
     eye = np.asarray((float(relative @ axis), float(relative @ normal), float(station.centre[2])))
     nearest = math.hypot(eye[0] - min(max(eye[0], 0.0), length), eye[1])
     if not station.outdoor and not -OTHER_STOREY_M <= eye[2] <= top + OTHER_STOREY_M:
         return None  # it looks through a floor nobody measured
-    if abs(eye[1]) < 0.25 or nearest > min(RANGE_M, station.panorama.max_range or RANGE_M) or abs(eye[1]) < STEEPEST * nearest:
+    if abs(eye[1]) < 0.25 or nearest > min(RANGE_M, station.panorama.max_range or RANGE_M):
         return None
     rows, columns = round(top / CELL_M), round(length / CELL_M)
     u, h = np.meshgrid((np.arange(columns) + 0.5) * CELL_M, (np.arange(rows) + 0.5) * CELL_M)
@@ -407,7 +436,7 @@ def wall_picture(station: Station, start: np.ndarray, axis: np.ndarray, length: 
         before = (1.0 - front[index] / depth) * abs(eye[1])
     measured = front[index] > 0
     free = ~measured | (before <= IN_WALL_M)
-    passed.ravel()[pick] = measured & (before < -IN_WALL_M)
+    passed.ravel()[pick] = measured & (before < -behind[0 if eye[1] > 0 else 1])
     for view in station.panorama.views:
         uv, _, inside = view.project(xyz)
         inside &= free
@@ -525,16 +554,37 @@ def photo_openings(project: Path | str, frame: Any, floor_z: float, top_m: float
     """Doors and windows of the measured walls of a storey that ``openings`` lacks and the panoramas show; never fatal."""
     try:
         stations, to_reduced = load_stations(project, frame, floor_z, upm)
-        return _photo_openings(stations, to_reduced, top_m, scan, openings, upm) if stations else []
+        if not stations:
+            return []
+        known = _found_before(repr((str(project), photo_fingerprint(project), frame, floor_z, top_m, upm)), scan)
+        return _photo_openings(stations, to_reduced, top_m, scan, openings, upm, known)
     except UNREADABLE as error:
         _LOGGER.warning("photo openings: the panoramas could not be read, openings come from the points alone: %s", error)
         return []
 
 
-def _photo_openings(stations: list[Station], to_reduced: Any, top_m: float, scan: ScanWalls, openings: list[Any], upm: float) -> list[Any]:
+_FOUND: dict[str, dict[Any, Any]] = {}  # of the last storey: a plan is made twice, before and after its openings are refined
+
+
+def _found_before(storey: str, scan: ScanWalls) -> dict[Any, Any]:
+    """What was found per wall when this process looked at the same storey, the same points and the same glazing."""
+    digest = hashlib.sha256(storey.encode())
+    for part in (scan.frames, scan.others, scan.ceiling, scan.floor, scan.unscanned, *(end for wall in scan.walls if wall.evidence.startswith("glazing") for end in _middle_line(scan, wall))):
+        digest.update(repr(part.shape).encode())
+        digest.update(np.ascontiguousarray(part).tobytes())
+    key = digest.hexdigest()
+    if key not in _FOUND:
+        _FOUND.clear()
+        _FOUND[key] = {}
+    return _FOUND[key]
+
+
+def _photo_openings(stations: list[Station], to_reduced: Any, top_m: float, scan: ScanWalls, openings: list[Any], upm: float,
+                    known: dict[Any, Any] | None = None) -> list[Any]:
     from samcloud.ortho.vector.indoor import Opening
 
     result: list[Any] = []
+    known = {} if known is None else known
     rooms = cKDTree(np.vstack((scan.ceiling[:, :2], scan.unscanned))) if len(scan.ceiling) else None
     floor = cKDTree(scan.floor) if len(scan.floor) else None
     points = _PointsNear(np.vstack((scan.frames, scan.others)) if len(scan.others) else scan.frames)
@@ -554,12 +604,15 @@ def _photo_openings(stations: list[Station], to_reduced: Any, top_m: float, scan
             half = float(other.width) / upm / 2
             if turn > 0.9 and abs(float(relative @ normal)) <= 0.60:
                 taken.append((float(relative @ axis) - half, float(relative @ axis) + half))
-        solid = points.around(start, start + axis * length, 0.6)
-        relative = solid[:, :2] - start
-        along, across = relative @ axis, relative @ normal
-        near = (np.abs(across) <= 0.40) & (along > -0.5) & (along < length + 0.5)
-        layer = np.column_stack((along[near], across[near], solid[near, 2]))
-        for kind, rectangle in _openings_of_wall(stations, to_reduced, top_m, start, axis, length, taken, layer, wall, rooms, floor, panes):
+        key = (*start.tolist(), *axis.tolist(), length, wall.thickness, wall.exterior, wall.evidence, tuple(sorted(taken)))
+        if key not in known:
+            solid = points.around(start, start + axis * length, 0.6)
+            relative = solid[:, :2] - start
+            along, across = relative @ axis, relative @ normal
+            near = (np.abs(across) <= max(0.40, wall.thickness / 2 + 0.05)) & (along > -0.5) & (along < length + 0.5)
+            layer = np.column_stack((along[near], across[near], solid[near, 2]))
+            known[key] = _openings_of_wall(stations, to_reduced, top_m, start, axis, length, taken, layer, wall, rooms, floor, panes)
+        for kind, rectangle in known[key]:
             centre = start + axis * (rectangle.left + rectangle.right) / 2
             _LOGGER.info("photo openings: %s at (%.2f, %.2f), %.2f m wide, %.2f-%.2f m, panoramas %s, frame %.0f %%", kind, *centre,
                          rectangle.width, rectangle.sill, rectangle.head, ", ".join(rectangle.stations), 100 * rectangle.framed)
@@ -573,10 +626,11 @@ def _openings_of_wall(stations, to_reduced, top_m, start, axis, length, taken, l
     normal = np.asarray((-axis[1], axis[0]))
 
     def pictures(a: float, b: float, shift: float) -> list[WallPicture]:
+        behind = tuple(max(wall.thickness / 2 + 0.10 + side * shift, IN_WALL_M) for side in (1, -1))
         found = []
         for station in stations:
             try:
-                picture = wall_picture(station, start + axis * a + normal * shift, axis, b - a, top_m, to_reduced)
+                picture = wall_picture(station, start + axis * a + normal * shift, axis, b - a, top_m, to_reduced, behind)
             except UNREADABLE as error:
                 _LOGGER.warning("photo openings: panorama %s not used: %s", station.panorama.number, error)
                 picture = None
@@ -607,7 +661,7 @@ def _openings_of_wall(stations, to_reduced, top_m, start, axis, length, taken, l
             if not any(sides):
                 continue
             a = hole.left - 0.30
-            if shown := door_shown(pictures(a, hole.right + 0.30, shift), moved(hole, -a)):
+            if shown := door_shown(pictures(a, hole.right + 0.30, shift), moved(hole, -a), shift, open_wall=_open_wall(layer, hole, shift, wall.thickness)):
                 found.append(("DOOR", Rectangle(hole.left, hole.right, 0.0, hole.head, shown, framed=1.0)))
                 break
     if not (wall.exterior or wall.evidence.startswith("glazing")):
