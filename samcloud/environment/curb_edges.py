@@ -277,9 +277,9 @@ def replace_curb_axes(layers, elements, frame, lines, tin=None, config=None, poi
 
         def line(points, plan=False):
             thin = douglas_peucker_3d(points, 0.012)
-            if plan:  # an S-CURB axis: no vertex collinear in plan (qa_cad rule 5); 3D thinning keeps such z knees
-                from samcloud.outdoor_model.civil import thin_collinear_xy
-                thin = thin_collinear_xy(thin, float(cfg.get("dp_tolerance_m", 0.015)))
+            if plan:  # an S-CURB axis: no vertex collinear in plan unless the height bends there (qa_cad rule 5)
+                from samcloud.outdoor_model.civil import thin_collinear_xy, with_height_knees
+                thin = with_height_knees(points, thin_collinear_xy(thin, float(cfg.get("dp_tolerance_m", 0.015))))
             return tag_element({"type": "polyline3d", "points": frame.to_lv95(thin).tolist(), "closed": False}, curb)
 
         start = 0

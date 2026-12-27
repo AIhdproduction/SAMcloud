@@ -223,3 +223,61 @@ def test_a_curb_on_the_processing_boundary_is_not_cut_into_pieces():
     assert kept.params.gutter_axis is not None and not counts
     (cut,) = _clip_elements([curb], box(-1, -5, 6, 1), counts)
     assert max(p[0] for p in cut.params.axis) <= 6.0 + 1e-9 and counts["curbs_clipped"] == 1
+
+
+FRAME = c.LocalFrame(origin_lv95=(2600000.0, 1200000.0, 400.0))
+
+
+def _curb_rules(*lines, flat=()):
+    import ezdxf
+
+    from samcloud.drone.qa_cad import _rules_curb
+
+    msp = ezdxf.new().modelspace()
+    for points in lines:
+        msp.add_polyline3d(FRAME.to_lv95(np.asarray(points, float)), dxfattribs={"layer": "S-CURB"})
+    for points in flat:
+        msp.add_lwpolyline(np.asarray(points, float)[:, :2], dxfattribs={"layer": "S-CURB"})
+    share, density = _rules_curb(msp, c.load_drone_config())
+    return share["ok"], density["ok"]
+
+
+def test_curb_line_follows_the_height_of_the_body_on_an_unchanged_plan_course():
+    from samcloud.outdoor_model.civil import thin_collinear_xy, to_dxf_entities, with_height_knees
+
+    # a slightly wavy straight curb with a corner at 10 m, lowered by 10 cm between 4 m and 6 m
+    x = np.r_[0:4.01:0.5, 4.3, 5.0, 5.7, 6.0:10.01:0.5]
+    z = 0.12 - 0.10 * np.interp(x, [4.0, 4.3, 5.7, 6.0], [0, 1, 1, 0])
+    axis = np.vstack([np.column_stack([x, 0.004 * np.sin(5 * x), z]), [[10.0, y, 0.12] for y in (1.0, 2.0, 3.0)]])
+    plan = thin_collinear_xy(axis, 0.015)
+    line = with_height_knees(axis, plan)
+    assert len(plan) == 3 and len(line) == 7
+    assert LineString(line[:, :2]).hausdorff_distance(LineString(plan[:, :2])) < 1e-9
+    on = np.interp([LineString(line[:, :2]).project(Point(p)) for p in axis[:, :2]], np.r_[0, np.cumsum(np.hypot(*np.diff(line[:, :2], axis=0).T))], line[:, 2])
+    assert np.abs(on - axis[:, 2]).max() < 0.005  # the plan-thinned line alone lies up to 10 cm above the lowered part
+    element = CurbElement(id="curb-1", params=CurbParams(axis=[tuple(p) for p in axis], foot_z=[0.0] * len(axis), road_side=1, width=0.12, height=0.12))
+    (entity,) = to_dxf_entities([element], FRAME)["S-CURB"]
+    assert len(entity["points"]) == 7 and _curb_rules(np.asarray(entity["points"]) - FRAME.origin_lv95) == (True, True)
+
+
+def test_height_knees_keep_their_distance_and_plain_curbs_get_none():
+    from samcloud.outdoor_model.civil import thin_collinear_xy, with_height_knees
+
+    x = np.r_[0.0, 1.0, 2.0, 2.02, 2.04, 3.0, 4.0]
+    step = np.column_stack([x, np.zeros(len(x)), [0.1, 0.1, 0.1, 0.05, 0.0, 0.0, 0.0]])
+    line = with_height_knees(step, thin_collinear_xy(step, 0.015))
+    assert np.diff(line[:, 0]).min() >= 0.05 and _curb_rules(line) == (True, True)
+    slope = np.column_stack([x, np.zeros(len(x)), 0.05 * x])
+    assert len(with_height_knees(slope, thin_collinear_xy(slope, 0.015))) == 2
+
+
+def test_curb_vertex_rule_is_as_strict_as_before_without_a_height_knee():
+    straight = [(0, 0, 0.1), (1, 0, 0.1), (2, 0, 0.1)]
+    assert _curb_rules(straight) == (False, True)
+    assert _curb_rules(flat=[straight]) == (False, True)
+    assert _curb_rules([(0, 0, 0.0), (1, 0, 0.1), (2, 0, 0.2)]) == (False, True)  # on an even slope
+    assert _curb_rules([(0, 0, 0.1), (1, 0, 0.103), (2, 0, 0.1)]) == (False, True)  # 3 mm is no bend
+    assert _curb_rules([(0, 0, 0.1), (1, 0, 0.1), (1.03, 0, 0.1), (2, 0, 0.1)]) == (False, False)
+    assert _curb_rules([(0, 0, 0.1), (1, 0, 0.0), (2, 0, 0.1)]) == (True, True)
+    assert _curb_rules([(0, 0, 0.1), (1, 0, 0.1), (1.03, 0, 0.0), (2, 0, 0.0)]) == (True, False)  # a bend never closer than 5 cm
+    assert _curb_rules([(0, 0, 0.1), (1, 0, 0.0), (1.5, 0, 0.05), (2, 0, 0.1)]) == (False, True)  # the vertex on the slope beside it

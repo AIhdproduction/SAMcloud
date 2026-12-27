@@ -618,6 +618,47 @@ def thin_collinear_xy(points: np.ndarray, tolerance: float) -> np.ndarray:
     return pts[thin_collinear_indices(pts, tolerance)]
 
 
+DXF_HEIGHT_KNEE_M = 0.004  # a curb line bends in height where the axis is further than this off the straight line (IFC body: 5 mm, qa_cad rule 17)
+DXF_KNEE_SPACING_M = 0.05  # and never closer than this to another vertex (qa_cad rule 5)
+
+
+def with_height_knees(points: np.ndarray, line: np.ndarray) -> np.ndarray:
+    """``line`` (vertices of ``points`` kept by a thinning in plan) with extra vertices where the height of ``points`` bends.
+
+    The extra vertices lie exactly on the segments of ``line``: the plan course stays the same, only the height follows
+    the axis (lowered crossing, end of a step), as the IFC body does. Each is more than ``DXF_HEIGHT_KNEE_M`` off the
+    height between its neighbours and at least ``DXF_KNEE_SPACING_M`` away from them.
+    """
+    pts, line = np.asarray(points, dtype=np.float64), np.asarray(line, dtype=np.float64)
+    out, start = [line[:1]], 0
+    for a, b in zip(line[:-1], line[1:]):
+        same = np.flatnonzero((pts[start + 1:, :2] == b[:2]).all(axis=1))
+        if not len(same):  # not a vertex of ``points``: nothing known about the heights in between
+            out.append(b[None])
+            continue
+        end = start + 1 + int(same[0])
+        chord = b[:2] - a[:2]
+        length = float(np.hypot(*chord))
+        if length > 2 * DXF_KNEE_SPACING_M:
+            s = (pts[start + 1:end, :2] - a[:2]) @ chord / length
+            z = pts[start + 1:end, 2]
+            ok = (s >= DXF_KNEE_SPACING_M) & (s <= length - DXF_KNEE_SPACING_M)
+            ok &= s > np.r_[-np.inf, np.maximum.accumulate(s)[:-1]]  # only forward along the segment
+            s, z = np.r_[0.0, s[ok], length], np.r_[a[2], z[ok], b[2]]
+            while len(s) > 2:
+                off = np.abs(z[1:-1] - z[:-2] - (z[2:] - z[:-2]) * (s[1:-1] - s[:-2]) / (s[2:] - s[:-2]))
+                gap = np.minimum(np.diff(s)[:-1], np.diff(s)[1:])
+                weak = (off <= DXF_HEIGHT_KNEE_M * 1.001 + 1e-9) | (gap < DXF_KNEE_SPACING_M)
+                if not weak.any():
+                    break
+                k = int(np.argmin(np.where(weak, off, np.inf))) + 1
+                s, z = np.delete(s, k), np.delete(z, k)
+            out.append(np.column_stack([a[:2] + (s[1:-1] / length)[:, None] * chord, z[1:-1]]))
+        out.append(b[None])
+        start = end
+    return np.vstack(out)
+
+
 def curbs_off_the_fit(elements: Iterable, fitted: Iterable, config: dict | None = None) -> tuple[set[int], list[CurbElement]]:
     """Curb elements the fitted-line DXF export (``pavement.curb_dxf_entities``) does not describe one to one.
 
@@ -888,7 +929,7 @@ def to_dxf_entities(elements: Iterable, frame: c.LocalFrame, *, config: dict | N
     """DXF entities per layer in LV95: ``S-CURB`` / ``S-MARK`` polyline3d and ``S-MANH`` MANHOLE inserts.
 
     The curb polyline is the axis re-thinned in plan with ``curb.dp_tolerance_m`` (qa_cad rule 5: no
-    collinear vertices). Manhole inserts carry ``Z_DECKEL`` (absolute LN02 height, 2 decimals) and ``TYP``
+    collinear vertices) plus vertices where the curb height bends (:func:`with_height_knees`). Manhole inserts carry ``Z_DECKEL`` (absolute LN02 height, 2 decimals) and ``TYP``
     and are scaled to the measured diameter.
     """
     cfg = config if config is not None else c.load_drone_config()
@@ -896,7 +937,7 @@ def to_dxf_entities(elements: Iterable, frame: c.LocalFrame, *, config: dict | N
     out: dict[str, list[dict]] = {}
     for e in elements:
         if isinstance(e, CurbElement):
-            pts = thin_collinear_xy(np.asarray(e.params.axis, dtype=np.float64), tol)
+            pts = with_height_knees(e.params.axis, thin_collinear_xy(np.asarray(e.params.axis, dtype=np.float64), tol))
             out.setdefault(CURB_LAYER, []).append(tag_element({"type": "polyline3d", "points": frame.to_lv95(pts).tolist(), "closed": False}, e))
             edge = gutter_outer_edge(e, tol)
             if edge is not None:  # the Wasserstein is its own IFC product (id <curb id>-gutter)

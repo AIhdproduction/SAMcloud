@@ -621,7 +621,7 @@ def curb_dxf_entities(curbs: Iterable, frame: c.LocalFrame, *, config: dict | No
             out.append(tag({"type": "lwpolyline", "points": pts, "closed": False, "bulges": [float(b) for b in fc.line.bulges],
                             "elevation": float(np.median(frame.to_lv95(np.column_stack([fc.line.pts, z]))[:, 2]))}, f"curb-{fc.curb_id}", "IfcCivilElement"))
         else:
-            from samcloud.outdoor_model.civil import thin_collinear_xy
-            dense = thin_collinear_xy(fc.dense_xyz, float(cfg.get("curb", {}).get("dp_tolerance_m", 0.015)))
+            from samcloud.outdoor_model.civil import thin_collinear_xy, with_height_knees
+            dense = with_height_knees(fc.dense_xyz, thin_collinear_xy(fc.dense_xyz, float(cfg.get("curb", {}).get("dp_tolerance_m", 0.015))))
             out.append(tag({"type": "polyline3d", "points": frame.to_lv95(dense).tolist(), "closed": False}, f"curb-{fc.curb_id}", "IfcCivilElement"))
     return {"S-CURB": out} if out else {}
