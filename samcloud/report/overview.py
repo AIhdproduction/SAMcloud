@@ -78,7 +78,7 @@ def read_picture(path: Path, max_px: int = MAX_PX) -> Picture:
     rgb, mask = data[..., :3].copy(), data[..., 3] > 127
     if mask.all():  # no transparency: the background is white
         mask = (rgb < 250).any(axis=2)
-    return Picture(rgb, mask, pixel_m=_pixel_size(path, width / image.width), path=path)
+    return Picture(rgb, mask, pixel_m=_pixel_size(path, width, image.width), path=path)
 
 
 def _read_tiff(path: Path, max_px: int) -> Picture:
@@ -104,14 +104,25 @@ def _read_tiff(path: Path, max_px: int) -> Picture:
     return Picture(rgb, valid, pixel_m=pixel, path=path)
 
 
-def _pixel_size(path: Path, scale: float) -> float | None:
+def _pixel_size(path: Path, width: int, read_width: int) -> float | None:
+    """Metres per pixel of a picture read ``read_width`` wide from a file ``width`` wide. ortho.json describes the full
+    ortho: a smaller copy (preview.jpg, ortho_4096.jpg) needs its true width, else the size is unknown."""
     import json
 
+    from PIL import Image
+
     try:
-        size = float(json.loads((path.parent / "ortho.json").read_text(encoding="utf-8"))["pixel_size"])
-    except (OSError, ValueError, KeyError, TypeError):
+        record = json.loads((path.parent / "ortho.json").read_text(encoding="utf-8"))
+        size = float(record["pixel_size"])
+        if path.stem != "ortho":
+            if record.get("width"):
+                width = float(record["width"])
+            else:
+                with Image.open(path.parent / "ortho.png") as full:
+                    width = full.width
+    except (OSError, ValueError, KeyError, TypeError, Image.DecompressionBombError):
         return None
-    return size * scale if math.isfinite(size) and size > 0 else None
+    return size * width / read_width if math.isfinite(size) and size > 0 else None
 
 
 # ------------------------------------------------------------------------------------------ content

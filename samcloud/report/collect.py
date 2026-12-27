@@ -475,14 +475,13 @@ def _rms_block(raw: Any) -> dict[str, Any] | None:
 def _scale_source(mode: Any, applied: Any, report: dict[str, Any]) -> str | None:
     """What set the scale of a project with AprilTags. Pipeline: surveyed tags place the model on their centres
     ("tag_survey"), tag sizes only scale it ("tag_size"); control points adjusted later replace that scale
-    ("control_points"). None: nothing that is certain (tags found but not applied, control points that did not pass)."""
+    ("control_points"), unless their check failed or all of them are disabled. None: tags found but not applied."""
     if mode == "georef":
         return "tag_survey"
     if mode != "scale" or not applied:
         return None
-    if not _list(report.get("points")):
-        return "tag_size"
-    return None if _dict(report.get("gate")).get("passed") is False else "control_points"
+    used = any(_dict(point).get("enabled") is not False for point in _list(report.get("points")))
+    return "control_points" if used and _dict(report.get("gate")).get("passed") is not False else "tag_size"
 
 
 def _control_points(b: _Builder) -> Section:

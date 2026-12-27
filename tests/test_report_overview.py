@@ -236,7 +236,7 @@ def _tag_project(project: Path, mode: str, applied: float | None, points: list[d
     ("scale", 1.25, [], True, "aus AprilTags (Faktor 1.2500, 1 von 2 Tags verwendet)", "tag_size"),
     ("georef", 1.19, ["TAG1", "TAG2", "TAG3"], True, "aus der Georeferenzierung mit 3 eingemessenen AprilTags", "tag_survey"),
     ("scale", 1.25, ["P1", "P2", "P3"], True, "aus den Passpunkten (ersetzt den Massstab der AprilTags)", "control_points"),
-    ("scale", 1.25, ["P1", "P2", "P3"], False, None, None),
+    ("scale", 1.25, ["P1", "P2", "P3"], False, "aus AprilTags (Faktor 1.2500, 1 von 2 Tags verwendet)", "tag_size"),
     ("none", None, ["TAG1", "TAG2", "TAG3"], False, None, None),
 ])
 def test_the_title_page_names_what_really_set_the_scale(tmp_path: Path, mode, applied, names, passed, shown, source) -> None:
@@ -375,3 +375,26 @@ def test_run_messages_are_in_the_report_language_and_unknown_ones_are_marked() -
     for key in log_messages.keys():
         assert de.has(f"msg.{key}")
         assert de(f"msg.{key}") != en(f"msg.{key}") or key == "environment_step", key
+
+
+def test_disabled_control_points_leave_the_scale_of_the_tags(tmp_path: Path) -> None:
+    project = tmp_path / "tags"
+    _tag_project(project, "scale", 1.25, [{"name": n, "role": "pass", "enabled": False, "status": "disabled"} for n in ("P1", "P2", "P3")])
+    data = collect_protocol_data(project, language="de")
+    assert data.sections["control_points"].data["apriltag"]["scale_source"] == "tag_size"
+
+
+@pytest.mark.parametrize("name", ["preview.jpg", "ortho_4096.jpg"])
+def test_a_replacement_picture_has_the_pixel_size_of_the_true_width_or_none(tmp_path: Path, name: str) -> None:
+    from samcloud.report.overview import read_picture
+
+    path = tmp_path / name
+    Image.new("RGB", (800, 600), FLAT).save(path)
+    record = tmp_path / "ortho.json"
+    record.write_text(json.dumps({"pixel_size": 0.01, "width": 4000, "height": 3000}), encoding="utf-8")
+    assert read_picture(path).pixel_m == pytest.approx(0.05)
+    record.write_text(json.dumps({"pixel_size": 0.01}), encoding="utf-8")
+    assert read_picture(path).pixel_m is None
+    Image.new("RGB", (1600, 1200), FLAT).save(tmp_path / "ortho.png")
+    assert read_picture(path).pixel_m == pytest.approx(0.02)
+
