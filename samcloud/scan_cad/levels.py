@@ -114,7 +114,7 @@ def open_air_stations(project: Path | str) -> list[int]:
 
     A station whose name gives its storey is never doubted."""
     preview = Path(project) / "products" / "dxf" / "preview.npz"
-    items = [item for item in stations(project) if item.get("scene") != "outdoor" and item.get("index") is not None and not storey_token(item.get("name") or "")
+    items = [item for item in stations(project, as_scanned=True) if item.get("scene") != "outdoor" and item.get("index") is not None and not storey_token(item.get("name") or "")
              and (item.get("scanner_position") or item.get("camera_position"))]
     if not items or not preview.is_file():
         return []
@@ -163,8 +163,10 @@ def detect_scan_levels(project: Path, state: Any, xyz: np.ndarray, classes: np.n
     upright = np.asarray(xyz, dtype=np.float64) @ np.asarray((state.alignment or {}).get("rotation", np.eye(3)), dtype=np.float64).T
     detected = [level for level in detected if roofed_share(float(level["floor_z"]), upright, classes, settings.max_floor_to_ceiling) >= ROOFED_SHARE]
     frame = Frame(origin, float(state.scale.get("factor", 1.0)), np.asarray((state.alignment or {}).get("rotation", np.eye(3))))
+    open_air = set(open_air_stations(project))
     indoor = [{"name": item.get("label") or item.get("name") or "", "position": frame.to_local(np.asarray([item["scanner_position"]], dtype=np.float64))[0]}
-              for item in stations(project) if item.get("scene") != "outdoor" and item.get("scanner_position")]
+              for item in stations(project, as_scanned=True)
+              if item.get("scene") != "outdoor" and item.get("scanner_position") and item.get("index") not in open_air]
     local = np.asarray(xyz, dtype=np.float64) @ frame.rotation.T
     return complete_levels(detected, indoor, local, classes, terrain_z=terrain_height(local, classes), max_floor_to_ceiling=settings.max_floor_to_ceiling)
 

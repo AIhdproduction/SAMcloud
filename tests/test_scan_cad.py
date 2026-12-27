@@ -1412,6 +1412,46 @@ def test_station_under_the_open_sky_goes_to_the_outdoor_zone(tmp_path):
     assert zone.tolist() == [0, 2, 2, 2] and codes.tolist() == [102, 73, 77, 100]
 
 
+@pytest.mark.parametrize("stored", [None, "without", "with"])
+def test_splitting_again_and_again_gives_the_same_storeys(tmp_path, stored):
+    """The stations moved outdoors come from the scan, not from what the last split wrote about them."""
+    from samcloud.scan_cad.split import clouds_state
+
+    source, _ = _split_project(tmp_path)
+    with laspy.open(source) as reader:
+        las = reader.read()
+    xyz, codes = np.column_stack((las.x, las.y, las.z)), np.asarray(las.classification)
+    las.point_source_id = np.where(xyz[:, 1] > 2.0, 2, 1).astype(np.uint16)
+    las.write(source)
+    inside = np.isin(codes, (101, 102)) & (xyz[:, 1] < 2.0)
+    stations = [{"index": i, "name": name, "scene": "indoor", "scanner_position": [2.0, y, 1.5]} for i, name, y in ((1, "a", 1.0), (2, "b", 40.0))]
+    _project(tmp_path, xyz[inside], stations)
+    with np.load(tmp_path / "products" / "dxf" / "preview.npz") as data:
+        np.savez(tmp_path / "products" / "dxf" / "preview.npz", **data, cls=codes[inside])
+    levels, folder, runs = load_state(tmp_path).levels, tmp_path / "products" / "scan_cad", []
+    if stored:  # an older version left its own list behind
+        manifest = json.loads((folder / "clouds.json").read_text(encoding="utf-8"))
+        (folder / "clouds.json").write_text(json.dumps({**manifest, "open_air_stations": [2] if stored == "with" else []}), encoding="utf-8")
+    for _ in range(3):
+        manifest = split_storeys(tmp_path, source, Frame(np.zeros(3)), levels, (xyz.min(axis=0), xyz.max(axis=0)))
+        assert manifest["open_air_stations"] == [2] and clouds_state(tmp_path, source) == "current"
+        runs.append({path.name: path.read_bytes() for path in folder.iterdir()})
+    assert runs[0] == runs[1] == runs[2]
+
+
+def test_a_washbasin_on_a_thin_partition_belongs_to_the_bath():
+    from shapely.geometry import box
+
+    from samcloud.ortho.vector.room_names import fixtures_in_one_room, name_rooms
+
+    rooms = [box(0, 0, 1.95, 3), box(2.05, 0, 5, 3)]
+    toilet, basin = ((0.5, 2.5), "toilet"), ((2.2, 1.5), "washbasin")  # measured together with the pipes behind the partition
+    names = lambda points, outline: [item.name for item in name_rooms(rooms, fixtures_in_one_room(rooms, points, {len(points) - 1: outline}, 1.0), 1.0)]  # noqa: E731
+    assert names([toilet, basin], box(1.9, 1.2, 2.5, 1.8)) == ["Bad", None]
+    assert names([basin], box(1.9, 1.2, 2.5, 1.8)) == [None, "Bad"]  # nothing says it is the other room's
+    assert names([toilet, basin], box(2.15, 1.2, 2.5, 1.8)) == ["Bad", "Bad"]  # stands in the next room only
+
+
 def test_storey_area_ends_at_the_side_walls_of_a_terraced_house():
     from samcloud.scan_cad.split import _interior, _with_walls
 
@@ -1918,6 +1958,30 @@ def test_an_open_stretch_without_a_frame_is_a_passage():
     assert [item.kind for item in narrow] == ["passage"] and [item.kind for item in room_edges(narrow)] == ["DOOR"]
     assert settle_doors(ScanWalls([], [], rays=rays, frame_heads=frame), [door], 1.0) == [door]  # a frame runs across it
     assert settle_doors(ScanWalls([], [], rays=rays[along < 0.5]), [door], 1.0) == [door]  # something stands in it
+
+
+def test_where_a_corridor_opens_into_a_room_is_no_passage():
+    from samcloud.scan_cad.walls import settle_doors
+
+    height, along = (part.ravel() for part in np.meshgrid(np.arange(0.25, 2.0, 0.05), np.arange(-1.1, 1.1, 0.02)))
+    rays = np.column_stack((along, np.full(len(along), -2.0), height, along, np.full(len(along), 2.0), height))
+    flat = _plate(-2, -1, 2, 1, 3.4, 101)[0]
+    lintel = flat[np.abs(flat[:, 1]) > 0.1]
+    assert settle_doors(ScanWalls([], [], rays=rays, ceiling=flat), [_door(0, 0, 2.3)], 1.0) == []
+    assert [item.kind for item in settle_doors(ScanWalls([], [], rays=rays, ceiling=lintel), [_door(0, 0, 2.3)], 1.0)] == ["passage"]
+    assert [item.kind for item in settle_doors(ScanWalls([], [], rays=rays, ceiling=flat), [_door(0, 0, 0.9)], 1.0)] == ["passage"]  # a doorway
+
+
+def test_a_low_ceiling_is_no_door_frame():
+    from samcloud.scan_cad.walls import _under_flat_ceiling
+
+    gap = np.array([0.0, 0.0]), np.array([1.0, 0.0]), 1.6, 0.2
+    low = _plate(-2, -1, 2, 1, 2.25, 101)[0]
+    beam = low.copy()
+    beam[np.abs(beam[:, 1]) <= 0.15, 2] = 2.05
+    assert _under_flat_ceiling(ScanWalls([], [], ceiling=low), *gap, 2.35)
+    assert not _under_flat_ceiling(ScanWalls([], [], ceiling=beam), *gap, 2.35)
+    assert not _under_flat_ceiling(ScanWalls([], [], ceiling=low + (0, 0, 0.4)), *gap, 2.35)  # that one is no frame height
 
 
 def test_a_passage_of_the_first_pass_parts_the_rooms_of_the_second_too():

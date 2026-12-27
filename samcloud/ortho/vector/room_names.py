@@ -144,6 +144,22 @@ def name_rooms(
     return result
 
 
+def fixtures_in_one_room(
+    rooms: list[Polygon], tagged_points: Iterable[tuple[tuple[float, float], str]], footprints: dict[int, Polygon], units_per_metre: float,
+) -> list[tuple[tuple[float, float], str]]:
+    """``tagged_points`` with each sanitary fixture that reaches into two rooms (a washbasin on a thin partition, measured with what is
+    behind it) in the one that has another sanitary fixture; ``footprints`` by the index of the point."""
+    points, reach = list(tagged_points), 0.05 * max(float(units_per_metre), 1e-9)
+    result = list(points)
+    for index, footprint in footprints.items():
+        reached = [room for room in rooms if room.distance(footprint) <= reach] if points[index][1] in SANITARY_TAGS else []
+        baths = [room for room in reached if any(other != index and tag in SANITARY_TAGS and room.covers(Point(point)) for other, (point, tag) in enumerate(points))]
+        if len(reached) > 1 and len(baths) == 1:
+            place = baths[0].intersection(footprint.buffer(4 * reach)).representative_point()
+            result[index] = (float(place.x), float(place.y)), points[index][1]
+    return result
+
+
 def kitchens_are_no_bathrooms(
     rooms: list[Polygon], tagged_points: Iterable[tuple[tuple[float, float], str]], units_per_metre: float, settings: RoomNameSettings = RoomNameSettings(),
 ) -> list[tuple[tuple[float, float], str]]:

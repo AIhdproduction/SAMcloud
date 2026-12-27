@@ -25,14 +25,16 @@ def is_scan_project(project: Path | str) -> bool:
     return Path(project).joinpath(*SCAN_VIEWS).is_file()
 
 
-def stations(project: Path | str) -> list[dict[str, Any]]:
-    """Stations of ``products/scan_views.json`` in the coordinates of the classified cloud, [] when it is missing or unreadable."""
+def stations(project: Path | str, *, as_scanned: bool = False) -> list[dict[str, Any]]:
+    """Stations of ``products/scan_views.json`` in the coordinates of the classified cloud, [] when it is missing or unreadable.
+
+    ``as_scanned``: without the stations the last split moved outdoors, for everything a split itself depends on."""
     try:
         data = json.loads(Path(project).joinpath(*SCAN_VIEWS).read_text(encoding="utf-8"))
         items = [item for item in data["stations"] if isinstance(item, dict)]
     except (OSError, ValueError, KeyError, TypeError):
         return []
-    open_air = set(read_manifest(project).get("open_air_stations") or [])
+    open_air = set() if as_scanned else set(read_manifest(project).get("open_air_stations") or [])
     for item in items:
         if item.get("index") in open_air:
             item["scene"] = "outdoor"

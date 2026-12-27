@@ -40,7 +40,7 @@ from typing import Any, Iterable
 import numpy as np
 
 from samcloud.assistant.edits import (
-    MAX_ELEMENT_NAME_LENGTH, Change, EditError, EditOp, OpSpec, _next_furniture_id, _schema, snapshot)
+    MAX_ELEMENT_NAME_LENGTH, Change, EditError, EditOp, OpSpec, _next_furniture_id, _schema, check_not_there, snapshot)
 
 CATEGORIES = ("furniture", "fixture", "building_part", "site")
 PART_TYPES = ("box", "cylinder", "extrusion", "sweep", "arc", "loft")
@@ -406,6 +406,7 @@ def _op_add_custom_element(ctx: Any, op: EditOp) -> list[Change]:
             fit={"added": "assistant", CUSTOM_KEY: {**spec, "parts": len(local), "placement": [x, y, z, rotation],
                                                     "local": local}})
         ctx.resolved["_item"] = {key: value for key, value in item.to_dict().items() if key != "id"}
+    check_not_there(ctx, op, item)
     plan.furniture.append(item)
     custom = (item.fit or {}).get(CUSTOM_KEY) or {}
     note = f"custom {custom.get('category', '')} '{item.label}' from {custom.get('parts', len(item.solids))} parts"

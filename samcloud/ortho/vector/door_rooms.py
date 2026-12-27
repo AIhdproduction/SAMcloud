@@ -83,6 +83,9 @@ class DoorRoomSettings:
     door_side_pieces: bool = True
 
 
+PARTED_M = 0.50  # a room has walls on all sides this close to the next one
+
+
 def opening_slab(opening: Any) -> Polygon:
     """The wall stretch an opening cuts: ``width`` along its axis x ``wall_thickness`` across (plan units)."""
     width = float(opening.width)
@@ -565,7 +568,10 @@ def door_bounded_rooms(
                 cleaned = cleaned.difference(other)
         # Two rooms joined only by a slit at the end of a wall come apart here: the measured smaller one is a room as well.
         parts = sorted(_polygons(cleaned), key=lambda item: -item.area)
-        for polygon in parts[:1] + [part for part in parts[1:] if part.area >= settings.min_room_m2 * upm * upm and part.intersection(evidenced).area >= 0.5 * part.area]:
+        # It has walls of its own where it begins; a piece of floor seen through the door has open sides there.
+        parted = unary_union([walls, cut]).buffer(0.05 * upm)
+        apart = lambda part: part.boundary.intersection(parts[0].buffer(PARTED_M * upm)).difference(parted).length <= settings.min_contact_m * upm  # noqa: E731
+        for polygon in parts[:1] + [part for part in parts[1:] if part.area >= settings.min_room_m2 * upm * upm and part.intersection(evidenced).area >= 0.5 * part.area and apart(part)]:
             if polygon.area > 0.0 and settings.clean_spikes:
                 from samcloud.bim.outline_guard import clean_outline
 

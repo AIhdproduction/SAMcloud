@@ -47,10 +47,10 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from samcloud.assistant.domains.base import HistoryBackend
-from samcloud.assistant.edits import LOOSE_OPS, Change, EditError, EditOp, Proposal, diff_plans, find_element, resolve_signature, same_geometry, signature_of
+from samcloud.assistant.edits import FOUND_KEY, LOOSE_OPS, Change, EditError, EditOp, Proposal, diff_plans, find_element, resolve_signature, same_geometry, signature_of
 from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
 from samcloud.assistant.visible_guard import KEY as VISIBLE_KEY
-from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, load_plan_model, save_plan_model
+from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, PlanFurniture, load_plan_model, save_plan_model
 
 LOGGER = logging.getLogger(__name__)
 
@@ -910,6 +910,8 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
             if op.target is not None:
                 op.target = mapping.get(op.target, op.target)
             created = list(op.params.pop("_created_ids", []) or [])
+            if isinstance(op.params.get("_item"), dict) and _takes_place(proposal.plan, op, {mapping.get(ops[at].get("target")) for at in range(len(ops)) if deletes[at] and at not in out}):
+                op.params["_beside"] = True  # the edit takes the piece there away itself, after this op
             unknown = sorted(_ids_in(op.params) - mapping.keys() - (op.params.get("_refs") or {}).keys())
             op.params = _with_new_ids(op.params, mapping, fresh)
             try:
@@ -929,7 +931,7 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
                 for other in range(len(ops)):  # half of what was done to the shape of one element is not what was decided; its name is
                     if other != index and other not in out and names[other] & names[index] and (made[index] or ops[other].get("op") not in LOOSE_OPS):
                         leave_out(other, error)
-                if visible is None and made[index]:  # the user replaced something: nothing measures that the old one must stay
+                if visible is None and made[index] and error.key != FOUND_KEY:  # the user replaced something: nothing measures that the old one must stay
                     for other in (other for other in range(len(ops)) if deletes[other] and other not in out):
                         leave_out(other, error)
                 break
@@ -951,6 +953,13 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
                         for other in range(len(ops)):
                             if other not in out and (other == index or names[other] & names[index]):
                                 leave_out(other, because)
+            wanted = [_planned_shape(plan, ops[item["index"]], signatures) for item in refused if made[item["index"]] and item["code"] != FOUND_KEY]
+            for index in (index for index in range(len(ops)) if deletes[index] and index not in out and ops[index].get("target") in mapping):
+                shape = _shape_of(plan, mapping[ops[index]["target"]])
+                if any(_covers(new, shape) for new in wanted) and not any(_covers(new, shape) for _index, new in shapes):
+                    again = True
+                    leave_out(index, EditError(f"{mapping[ops[index]['target']]} stays because the element that was to replace it does not apply.",
+                                               key="assistant.edit.replacement_refused", params={"id": mapping[ops[index]["target"]]}))
             if not again:
                 if not applied:
                     assert first is not None
@@ -975,6 +984,37 @@ def _shape_of(plan: BuildingPlan, element_id: str | None) -> tuple[str, Any, flo
         return None if polygon is None else (kind, affinity.scale(polygon, scale, scale, origin=(0, 0)), -math.inf, math.inf)
     volume = _safe(_indoor_volume, plan, kind, element)
     return None if volume is None else (kind, *volume)
+
+
+def _planned_shape(plan: BuildingPlan, data: dict[str, Any], signatures: dict[str, Any]) -> tuple[str, Any, float, float] | None:
+    """The shape a stored op would have given its new element, None when it does not tell."""
+    from shapely import affinity
+    from shapely.geometry import LineString, Point, Polygon
+
+    params, scale = data.get("params") or {}, 1.0 / float(plan.units_per_metre or 1.0)
+    try:
+        if data.get("op") == "add_wall":
+            return "wall", LineString([params["start"], params["end"]]).buffer(float(params["thickness_m"]) / 2.0, cap_style=2), -math.inf, math.inf
+        if data.get("op") == "add_room":
+            return "room", Polygon(params["outline"]).buffer(0), -math.inf, math.inf
+        if data.get("op") == "add_opening":
+            wall = (params.get("_refs") or {}).get(params["wall"]) or signatures[params["wall"]]
+            line, half = LineString([wall["p0"], wall["p1"]]), float(params["width_m"]) / 2.0
+            at = line.project(Point(params["center"])) if params.get("position_m") is None else float(params["position_m"])
+            return "opening", LineString([line.interpolate(at - half), line.interpolate(at + half)]).buffer(0.1, cap_style=2), -math.inf, math.inf
+        item, heights = (params["_stair"], ("from_z", "to_z")) if data.get("op") == "add_stair" else (params["_item"], ("z_min", "z_max"))
+        low, high = ((float(item[name]) - float(plan.floor_z)) * scale for name in heights)
+        return "furniture", affinity.scale(Polygon(item["footprint"]).buffer(0), scale, scale, origin=(0, 0)), low, high
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _takes_place(plan: BuildingPlan, op: EditOp, deleted: set[str | None]) -> bool:
+    """Does the added piece stand where one stands that the same edit deletes?"""
+    from samcloud.bim.furniture_recon.discover import same_piece
+
+    item = PlanFurniture.from_dict({**op.params["_item"], "id": "new"})
+    return any(same_piece(item, other, float(plan.units_per_metre or 1.0)) for other in plan.furniture if other.id in deleted)
 
 
 def _covers(new: tuple[str, Any, float, float] | None, kept: tuple[str, Any, float, float] | None) -> bool:

@@ -331,6 +331,38 @@ _APPLIANCE_NAMES = frozenset({"refrigerator", "fridge", "kühlschrank", "kuehlsc
 _ROW_UNITS = frozenset({"tall_unit", "oven_tower", "builtin_front"})
 
 
+def same_piece(piece: Any, other: Any, units_per_metre: float) -> bool:
+    """Do two pieces of furniture stand for one thing: ``piece`` lies at least half in ``other`` at the same height and is of its kind,
+    or both have the same place and size whatever they are called?  Neighbours, stacked pieces and a chair under a table do not."""
+    a, b = _polygon(piece.footprint), _polygon(other.footprint)
+    if a is None or b is None or None in (piece.z_min, piece.z_max, other.z_min, other.z_max):
+        return False
+    height = min(piece.z_max, other.z_max) - max(piece.z_min, other.z_min)
+    if height < 0.5 * min(piece.z_max - piece.z_min, other.z_max - other.z_min) or height <= 0.02 * units_per_metre:
+        return False
+    shared = a.intersection(b).area
+    kinds = {"table" if (name := str(item.semantic_label or item.label or "").strip().lower()) in _TABLE_LABELS else name for item in (piece, other)}
+    alike = height >= 0.5 * (max(piece.z_max, other.z_max) - min(piece.z_min, other.z_min))
+    return shared >= 0.5 * (a.area if len(kinds) == 1 else a.union(b).area) and (len(kinds) == 1 or alike)
+
+
+def drop_doubles(items: list[Any], units_per_metre: float) -> list[dict[str, Any]]:
+    """Remove from ``items`` each piece that a larger one of its kind already stands for; returns what was removed."""
+    areas = {id(item): 0.0 if (polygon := _polygon(item.footprint)) is None else polygon.area for item in items}
+    kept: list[Any] = []
+    dropped = []
+    for item in sorted(items, key=lambda item: -areas[id(item)]):
+        kind = str(item.semantic_label or item.label or "").strip().lower()
+        whole = next((other for other in kept if str(other.semantic_label or other.label or "").strip().lower() == kind and same_piece(item, other, units_per_metre)), None)
+        if whole is None:
+            kept.append(item)
+        else:
+            dropped.append({"id": item.id, "label": item.label, "same_as": whole.id})
+    gone = {entry["id"] for entry in dropped}
+    items[:] = [item for item in items if item.id not in gone]
+    return dropped
+
+
 def merge_split_appliances(items: list[Any], cloud: Any, *, units_per_metre: float, cell_m: float = 0.05, min_cover: float = 0.6) -> list[dict[str, Any]]:
     """A kitchen row unit without instance (tall unit) that is really the rest of an appliance the row split cut off.
 
