@@ -276,6 +276,24 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) ->
             summary.settings["splat"] = "failed"
 
 
+def _splat_floor_stage(args, summary: RunSummary) -> None:
+    """The splat is made before the classification, which knows the floor: eye level and start views follow it afterwards."""
+    try:
+        project = Path(args.outdir).resolve().parent
+        if not (project / "products" / "splat" / "splat_meta.json").is_file():
+            return
+        from samcloud.splat.meta import load_splat_meta
+
+        if (load_splat_meta(project) or {"outdated_reason": "source"})["outdated_reason"] == "source":
+            return
+        result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(project), "--start-views"],
+                     summary=summary, stage="Splat floor", allow_failure=True, cwd=PROJECT_ROOT)
+        if result.returncode:
+            print("WARNING: The splat keeps its old eye level and start views; the point cloud is not affected.")
+    except Exception as error:  # noqa: BLE001 - optional step
+        print(f"WARNING: The eye level of the splat could not be renewed: {error}")
+
+
 def _splat_seconds(args) -> float:
     """Computing time of the finished splat, 0 when unknown."""
     try:
@@ -4252,6 +4270,7 @@ def _finish_classification(
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
+    _splat_floor_stage(args, summary)
     if args.skip_export:
         if progress:
             progress.finish()
@@ -5201,6 +5220,7 @@ def main():
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
+    _splat_floor_stage(args, summary)
     if args.skip_export:
         if progress:
             progress.finish()

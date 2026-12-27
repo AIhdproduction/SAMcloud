@@ -8,6 +8,7 @@ const FAST = 3, WHEEL_SECONDS = 0.29;  // factor with Shift; one wheel notch wal
 const LOOK = 2.4;  // rad per dragged screen width; the picture follows the hand
 const MAX_PITCH = Math.PI / 2 - 0.05;
 const NEAR_START = 0.6;  // m (times scene.unit) from a start view: eye level keeps the place, otherwise it goes to the start view
+const BLENDED = 13;  // captures the floor is blended from; the last one only marks where the others fade out
 const UP = new THREE.Vector3(0, 0, 1);
 const KEYS = {
   KeyW: "forward", ArrowUp: "forward", KeyS: "back", ArrowDown: "back", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
@@ -51,20 +52,24 @@ export function createNavigation(canvas, camera, scene, pick) {
   };
 
   /* Eye height at p: the floor blended from the closest captures, which follows stairs, storeys and terrain; without them
-     the storey p is on, else the height of the closest start view. */
+     the storey p is on, else the height of the closest start view. Captures fade out a little beyond the closest one and
+     before the next one takes their place: the height has no steps, and stairs do not reach into the room. How high the camera was held does not count, other storeys are far away. */
   const eyeHeight = p => {
     if (scene.ground.length) {
-      const near = [];  // the 8 closest, sorted
-      for (const [x, y, z, floor] of scene.ground) {
-        const d2 = (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2;
-        if (near.length === 8 && d2 >= near[7][0]) continue;
+      const near = [];  // the closest, sorted
+      for (const [x, y, , floor] of scene.ground) {
+        const d2 = (x - p.x) ** 2 + (y - p.y) ** 2 + (scene.aerial ? 0 : 2 * (floor + scene.eye - p.z)) ** 2;
+        if (near.length === BLENDED && d2 >= near[BLENDED - 1][0]) continue;
         near.push([d2, floor]);
         near.sort((a, b) => a[0] - b[0]);
-        if (near.length > 8) near.pop();
+        if (near.length > BLENDED) near.pop();
       }
+      const soft = 0.1 * scene.unit ** 2;
+      const reach = Math.min((1.5 * Math.sqrt(near[0][0]) + scene.unit) ** 2, near.length === BLENDED ? near.at(-1)[0] : Infinity);
+      const base = near[0][1];  // differences to it: on an even floor the height is exactly the same everywhere
       let sum = 0, weight = 0;
-      for (const [d2, floor] of near) { const w = 1 / (d2 + 0.1 * scene.unit ** 2); sum += w * floor; weight += w; }
-      return sum / weight + scene.eye;
+      for (const [d2, floor] of near) { const w = Math.max(0, 1 / (d2 + soft) - 1 / (reach + soft)); sum += w * (floor - base); weight += w; }
+      return base + (weight > 0 ? sum / weight : 0) + scene.eye;
     }
     if (scene.floors.length) {
       return scene.floors.map(z => z + scene.eye).reduce((best, z) => (Math.abs(z - p.z) < Math.abs(best - p.z) ? z : best));
@@ -136,12 +141,15 @@ export function createNavigation(canvas, camera, scene, pick) {
     else view.position.copy(to);
   };
   /* Eye level only: to `to`, or along the edge of what the photos show. From a place outside, every step towards the closest capture
-     position is allowed, so it is always left again. The height follows the floor with the distance walked. */
+     position is allowed, so it is always left again. The height follows the floor with the distance walked: softly on a floor and in the
+     garden, and on stairs never more than 4 cm late, unless they are steeper than one can walk. */
   let turnFirst = 1;
   const walk = to => {
     const from = view.position.clone(), step = to.clone().sub(from).setZ(0);
     const stand = p => {
-      p.z = from.z + (eyeHeight(p.setZ(from.z)) - from.z) * (1 - Math.exp(-Math.hypot(p.x - from.x, p.y - from.y) / (0.5 * scene.unit)));
+      const rise = eyeHeight(p.setZ(from.z)) - from.z, walked = Math.hypot(p.x - from.x, p.y - from.y);
+      const soft = Math.abs(rise) * (1 - Math.exp(-walked / (0.5 * scene.unit)));
+      p.z = from.z + Math.sign(rise) * Math.max(soft, Math.min(Math.abs(rise) - 0.04 * scene.unit, 1.2 * walked));
       return p;
     };
     stand(to);

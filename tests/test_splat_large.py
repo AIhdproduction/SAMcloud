@@ -13,9 +13,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+import yaml
 from torch.overrides import TorchFunctionMode
 
 from samcloud.splat import depth_points, meta, plan, run, scene, source, trainer, views
+from stairwell import WALK, treads
 from test_splat_staging import _facts, _keep_work, fake_run  # noqa: F401 - fixture
 
 
@@ -517,10 +519,10 @@ def test_start_views_can_be_chosen_again_without_a_training(fake_run, monkeypatc
     before = json.loads(path.read_text(encoding="utf-8"))
     new = [{"position": [1.0, 2.0, 3.0], "look_at": [2.0, 2.0, 3.0], "label_de": "Standort 1", "label_en": "Viewpoint 1"}]
     seen = {}
-    monkeypatch.setattr(views, "describe", lambda *args, **options: seen.update(options) or {"start_views": new, "bounds": None})
+    monkeypatch.setattr(views, "describe", lambda *args, **options: seen.update(options) or {"start_views": new, "floors": [], "ground": [[0, 0, 1.5, 0.0]], "bounds": None})
     monkeypatch.setattr("sys.argv", ["run", "--project", str(project), "--start-views"])
     assert run.main() == 0 and len(state["trained"]) == trained and len(seen["splat"]["xyz"])
-    assert json.loads(path.read_text(encoding="utf-8")) == {**before, "start_views": new}
+    assert json.loads(path.read_text(encoding="utf-8")) == {**before, "start_views": new, "floors": [], "ground": [[0, 0, 1.5, 0.0]]}
     assert run.run_splat(project, "fine") == 0 and len(state["trained"]) == trained  # an unchanged run keeps them
     assert meta.load_splat_meta(project)["start_views"] == new
 
@@ -623,3 +625,136 @@ def test_a_cut_off_browser_file_leaves_the_start_views(fake_run, capsys):  # noq
         message = capsys.readouterr().err
         assert "The start views were not changed" in message and "fine.spz is damaged or cut off" in message
         assert path.read_bytes() == before
+
+
+# ---- the floor a visitor walks on ----
+
+
+def _plate(low, high, z, step=0.05, noise=0.004):
+    x, y = (axis.ravel() for axis in np.meshgrid(np.arange(low[0], high[0], step), np.arange(low[1], high[1], step)))
+    return np.c_[x, y, z(x, y) if callable(z) else np.full(len(x), z)] + np.random.default_rng(len(x)).normal(0, noise, (len(x), 3))
+
+
+def _grid(low, high, z, step=0.8):
+    return _plate(low, high, z, step, 0)
+
+
+def _house():
+    """Two storeys of 8 x 6 m with a flight of stairs, a bed, a table, a carpet and a balcony 30 cm lower.
+    Returns stations and the true floor under them, floor points, stairs points, furniture points."""
+    stairs = _plate((2, 5), (6, 6), lambda x, y: np.ceil((x - 2) / 4 * 16) * 2.8 / 16)
+    floor = np.concatenate([_plate((0, 0), (8, 5), 0.0), _plate((5, 2), (7, 4), 0.02), _plate((0, 0), (8, 5), 2.8), _plate((6, 5), (8, 6), 2.8),
+                            _plate((8.1, 0), (11, 5), -0.3)])
+    under = ((np.abs(floor[:, 0] - 1.2) < 1.2) & (np.abs(floor[:, 1] - 1.2) < 1.2) & (floor[:, 2] < 1))  # nobody saw the floor under the bed
+    furniture = np.concatenate([_plate((0, 0), (2.4, 2.4), 0.55), _plate((3, 1), (5, 2), 0.75), _plate((3, 1), (5, 2), 3.55)])
+    rng = np.random.default_rng(5)
+    places = [(_grid((0.4, 0.4), (7.8, 4.8), 0.0), 0.0), (_grid((0.4, 0.4), (7.8, 4.8), 2.8), 2.8), (_grid((8.6, 0.4), (10.8, 4.8), -0.3), -0.3)]
+    ground = np.concatenate([at for at, _ in places])
+    walked = np.arange(2.1, 6, 0.3)
+    ground = np.r_[ground, np.c_[walked, np.full(len(walked), 5.5), (walked - 2) / 4 * 2.8]]
+    stations = ground + np.c_[np.zeros((len(ground), 2)), rng.uniform(1.0, 2.0, len(ground))]  # held at any height
+    return stations, ground[:, 2], np.r_[floor[~under], stairs], stairs, furniture
+
+
+def test_beds_tables_and_carpets_do_not_lift_the_floor():
+    stations, truth, floor, stairs, furniture = _house()
+    found = views.walk_floor(stations, np.r_[floor, furniture], 1.0, True, floor, stairs)
+    even = np.isin(truth, (0.0, 2.8, -0.3))
+    assert np.abs(found[even] - truth[even]).max() < 0.02
+    assert len(np.unique(found[even])) == 3  # one exact height for every even floor
+    climb = found[~even]
+    assert np.abs(climb - truth[~even]).max() < 0.22 and (np.diff(climb) >= 0).all()  # the stairs are followed
+    small = views.walk_floor(stations * 0.4, np.r_[floor, furniture] * 0.4, 0.4, True, floor * 0.4, stairs * 0.4)
+    assert small / 0.4 == pytest.approx(found, abs=0.02)
+    assert [round(z, 1) for z in views.storeys(found)] == [0.0, 2.8]
+
+
+def test_the_floor_is_even_without_a_classification_too():
+    stations, truth, floor, _, furniture = _house()
+    found = views.walk_floor(stations, np.r_[floor, furniture], 1.0, True)
+    flat = np.isin(truth, (0.0, 2.8))
+    assert np.abs(found[flat] - truth[flat]).max() < 0.02 and len(np.unique(found[flat])) == 2
+    assert np.abs(found - truth).max() < 0.45
+
+
+@pytest.mark.parametrize("known", ["classes", "cloud", "gaps"])
+def test_the_floor_in_a_stairwell_is_the_one_right_below(known):
+    cloud = treads()
+    if known == "gaps":  # two landings nobody saw, the lowest floor below them is there
+        for place in WALK[[len(WALK) // 3, 2 * len(WALK) // 3]]:
+            cloud = cloud[(np.linalg.norm(cloud - place[[0, 1, 3]], axis=1) > 0.7) | (cloud[:, 2] < 0.05)]
+    classes = (cloud, cloud[cloud[:, 2] > 0.05]) if known == "classes" else (None, None)
+    error = np.abs(views.walk_floor(WALK[:, :3], cloud, 1.0, True, *classes) - WALK[:, 3])
+    rising = np.gradient(WALK[:, 3])
+    assert (WALK[:, 2] - WALK[:, 3] + error).max() < 3
+    assert max(np.median(error[rising > 0.02]), np.median(error[rising < -0.02])) < 0.1 and error.max() < 0.6
+
+
+def test_a_lifted_camera_is_no_second_storey():
+    room = np.r_[_plate((0, 0), (8, 5), 0.0), _plate((3, 1), (5, 2), 0.75)]
+    stations = _grid((0.5, 0.5), (7.5, 4.5), 0.9)
+    stations[len(stations) // 2:, 2] = 3.6  # on a long pole through a high hall
+    assert np.ptp(views.walk_floor(stations, room, 1.0, True)) == 0
+
+
+def test_slopes_outside_are_followed():
+    cloud = _plate((0, 0), (20, 8), lambda x, y: 0.15 * x)
+    stations = _grid((1, 1), (19, 7), lambda x, y: 0.15 * x) + [0, 0, 1.7]
+    truth = 0.15 * stations[:, 0]
+    for indoor in (False,):
+        assert np.abs(views.walk_floor(stations, cloud, 1.0, indoor, cloud, cloud[:0]) - truth).max() < 0.15
+
+
+def _classify(project, floor_z):
+    """A classified cloud with a floor at ``floor_z`` under all captures."""
+    centres = run.source.read_cameras(run.source.dense_model(project)).centres
+    points = _plate(centres[:, :2].min(0) - 1, centres[:, :2].max(0) + 1, floor_z)
+    rows = np.zeros(len(points), [("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("red", "u1"), ("green", "u1"), ("blue", "u1"), ("scalar_class", "u1")])
+    for axis, key in enumerate("xyz"):
+        rows[key] = points[:, axis]
+    rows["scalar_class"] = 4  # floor
+    path = project / "products/classified/classified.ply"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    names = "".join(f"property {'float' if key in 'xyz' else 'uchar'} {key}\n" for key in rows.dtype.names)
+    path.write_bytes(f"ply\nformat binary_little_endian 1.0\nelement vertex {len(rows)}\n{names}end_header\n".encode() + rows.tobytes())
+
+
+def test_the_classified_floor_reaches_a_finished_splat_and_stays(fake_run):  # noqa: F811
+    project, state = fake_run
+    settings = project / "project.samcloud.yml"
+    data = yaml.safe_load(settings.read_text(encoding="utf-8"))
+    data.setdefault("settings", {}).setdefault("classification", {})["class_set"] = "indoor"
+    settings.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert run.run_splat(project, "fine") == 0
+    path, trained = project / "products/splat/splat_meta.json", len(state["trained"])
+    before = json.loads(path.read_text(encoding="utf-8"))
+    lowest = min(row[2] for row in before["ground"])
+    _classify(project, lowest - 1.25)
+    assert run.renew_start_views(project) == 0
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert {row[3] for row in after["ground"]} == {after["ground"][0][3]} and after["ground"][0][3] == pytest.approx(lowest - 1.25, abs=0.01)
+    assert after["floors"][0]["z"] == after["ground"][0][3]
+    assert after["start_views"][0]["position"][2] == pytest.approx(after["ground"][0][3] + after["eye_height_m"], abs=1e-3)
+    assert {key for key in after if after[key] != before.get(key)} <= {"ground", "floors", "start_views"}
+    assert run.run_splat(project, "fine") == 0 and len(state["trained"]) == trained
+    assert meta.load_splat_meta(project)["ground"] == after["ground"]
+    # points of an older alignment, or of a depth model the splat must not use, say nothing
+    assert run.source.read_floor(project, True) is None
+    (project / "products/classified/outdated.txt").write_text("old", encoding="utf-8")
+    assert run.source.read_floor(project, False) is None
+
+
+def test_the_pipeline_renews_the_floor_after_the_classification(tmp_path, monkeypatch):
+    from samcloud.engine import pipeline
+
+    calls, args = [], SimpleNamespace(outdir=str(tmp_path / "products"))
+    monkeypatch.setattr(pipeline, "run", lambda command, **options: calls.append((command, options)) or SimpleNamespace(returncode=0))
+    pipeline._splat_floor_stage(args, SimpleNamespace(settings={}))
+    assert not calls  # no splat
+    (tmp_path / "products/splat").mkdir(parents=True)
+    (tmp_path / "products/splat/splat_meta.json").write_text("{}", encoding="utf-8")
+    for reason, count in (("source", 0), ("trainer", 1), ("", 2)):
+        monkeypatch.setattr(meta, "load_splat_meta", lambda project, reason=reason: {"outdated_reason": reason})
+        pipeline._splat_floor_stage(args, SimpleNamespace(settings={}))
+        assert len(calls) == count
+    assert calls[0][0][-1] == "--start-views" and calls[0][1]["allow_failure"]

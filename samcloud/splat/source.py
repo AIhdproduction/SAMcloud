@@ -186,6 +186,30 @@ def read_xyz(path: Path) -> np.ndarray:
     return np.stack([vertex[k] for k in "xyz"], 1).astype(np.float32)
 
 
+WALKED_ON = {"floor", "stairs", "ground", "road", "road marking", "sidewalk", "curb", "path", "parking", "manhole"}
+
+
+def read_floor(project_dir: Path, own: bool) -> tuple[np.ndarray, np.ndarray] | None:
+    """The points classified as floor or ground, with the stairs, and the stairs alone; None before the classification.
+
+    ``own``: the classified cloud can hold depth estimates that must stay out of this splat, see :func:`own_depth`."""
+    from samcloud.classification.custom import class_name, cloud_classes
+    from samcloud.engine.geometry.outdoor_cleanup.cli import read_ply
+
+    products = Path(project_dir) / "products"
+    path = products / "classified" / "classified.ply"
+    if own or not path.is_file() or is_outdated(products, "classified"):
+        return None
+    vertex = read_ply(path)[0]
+    if "scalar_class" not in vertex.dtype.names:
+        return None
+    entries = cloud_classes(project_dir)["indoor" if is_indoor(load_project(project_dir)) else "outdoor"]
+    names = ["", *(class_name(entry) for entry in entries)]
+    walked = vertex[np.isin(vertex["scalar_class"], [n for n, name in enumerate(names) if name in WALKED_ON])]
+    xyz = np.stack([walked[k] for k in "xyz"], 1).astype(np.float64)
+    return xyz, xyz[np.isin(walked["scalar_class"], [n for n, name in enumerate(names) if name == "stairs"])]
+
+
 def depth_points_file(project_dir: Path | str) -> Path | None:
     """The depth points of the project, unless they were made with the cameras of an older alignment."""
     products = Path(project_dir) / "products"
