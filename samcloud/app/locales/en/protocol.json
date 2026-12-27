@@ -419,6 +419,7 @@
   "plane_fill": "Plane fill",
   "surface_fusion": "Surface fusion",
   "superpoint_voting": "Superpoint voting",
+  "level_fill": "Closing holes in floor and ceiling",
   "superpoint_vote": "Superpoint voting",
   "depth_evidence": "Depth evidence",
   "build_orthophoto": "Build orthophoto",

@@ -3719,6 +3719,40 @@ def _lines3d_stage(args, outdir: Path, summary: RunSummary, report_dir: Path | N
                                    "detector": meta.get("detector", {}).get("detector"), "frame_kind": meta.get("frame_kind")}
 
 
+def _level_fill_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
+                      report_dir: Path | None, outdir: Path, dense_dir: Path) -> None:
+    """Close holes of the floor and ceiling levels with the depth evidence of this run (config/class_profiles.yml
+    section level_fill; indoor). After the indoor cleanup and before the window filter, whose footprint guard rests on
+    floor and ceiling points. A failure keeps the product."""
+    if getattr(args, "class_set", None) != "indoor" or not Path(classified_output).is_file():
+        return
+    evidence = summary.settings.get("depth_evidence")
+    if not isinstance(evidence, dict) or not evidence.get("written"):
+        return  # evidence of an earlier run may belong to other cameras
+    started_at = time.perf_counter()
+    report_dir = report_dir if report_dir is not None else getattr(summary, "report_dir", None)
+    try:
+        from samcloud.engine.level_fill import load_settings, run_stage
+
+        settings = load_settings(_overlay_config_file("class_profiles.yml", report_dir))
+        if not settings["enabled"]:
+            return
+        units = summary.settings.get("units_per_metre")
+        units = float(units.get("units_per_metre", 1.0)) if isinstance(units, dict) else float(units or 1.0)
+        report = run_stage(classified_output, Path(classified_scores), Path(outdir) / "depth",
+                           (summary.settings.get("surface_fusion") or {}).get("planes"), Path(dense_dir) / "sparse",
+                           settings, units_per_metre=units, classes_json=getattr(args, "classes_json", None),
+                           report_dir=report_dir)
+    except Exception as error:  # noqa: BLE001 - the product before this stage remains valid
+        print(f"WARNING: Level fill was skipped: {error}")
+        summary.settings["level_fill"] = {"enabled": True, "error": str(error)}
+        return
+    summary.record_stage("Level fill", time.perf_counter() - started_at)
+    summary.settings["level_fill"] = {key: report[key] for key in ("mode", "points", "added_points", "would_add_points",
+                                                                   "final_points", "levels", "skipped", "seconds")
+                                      if key in report}
+
+
 def _window_filter_stage(args, classified_scores: Path, classified_output: Path, summary: RunSummary,
                          report_dir: Path | None, outdir: Path) -> None:
     """Optional removal of points seen through windows (config/class_profiles.yml section window_filter, on by
@@ -4264,6 +4298,7 @@ def _finish_classification(
     _attach_fine_terms(args, classified_scores, classified_output, summary)
     _attach_instances(args, classified_scores, classified_output, summary)
     _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
+    _level_fill_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)
@@ -5214,6 +5249,7 @@ def main():
     _attach_fine_terms(args, classified_scores, classified_output, summary)
     _attach_instances(args, classified_scores, classified_output, summary)
     _indoor_cleanup_stage(args, classified_scores, classified_output, summary, report_dir)
+    _level_fill_stage(args, classified_scores, classified_output, summary, report_dir, outdir, dense_dir)
     _window_filter_stage(args, classified_scores, classified_output, summary, report_dir, outdir)
     _class_refine_stage(args, classified_scores, classified_output, summary, report_dir, georeferenced)
     _lines3d_stage(args, outdir, summary, report_dir, classified_output)

@@ -570,6 +570,28 @@ indoor_cleanup:
         # skipped instead of falling back to the geometry-only rule, which turns whole glazed patio doors into doors
         # (decided: the evidence variant). false = geometry-only rule without evidence.
         require_evidence: true
+
+# Close holes of the floor and ceiling levels (indoor, after the indoor cleanup, before the window filter): surface
+# fusion drops points it moved onto one height; the depth evidence (products/depth) still has them. Points are only
+# added on a level the cloud already has, where several views measured it, no camera looks through and no wall, window
+# or door lies in between. Finished project: python -m samcloud.engine.level_fill --project <project>
+level_fill:
+  enabled: true
+  mode: apply                  # audit = only report
+  cell_m: 0.05
+  min_views: 2
+  min_evidence: 2
+  support_m: 0.05              # evidence within this height of the level
+  on_level_m: 0.03
+  layer_m: 0.25                # same class this close = the cell has its surface (no second layer)
+  min_level_area_m2: 1.0
+  min_agreement: 0.5
+  through_depth_m: 0.25
+  max_through: 6.0             # rays passing behind the level per ray ending on it (stair eye, shaft, gallery)
+  view_height_m: 3.5
+  view_range_m: 12.0
+  blockers: [wall, window, door]
+
 # Points seen THROUGH windows to the outside (scenery, reflections) float outside the building. Per camera
 # position (like the mirror filter): window planes from the window class, openings on them; a point more than
 # margin_m behind a window plane is removed when >= through_share of the cameras whose depth map confirms it see it

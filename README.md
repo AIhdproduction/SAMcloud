@@ -182,7 +182,7 @@ dashboard and written to `reports/`.
 | 6 | Dense stereo, fusion | COLMAP | `products/dense/fused.ply` and visibility file `fused.ply.vis` |
 | 7 | Classification | Ultralytics SAM3 or FlurSeg (outdoor) | `classified_raw.ply`, `classified_scores.npz` |
 | 8 | Improve & filter (workflow step 6, see below) | Selected indoor depth model, depth maps, SAM labels | cleaned `classified_raw.ply` |
-| 9 | Geometric refinement, then indoor cleanup, window filter, class refinement and 3D lines (part of step 6) | `samcloud/engine/geometry`, `indoor_cleanup`, `class_refine`, `samcloud/lines3d` | `classified.ply`, `reports/geometry_summary.json`, `reports/class_refine_report.json`, `lines3d/` |
+| 9 | Geometric refinement, then indoor cleanup, level fill, window filter, class refinement and 3D lines (part of step 6) | `samcloud/engine/geometry`, `indoor_cleanup`, `class_refine`, `samcloud/lines3d` | `classified.ply`, `reports/geometry_summary.json`, `reports/class_refine_report.json`, `lines3d/` |
 | 10 | LAS export (manual, workflow step 7) | laspy, PyProj | LAS 1.4 with CRS WKT, class mapping, and CRS-appropriate scale |
 | 11 | DXF export (optional, manual) | ezdxf, orthophoto jobs | per-storey or site DXF files, see [DXF export](#dxf-export) |
 
@@ -253,7 +253,7 @@ same usage and licence switch as indoors) exists and is off by default.
 
 ### After the geometric refinement
 
-Four more stages run at the end of step 6 (`_finish_classification` in
+Five more stages run at the end of step 6 (`_finish_classification` in
 `samcloud/engine/pipeline.py`). A failure in one of them is recorded in the run
 summary and never fails the run.
 
@@ -261,14 +261,18 @@ summary and never fails the run.
    default, `config/class_profiles.yml`): instance sanity and repair, structure
    and service gates, ceiling-attached installations, kitchen and sanitary
    fixes, floor veto, and window and door pane rules.
-2. **Window filter** (`samcloud/colmap/window_filter.py`, on by default,
+2. **Level fill** (`samcloud/engine/level_fill.py`, indoor only, on by default,
+   `config/class_profiles.yml`): closes holes of the floor and ceiling levels
+   where the depth evidence shows the surface; stair eyes and places behind
+   glass stay open.
+3. **Window filter** (`samcloud/colmap/window_filter.py`, on by default,
    `config/class_profiles.yml`): removes points seen through windows (outside
    scenery behind the glass) while keeping the glazing.
-3. **Class refinement** (`samcloud/engine/class_refine`, on by default,
+4. **Class refinement** (`samcloud/engine/class_refine`, on by default,
    `config/class_refine.yml`): relabel-only rules, see
    [docs/class_refine.md](docs/class_refine.md). Outdoors it needs a
    georeferenced cloud.
-4. **3D line mapping** (`samcloud/lines3d`, on by default, `config/lines3d.yml`):
+5. **3D line mapping** (`samcloud/lines3d`, on by default, `config/lines3d.yml`):
    own implementation that turns photo line segments and the COLMAP poses into
    3D line segments (`<project>/lines3d/lines3d.npz`). The CAD snap
    (`samcloud/cad_snap`, on by default, `config/cad_snap.yml`) moves wall edges
