@@ -755,6 +755,15 @@ def _discover(items, groups, labels):
     return added, skipped
 
 
+def test_a_chair_drawn_by_its_seat_is_not_added_again() -> None:
+    chair = chair_points(np.random.default_rng(24)) + np.array([0.0, 0.75, 0.0])
+    x, y = (chair[:, 0].min() + chair[:, 0].max()) / 2, (chair[:, 1].min() + chair[:, 1].max()) / 2
+    seat = [_item("F001", "Stuhl", "chair", shapely_box(x - 0.06, y - 0.06, x + 0.06, y + 0.06), z_min=0.0, z_max=0.9, z_source="points")]
+    added, _skipped = _discover(seat, [(chair, 6)], {6: "chair"})
+    assert added == []
+    assert len(_discover([], [(chair, 6)], {6: "chair"})[0]) == 1
+
+
 def test_a_chest_of_drawers_the_plan_lost_is_added_even_without_floor_points() -> None:
     rng = np.random.default_rng(31)
     chest = scan(rng, box_points(rng, 0.0, 0.9, 0.0, 0.45, 0.30, 0.80))  # only the upper part is furniture class
