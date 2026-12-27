@@ -13,6 +13,7 @@ if not __package__:  # run as a plain script by pipeline.py
     _repo_root = str(Path(__file__).resolve().parents[2])
     if _repo_root not in sys.path:
         sys.path.insert(0, _repo_root)
+from samcloud.core.storage import unshare
 from samcloud.classification.custom import upgrade_classes_config
 from samcloud.classification.profiles import NEVER_CLASSIFIED_ID
 
@@ -651,6 +652,7 @@ def save_label_raster(labels_dir, image_name, labels):
 
     path = label_raster_path(labels_dir, image_name)
     path.parent.mkdir(parents=True, exist_ok=True)
+    unshare(path)
     if not cv2.imwrite(str(path), np.asarray(labels, dtype=np.uint8)):
         raise RuntimeError(f"Could not write label raster {path}")
 
@@ -661,6 +663,7 @@ def save_mirror_raster(labels_dir, image_name, mirror_mask):
 
     path = Path(labels_dir).parent / "sam_mirror" / f"{image_name}.png"
     path.parent.mkdir(parents=True, exist_ok=True)
+    unshare(path)
     if not cv2.imwrite(str(path), np.where(mirror_mask, 255, 0).astype(np.uint8)):
         raise RuntimeError(f"Could not write mirror raster {path}")
 
@@ -672,7 +675,10 @@ def blank_old_rasters(labels_dir, image_names):
     for name in image_names:
         for path in (label_raster_path(labels_dir, name), Path(labels_dir).parent / "sam_mirror" / f"{name}.png"):
             old = cv2.imread(str(path), cv2.IMREAD_UNCHANGED) if path.is_file() else None
-            if old is not None and old.any() and not cv2.imwrite(str(path), np.zeros_like(old)):
+            if old is None or not old.any():
+                continue
+            unshare(path)
+            if not cv2.imwrite(str(path), np.zeros_like(old)):
                 raise RuntimeError(f"Could not empty the old raster {path}")
 
 

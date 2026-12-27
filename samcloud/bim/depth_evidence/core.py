@@ -20,6 +20,7 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from samcloud.core.outdated import clear_outdated, is_outdated
 from samcloud.bim.plan_model import load_bim_export_config
 from samcloud.colmap.plane_fill import load_views, read_colmap_array
 from samcloud.engine.ply_io import read_vertex_array
@@ -66,9 +67,19 @@ def _product_dir(project_dir: Path) -> Path:
     return Path(project_dir) / "products" / "depth"
 
 
+def current_product(project_dir: Path | str) -> bool:
+    """Whether the depth points exist and belong to the present cameras."""
+    product = _product_dir(Path(project_dir))
+    return ((product / "depth_points.npz").is_file() and (product / "free_space.npz").is_file()
+            and not is_outdated(product.parent, "depth"))
+
+
 def _dense_dir(project_dir: Path) -> Path | None:
     project_dir = Path(project_dir)
-    candidates = (project_dir / "processing_cache" / "dense", project_dir / "products" / "dense")
+    from samcloud.engine.processing_cache import cache_realigned
+
+    candidates = (*(() if cache_realigned(project_dir) else (project_dir / "processing_cache" / "dense",)),
+                  *(() if is_outdated(project_dir / "products", "dense") else (project_dir / "products" / "dense",)))
     return next((path for path in candidates if (path / "stereo" / "depth_maps").is_dir()), None)
 
 
@@ -516,6 +527,7 @@ def build_depth_product(
     np.savez_compressed(product / "free_space.npz", origin=np.zeros(3, np.float32), voxel_m=np.float32(free_voxel),
                         indices=_decode_keys(free_keys), through=np.minimum(through, 65535).astype(np.uint16),
                         ending=np.minimum(ending, 65535).astype(np.uint16))
+    clear_outdated(project_dir / "products", "depth")
     point_file = product / "depth_points.npz"
     agree = np.concatenate(agreement) if agreement else np.empty(0)
     multi = n_views >= int(cfg["min_label_views"])
@@ -568,7 +580,7 @@ class DepthEvidence:
     @classmethod
     def open(cls, project_dir: Path | str, plan_frame=None) -> "DepthEvidence | None":
         product = _product_dir(Path(project_dir))
-        if (product / "depth_points.npz").is_file() and (product / "free_space.npz").is_file():
+        if current_product(project_dir):
             return cls(product, plan_frame)
         # Existing projects may still have the raw cache but not the compact
         # product.  Materialise the same product once rather than exposing a

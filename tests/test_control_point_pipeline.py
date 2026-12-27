@@ -103,7 +103,7 @@ def test_the_licence_record_follows_the_data(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(pipeline, "run", aborted)
     with pytest.raises(SystemExit, match="stopped"):
         pipeline.main()
-    assert not (sparse / "features.json").exists()
+    assert (sparse / "features.json").exists()  # still the record of the older model, which stays until a new one is valid
 
     classified.mkdir(); (classified / "classified.ply").write_bytes(b"older SiftGPU result")
     monkeypatch.setattr(pipeline, "run", _fake_run(commands))
@@ -336,7 +336,7 @@ def test_a_restart_computes_every_depth_map_again(tmp_path: Path, monkeypatch: p
     old, states = _old_maps(tmp_path / "products"), []
     products, _ = _restart(tmp_path, monkeypatch, "--control-points-mode", "none", run=_fake_run([], states))
     assert states and all(states) and not any(path.exists() for path in old)
-    assert not (products / "dense" / pipeline.CLOUD_OUTDATED).exists()
+    assert not (products / "dense" / "cloud_outdated.txt").exists()
 
 
 def test_a_restart_takes_nothing_from_the_older_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -413,7 +413,7 @@ def test_clearing_the_maps_never_reaches_through_a_link(tmp_path: Path, monkeypa
     _junction(linked / "dense", other)
     with pytest.raises(SystemExit, match="points to another place"):
         pipeline._clear_stereo_cache(linked / "dense")
-    assert foreign_stereo.read_bytes() == b"foreign" and not (other / pipeline.CLOUD_OUTDATED).exists()
+    assert foreign_stereo.read_bytes() == b"foreign" and not (other / "cloud_outdated.txt").exists()
     commands: list[list[str]] = []
     with pytest.raises(SystemExit, match="points to another place"):  # before any work, not after the matching
         _restart(tmp_path / "linked", monkeypatch, "--control-points-mode", "none", run=_fake_run(commands))
@@ -426,7 +426,7 @@ def test_resuming_the_depth_maps_keeps_the_finished_ones(tmp_path: Path, monkeyp
     old = _old_maps(products)
     for name in ("patch-match.cfg", "fusion.cfg"):
         (dense / "stereo" / name).write_text("", encoding="utf-8")
-    (dense / pipeline.CLOUD_OUTDATED).write_text("x", encoding="utf-8")
+    (dense / "cloud_outdated.txt").write_text("x", encoding="utf-8")
     seen: list[str] = []
     monkeypatch.setattr(pipeline, "run", _fake_run([])); monkeypatch.setattr(pipeline, "find_colmap_exe", lambda _: "colmap")
     monkeypatch.setattr(pipeline, "_run_dense_stereo", lambda *_a, **_k: seen.append("stereo") or [])

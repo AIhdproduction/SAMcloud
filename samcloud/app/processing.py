@@ -23,6 +23,7 @@ from samcloud.core.configuration import load_global_config
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.core.storage import ensure_text_model, storage_settings
 from samcloud.engine.auto_dxf import auto_dxf_enabled
+from samcloud.core.outdated import is_outdated
 from samcloud.pointcloud.georeference import ensure_project_georeference
 from samcloud.scan_cad.project import is_combined as has_inside_and_outside
 
@@ -214,6 +215,8 @@ class ProcessingManager:
         classified = project_directory / "products" / "classified" / "classified.ply"
         if not classified.exists():
             raise ValueError(t("processing.error.classified_missing"))
+        if is_outdated(project_directory / "products", "classified"):  # its coordinates are those of the old alignment
+            raise ValueError(t("processing.error.classified_outdated"))
         if is_scan(project):  # classified.las comes from the run itself; this adds every point of the source files
             from samcloud.scan.status import full_cloud
 
@@ -714,7 +717,7 @@ def reclassification_available(project_directory: Path) -> bool:
         return (dense / name).is_file() or (dense / f"{name}.gz").is_file()
 
     return (kept("fused.ply") and kept("fused.ply.vis") and (dense / "sparse").is_dir()
-            and not (dense / "cloud_outdated.txt").is_file())  # the cameras are newer than the cloud: a new run did not finish
+            and not is_outdated(dense.parent, "dense"))  # the cameras are newer than the cloud: a new run did not finish
 
 
 # Progress texts persisted by this module (project JSON / progress.json stay English); translated only for display.

@@ -124,6 +124,8 @@ def mark_reclassified(project_directory: Path, reason: str = "reclassified_at") 
         return False
     note = {reason: datetime.now(timezone.utc).isoformat()}
     try:
+        if cache_realigned(project_directory):  # stays true whatever is classified later
+            note = {**json.loads((cache / RECLASSIFIED).read_text(encoding="utf-8")), **note}
         (cache / RECLASSIFIED).write_text(json.dumps(note, indent=2), encoding="utf-8")
     except OSError as error:
         print(
@@ -132,6 +134,15 @@ def mark_reclassified(project_directory: Path, reason: str = "reclassified_at") 
         )
         return False
     return True
+
+
+def cache_realigned(project_directory: Path) -> bool:
+    """Whether the cameras were computed anew after the cache was saved: nothing in it fits the project any more."""
+    try:
+        note = json.loads((cache_directory(project_directory) / RECLASSIFIED).read_text(encoding="utf-8"))
+        return bool(note.get("realigned_at"))
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def stale_cache_reason(project_directory: Path) -> str | None:

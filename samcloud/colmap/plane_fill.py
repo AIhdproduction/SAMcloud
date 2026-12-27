@@ -480,8 +480,12 @@ def append_to_fused(ply_path: Path, vis_path: Path, result: FillResult) -> None:
     """Append verified points to COLMAP's fused.ply and fused.ply.vis in place."""
     from plyfile import PlyData, PlyElement
 
+    from samcloud.core.storage import unshare
+
     if not len(result.xyz):
         return
+    unshare(ply_path, keep_content=True)
+    unshare(vis_path, keep_content=True)
     ply = PlyData.read(str(ply_path), mmap=False)
     vertex = ply["vertex"].data
     extra = np.zeros(len(result.xyz), dtype=vertex.dtype)

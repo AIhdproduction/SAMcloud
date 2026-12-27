@@ -6,6 +6,7 @@
     "detections_missing": "Automatic control-point detections are not available",
     "invalid_control_point_mode": "Invalid control-point mode in project settings",
     "classified_missing": "Classified PLY is not available yet",
+    "classified_outdated": "The point cloud belongs to an older camera alignment. Finish the processing first",
     "no_cache": "No processing cache: enable it in the settings and process the project once",
     "dense_not_kept": "The dense cloud was not kept for this project; process it again from the start",
     "control_points_not_waiting": "Control points are not waiting for continuation",

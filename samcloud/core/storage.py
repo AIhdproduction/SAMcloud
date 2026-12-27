@@ -98,6 +98,23 @@ def ensure_available(path: Path) -> Path:
     return path
 
 
+def unshare(path: Path, *, keep_content: bool = False) -> None:
+    """Call before writing into an existing file: when it is hard-linked (processing cache), writing would change the
+    other copy too. The name is removed, or with ``keep_content`` replaced by a copy of its own."""
+    path = Path(path)
+    try:
+        if os.stat(path, follow_symlinks=False).st_nlink < 2:
+            return
+    except FileNotFoundError:
+        return
+    if keep_content:
+        temporary = _temporary_path(path)
+        shutil.copy2(path, temporary)
+        os.replace(temporary, path)
+    else:
+        path.unlink()
+
+
 def _validated_generated_path(path: Path, products_dir: Path) -> tuple[Path, Path]:
     products = Path(products_dir).resolve()
     candidate = Path(path)
