@@ -14,11 +14,13 @@ from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.app.components.protocol_panel import render_protocol_panel
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
 from samcloud.app.components.splat_section import render_splat_step
 from samcloud.app.components.workflow_display import (
     KIND_COMPLETED,
     apriltag_step_display,
+    camera_step_display,
 )
 from samcloud.app.dxf_time import dxf_ifc_created, dxf_ifc_seconds
 from samcloud.app.layout import render_page
@@ -30,6 +32,13 @@ from samcloud.app.processing import (
     settings_use_flurseg,
 )
 from samcloud.app.state import state
+from samcloud.app.workflow_results import (
+    PHASE_ORDER as _PHASE_ORDER,
+    PHASE_STAGES as _PHASE_STAGES,
+    drawings_older_than_cloud,
+    run_alive,
+    shown_workflow,
+)
 from samcloud.colmap.loops import unsolved_places
 from samcloud.core.licence_status import depth_model_failure, licence_status
 from samcloud.core.project_manager import apriltags_enabled
@@ -65,20 +74,6 @@ _PHASE_RANGES = {
     "classification": (87.0, 93.0),
     "refinement": (93.0, 98.0),
 }
-
-_PHASE_STAGES = {
-    "acquisition": ("prepare_images", "scan_import"),
-    "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
-    "control_points": ("control_points",),
-    "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
-    "splat": ("splat",),
-    "classification": ("classification",),
-    "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
-                   "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
-}
-
-# Order of the processing phases; the live status follows the estimator's running stage.
-_PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "splat", "classification", "refinement")
 
 _TIME_GROUPS = (
     ("Bilder vorbereiten", ("Preparing images",)),
@@ -245,7 +240,7 @@ def _dxf_ifc_step(project_directory: Path | None) -> dict:
         return {"status": "failed", "percent": 0.0}
     has_dxf = any((project_directory / "products" / "dxf" / "export").glob("*_clean.dxf"))
     has_ifc = any((project_directory / "products" / "bim").glob("*/*.ifc"))
-    if has_dxf and has_ifc:
+    if has_dxf and has_ifc and not drawings_older_than_cloud(project_directory):
         return {"status": "completed", "percent": 100.0}
     return {"status": "ready", "percent": 0.0}
 
@@ -318,6 +313,8 @@ def render() -> None:
                 _render_project_workspace(project)
             with ui.element("aside").classes("sam-surface sam-workflow").style("width: min(100%, 310px)"):
                 _render_workflow(project)
+        if is_scan(project) and state.active_project_directory:  # a scan has no control-point page
+            render_protocol_panel(state.active_project_directory, project)
         _render_recent_projects()
 
     render_page(title, content, current_path="/")
@@ -401,6 +398,8 @@ def _render_project_workspace(project: dict | None) -> None:
             sparse_button.set_enabled(sparse_ready)
             sparse_button.set_visibility(not is_scan(project))
         processing_active = state.processing.is_running(state.active_project_directory) if state.active_project_directory else False
+        if state.active_project_directory and run_alive(state.active_project_directory) is not None:
+            processing_active = True  # started from the command line
         mode = workflow.get("control_points_mode", "none")
         if processing_active:
             ui.label(t("home.workspace.processing_running")).classes("sam-muted text-sm q-mt-md")
@@ -469,10 +468,15 @@ def _dxf_unavailable_reason(project: dict | None) -> str | None:
 
 
 def _workflow_steps(project: dict | None) -> tuple[tuple[str, str], ...]:
-    """Workflow steps shown in the side panel; FlurSeg projects have no DXF/IFC step, the splat step exists only if switched on."""
+    """Workflow steps shown in the side panel, numbered in this order.
+
+    FlurSeg projects have no DXF/IFC step, the splat step exists only if switched on, and a laser scan is measured and
+    registered already. The stored workflow keeps the entries of all steps."""
     hidden = {"dxf"} if project is not None and settings_use_flurseg(project.get("settings", {})) else set()
     if not splat_settings(project)["enabled"]:
         hidden.add("splat")
+    if is_scan(project):
+        hidden.update(_SCAN_SKIPPED)
     return tuple(step for step in _WORKFLOW if step[1] not in hidden)
 
 
@@ -499,8 +503,6 @@ def _auto_without_control_points(project: dict | None, project_directory: Path |
 
 def _control_points_status_text(project: dict | None, status: str) -> str:
     """Status text of the control-point step; auto mode without control points reads 'skipped (no control points)'."""
-    if is_scan(project):
-        return t("home.status.not_needed_scan")
     if status in {"skipped", "not_started", "not started"} and _auto_without_control_points(project):
         return t("home.status.skipped_no_control_points")
     return _status_text(status)
@@ -615,16 +617,24 @@ def _scan_problem_text(project: dict | None, key: str | None) -> str:
     return "\n".join(lines)
 
 
-def _step_text(project: dict | None, key: str | None, status: str) -> str:
-    """Status text of a step; the photogrammetry steps of a scan read 'not needed (scan)'."""
-    return t("home.status.not_needed_scan") if key in _SCAN_SKIPPED and is_scan(project) else _status_text(status)
+def _set_step_text(label: ui.label, project: dict | None, key: str | None, status: str, text: str) -> None:
+    """Show the status text of a step; steps 1 and 2 with the number of cameras when it is known."""
+    counted = camera_step_display(project, state.active_project_directory, key or "", status, text)
+    label.set_text(counted[0] if counted else text)
+    # CSS capitalize would capitalize every word; translated statuses and texts with a number are cased already.
+    if counted or current_language() != "en":
+        label.style("text-transform:none")
+    else:
+        label.style(remove="text-transform:none")
+    label.classes(add="text-amber-4" if counted and counted[1] else "",
+                  remove="" if counted and counted[1] else "text-amber-4")
 
 
 def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -> dict:
     """Overlay live pipeline progress onto persisted workflow statuses."""
     if project is None:
         return {}
-    statuses = dict(project.get("workflow", {}))
+    statuses = shown_workflow(project, state.active_project_directory)
     if not _workflow_is_active(statuses):
         return statuses
     if snapshot is None:
@@ -651,6 +661,8 @@ def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -
             statuses[running_phase] = "running"
             if running_phase == "acquisition" and statuses.get("alignment") == "running":
                 statuses["alignment"] = "queued"  # the highlight moves to step 2 once the images are prepared
+            if running_phase == "acquisition" and is_scan(project) and statuses.get("classification") == "running":
+                statuses["classification"] = "queued"  # step 2 of a scan
             return statuses
         if _prepare_pending(project, snapshot):
             statuses["acquisition"] = "running"
@@ -943,6 +955,14 @@ def _render_workflow(project: dict | None) -> None:
         ".sam-processing-total { font-size:15px; font-weight:600; color:var(--sam-text); margin-bottom:6px; }"
         "</style>"
     )
+    if is_scan(project):  # few steps of different height: one line from circle to circle, none below the last step
+        ui.add_head_html(
+            "<style>"
+            ".sam-workflow-step:not(:last-child)::before { height:auto; bottom:-7px; }"
+            ".sam-workflow-step.is-active:not(:last-child)::before { left:25px; }"
+            ".sam-workflow-step:not(:has(+ .sam-workflow-step))::before { display:none; }"
+            "</style>"
+        )
     ui.label(t("home.workflow.title")).classes("sam-workflow-title")
     progress = _read_progress(project, state.active_project_directory) if project else {}
     statuses = _live_workflow(project, progress)
@@ -1004,12 +1024,10 @@ def _render_workflow(project: dict | None) -> None:
                 status_text = (
                     control_points_text if key == "control_points"
                     else _dxf_status_display(dxf_step) if key == "dxf"
-                    else _step_text(project, key, status)
+                    else _status_text(status)
                 )
-                status_label = ui.label(status_text).classes("sam-step-status")
-                if current_language() != "en":
-                    # Translated statuses are already cased correctly; CSS capitalize would capitalize every word.
-                    status_label.style("text-transform:none")
+                status_label = ui.label().classes("sam-step-status")
+                _set_step_text(status_label, project, key, status, status_text)
                 status_labels[key] = status_label
                 if key == "dxf":
                     status_label.mark("home-dxf-step-status")
@@ -1029,7 +1047,7 @@ def _render_workflow(project: dict | None) -> None:
                     with ui.row().classes("items-center gap-2 w-full q-mt-xs") as dxf_bar_row:
                         dxf_bar = ui.linear_progress(value=dxf_step["percent"] / 100.0, show_value=False).classes("flex-1").mark("home-dxf-bar")
                     dxf_bar_row.set_visibility(dxf_step["status"] != "queued")
-            show_bar = key in _PHASE_RANGES and project is not None and not (key in _SCAN_SKIPPED and is_scan(project))
+            show_bar = key in _PHASE_RANGES and project is not None
             if key == "acquisition" and show_bar:
                 show_bar = _has_prepare_stage(progress) or _prepare_pending(project, progress)
             if show_bar:
@@ -1045,7 +1063,7 @@ def _render_workflow(project: dict | None) -> None:
                 phase_bars[key] = phase_bar
                 phase_labels[key] = phase_label
 
-    if project is not None and project.get("workflow", {}).get("classification") == "completed":
+    if shown_workflow(project, state.active_project_directory).get("classification") == "completed":
         timing = _processing_time_summary(state.active_project_directory)
         if timing is not None:
             with ui.element("div").classes("sam-processing-time"):
@@ -1140,8 +1158,8 @@ def _render_workflow(project: dict | None) -> None:
                     if stage == "control_points":
                         text, kind = _control_points_display(current_project, value, current_progress)
                     else:
-                        text = _step_text(current_project, stage, value)
-                    label.set_text(text)
+                        text = _status_text(value)
+                    _set_step_text(label, current_project, stage, value, text)
                     if stage in step_elements:
                         step_elements[stage].classes(
                             replace=_step_class(_WORKFLOW_INDEX[stage], stage, value, current_project, kind)
@@ -1224,12 +1242,12 @@ def _render_recent_projects() -> None:
             project = state.projects.load(project_directory)
             with ui.row().classes("sam-project-row w-full items-center no-wrap"):
                 ui.icon("folder").classes("text-cyan-4 q-mr-md")
-                with ui.column().classes("gap-0 flex-1").style("min-width: 0"):
+                with ui.column().classes("sam-project-text gap-0 flex-1").style("min-width: 0"):
                     ui.label(project["project"]["name"]).classes("sam-project-name")
                     ui.label(str(project_directory)).classes("sam-project-path")
                 created_text = format_created(project, project_directory, current_language())
                 if created_text:
-                    ui.label(created_text).classes("text-xs text-slate-500 whitespace-nowrap")
+                    ui.label(created_text).classes("sam-project-date text-xs text-slate-500 whitespace-nowrap")
                 ui.button(t("common.open"), on_click=lambda path=project_directory: _open_project(path)).props("flat no-caps").classes("text-cyan-4")
 
 

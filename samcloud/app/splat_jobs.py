@@ -24,6 +24,7 @@ from samcloud.acquisition.scan import is_scan
 from samcloud.app import export_queue
 from samcloud.app.i18n import t, translate_or
 from samcloud.core.paths import PROJECT_ROOT
+from samcloud.app.workflow_results import run_alive, shown_workflow
 from samcloud.splat import trainer
 from samcloud.splat.meta import cancel_run, ended, load_splat_meta, load_splat_status, splat_directory, write_json
 from samcloud.splat.settings import read_splat_settings, splat_settings, write_splat_settings
@@ -60,9 +61,9 @@ def splat_visible(project_dir: Path | str | None) -> bool:
         return False
 
 
-def cloud_ready(project: dict[str, Any]) -> bool:
+def cloud_ready(project: dict[str, Any], project_dir: Path | str) -> bool:
     """The splat uses the final cameras of the dense cloud."""
-    return not is_scan(project) and project.get("workflow", {}).get("dense_cloud") == "completed"
+    return not is_scan(project) and shown_workflow(project, project_dir).get("dense_cloud") == "completed"
 
 
 def status(project_dir: Path | str) -> dict[str, Any]:
@@ -77,8 +78,6 @@ def status(project_dir: Path | str) -> dict[str, Any]:
     stored = load_splat_status(project_dir) or {"state": "idle"}
     if alive and stored["state"] != "running":  # just started, the file is still the one of the run before
         return {"state": "running", "step": "", "progress": 0.0}
-    if process is not None and not alive and stored["state"] == "running":
-        return ended(project_dir, stored, "failed", "splat.error.interrupted")
     if error:
         return ended(project_dir, {}, "failed", "", error)
     return stored
@@ -96,7 +95,7 @@ def step(project_dir: Path | str) -> dict[str, Any]:
     current = status(project_dir)
     state, percent = current["state"], round(100 * min(1.0, max(0.0, float(current.get("progress") or 0))))
     if state == "idle":
-        workflow = load_project(project_dir).get("workflow", {})
+        workflow = shown_workflow(load_project(project_dir), project_dir)
         if (meta := load_splat_meta(project_dir)) is not None:
             state = "stale" if meta.get("outdated") else "done"
         elif any(workflow.get(phase) in {"running", "queued"} for phase in ("alignment", "dense_cloud", "classification", "refinement")):
@@ -109,16 +108,33 @@ def step(project_dir: Path | str) -> dict[str, Any]:
     return {"status": names.get(state, state), "percent": percent}
 
 
+def _projects() -> set[Path]:
+    """Every project of the app, and the open one wherever it lies."""
+    manager = _manager()
+    projects = {path.parent.resolve() for path in Path(manager.projects.projects_directory).glob("*/project.samcloud.yml")}
+    return projects | ({Path(manager.active_project_directory).resolve()} if manager.active_project_directory else set())
+
+
+def command_line_run(project_dir: Path | str) -> bool:
+    """Whether a run works on this project that this app did not start (command line, or before a restart of the app)."""
+    project_dir = Path(project_dir)
+    return run_alive(project_dir) is not None and not _manager().processing.is_running(project_dir)
+
+
+def require_no_run(project_dir: Path | str) -> None:
+    """Called before every job that writes into the project: raises ValueError next to a run of the command line."""
+    if command_line_run(project_dir):
+        raise ValueError(t("processing.error.job_running"))
+
+
 def running_project() -> Path | None:
-    """The project whose splat is being computed, also when an earlier start of the app launched it."""
+    """The project whose splat is being computed, also by the command line or an earlier start of the app."""
     with _lock:
         for project_dir, process in _processes.items():
             if process.poll() is None:
                 return project_dir
-    folder = Path(_manager().projects.projects_directory)
-    for path in folder.glob("*/products/splat/splat_status.json"):
-        project_dir = path.parents[2].resolve()
-        if project_dir not in _processes and (load_splat_status(project_dir) or {}).get("state") == "running":
+    for project_dir in _projects():
+        if (load_splat_status(project_dir) or {}).get("state") == "running":
             return project_dir
     return None
 
@@ -132,14 +148,15 @@ def require_idle() -> None:
 
 def busy() -> bool:
     return (_manager().processing.any_running() or export_queue.any_running() or export_queue.gpu_step_waiting()
-            or running_project() is not None)
+            or running_project() is not None or any(run_alive(project_dir) is not None for project_dir in _projects()))
 
 
 def request(project_dir: Path | str, quality: str | None = None) -> None:
     """Compute the splat now, or as soon as the graphics card is free."""
     project_dir = Path(project_dir).resolve()
+    require_no_run(project_dir)
     project = load_project(project_dir)
-    if not cloud_ready(project):
+    if not cloud_ready(project, project_dir):
         raise ValueError(t("splat.error.no_dense"))
     available = trainer.usable(splat_settings(project)["trainer"])
     if not available["ok"]:

@@ -201,9 +201,9 @@ def render_splat_section(project_dir: Path) -> None:
             attempt(project_dir)
         with ui.card().classes("w-full"):
             computation(project_dir, lambda: computation.refresh())
-    def look() -> tuple[str, Any, Any]:
+    def look() -> tuple[str, Any, Any, bool]:
         current = splat_jobs.status(project_dir)
-        return current["state"], current.get("last_attempt"), (load_splat_meta(project_dir) or {}).get("outdated_reason")
+        return current["state"], current.get("last_attempt"), (load_splat_meta(project_dir) or {}).get("outdated_reason"), splat_jobs.command_line_run(project_dir)
 
     shown = look()
 
@@ -314,8 +314,11 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
                     ui.label(detail[-3000:]).classes("sam-muted text-xs whitespace-pre-wrap break-all")
     elif state == "cancelled":
         ui.label(t("splat.cancelled")).classes("sam-muted text-sm").mark("splat-cancelled")
-    ready = splat_jobs.cloud_ready(project)
-    if not ready:
+    ready = splat_jobs.cloud_ready(project, project_dir)
+    blocked = splat_jobs.command_line_run(project_dir)
+    if blocked:
+        ui.label(t("processing.error.job_running")).classes("text-sm").mark("splat-run-active")
+    elif not ready:
         ui.label(t("splat.error.no_dense")).classes("text-sm").mark("splat-not-ready")
 
     quality = ui.select(quality_options(), label=t("splat.quality.label"), value=settings["quality"]).classes(
@@ -388,7 +391,7 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
     ui.timer(0.1, show_estimate, once=True)
     button = ui.button(t("splat.recompute" if has_result else "splat.start"), icon="play_arrow",
                        on_click=ask if has_result else start).props("no-caps").classes("sam-button-primary q-mt-sm").mark("splat-start")
-    button.set_enabled(has_trainer and ready)
+    button.set_enabled(has_trainer and ready and not blocked)
 
 
 def _progress(project_dir: Path, state: str, redraw: Callable[[], Any]) -> None:

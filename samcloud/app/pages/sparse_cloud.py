@@ -8,6 +8,7 @@ from samcloud.app.pages.gcp_review import render_review_workspace
 from samcloud.app.layout import render_page
 from samcloud.app.pointcloud_viewer import render_pointcloud_viewer
 from samcloud.app.state import state
+from samcloud.app.workflow_results import shown_workflow
 
 
 def render() -> None:
@@ -25,7 +26,7 @@ def render() -> None:
                 render_review_workspace()
             with ui.card().classes("w-full"):
                 ui.label(t("sparse.alignment_status")).classes("text-lg font-medium")
-                alignment_status = str(project["workflow"]["alignment"])
+                alignment_status = str(shown_workflow(project, state.active_project_directory)["alignment"])
                 ui.label(translate_or(
                     f"workflow.status.{alignment_status.replace(' ', '_')}",
                     alignment_status.replace("_", " ").title(),

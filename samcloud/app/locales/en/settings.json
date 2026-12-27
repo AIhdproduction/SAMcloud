@@ -82,7 +82,7 @@
     "geometry_refinement": "Geometric refinement (height & flatness check)"
   },
   "refinement": {
-    "title": "Improve & filter (step 6)",
+    "title": "Improve & filter",
     "hint": "For indoor scenes, the depth model estimates distances on surfaces where COLMAP finds little texture, such as white walls.",
     "depth_usage": "Usage",
     "non_commercial": "Non-commercial only (Depth Anything V2 Large, CC-BY-NC-4.0)",
@@ -115,6 +115,16 @@
   "scan": {
     "rerun_hint": "Changes to these values only take effect with a new run. The existing result stays as it is until then.",
     "rerun_needed": "Saved. Start processing again for the changed scan values to take effect.",
-    "skipped": "Alignment, dense reconstruction and control point adjustment: not needed (scan). The scan is already registered and true to scale."
+    "skipped": "Alignment, dense reconstruction and control point adjustment: not needed (scan). The scan is already registered and true to scale.",
+    "control_points": {
+      "title": "Control points for checking (optional)",
+      "hint": "Surveyed points with name, x, y and z in LV95 + LN02. Processing looks for their targets in the scan and compares the positions. The scan itself stays unchanged.",
+      "present": "Existing file {file} · points: {count} ({names})",
+      "read": "{file} · points read: {count}",
+      "replaces": "Importing replaces the existing file.",
+      "not_lv95": "These points lie outside LV95 (E 2'480'000–2'840'000, N 1'070'000–1'300'000): {names}. This looks like WGS84 or LV03. They can be imported anyway.",
+      "saved": "Control points imported. The next run evaluates them.",
+      "saved_button": "Control points imported. The next run evaluates them: choose “{button}” on the overview."
+    }
   }
 }

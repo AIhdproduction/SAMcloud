@@ -1,6 +1,7 @@
 {
   "button": "Share (QR)",
-  "unavailable": "Available after step 6",
+  "unavailable": "Available after \"Improve & filter\"",
+  "unavailable_scan": "Available after \"Prepare point cloud & images\"",
   "title": "Share point cloud via QR code",
   "intro": "The classified point cloud (at most {max_points} points) is exported as a web view and uploaded. You then get a QR code and a link.",
   "start": "Create",

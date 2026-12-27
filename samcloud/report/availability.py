@@ -29,13 +29,16 @@ def _has_control_points(csv_path: Path) -> bool:
 
 def protocol_availability(project_dir: Path | str, project: dict[str, Any] | None = None) -> ProtocolAvailability:
     """Step 6 must be done; control points need their check report unless the project has none."""
+    from samcloud.acquisition.scan import is_scan
+    from samcloud.share import export
     from samcloud.share.job import share_available
 
     directory = Path(project_dir)
     missing: list[str] = []
     without = False
     if not (directory / CONTROL_REPORT).is_file():
-        if _has_control_points(directory / CONTROL_CSV):
+        # The run of a scan compares its points itself (checkpoints_scan.json) and never writes that report.
+        if _has_control_points(directory / CONTROL_CSV) and not is_scan(export._load_project(directory)):
             missing.append("control_points")
         else:
             without = True

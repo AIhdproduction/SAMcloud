@@ -75,8 +75,11 @@ files contain the same name, the file name is added to it.
 
 ## 4. Process and use the result
 
-Start the processing on the home page. Alignment, control points and dense cloud
-are shown as "Not needed (scan)". An interrupted run continues at the first
+Start the processing on the home page. Its workflow has five steps: import the
+scan, classify, prepare point cloud & images, export LAS / PLY, and DXF/IFC
+export. Alignment, control points and dense cloud do not appear, because a scan
+does not need them; the sidebar has no pages for them either. The button for the
+processing protocol is on the home page. An interrupted run continues at the first
 unfinished step.
 
 The project then contains:
@@ -97,6 +100,7 @@ offers **Export LAS in full resolution**, which writes the same LAZ files and
 continues after an interruption.
 
 Scanner type, indoor/outdoor, coordinate system and point spacing can be changed
-later on the settings page. A change needs a new run; only the steps that depend
+later on the settings page. Surveyed points (CSV with name, x, y, z in LV95 + LN02)
+can be imported there too: the next run compares them with the scan. A change needs a new run; only the steps that depend
 on it are repeated. The E57 files stay where they are and are only read, so keep
 them until the project is finished.

@@ -33,7 +33,7 @@
     "start_after_alignment": "Start alignment and wait for control points",
     "start_automatic": "Start automatic processing",
     "export_las": "Export LAS manually",
-    "refine_from_cache": "Recompute step 6 (from intermediate state)",
+    "refine_from_cache": "Recompute improve & filter (from intermediate state)",
     "refine_from_cache_tooltip": "Repeat improve & filter with the current settings – without recomputing COLMAP and SAM",
     "reclassify": "Recompute classification ({engine})",
     "reclassify_tooltip": "Reclassify the same dense cloud with the model selected in the settings (SAM3 or FlurSeg) – without recomputing alignment and dense reconstruction"
@@ -83,8 +83,15 @@
     "skipped": "skipped",
     "skipped_no_control_points": "skipped (no control points)",
     "waiting": "waiting",
-    "ready": "ready",
-    "not_needed_scan": "Not needed (scan)"
+    "ready": "ready"
+  },
+  "count": {
+    "cameras_one": "1 camera",
+    "cameras_many": "{count} cameras",
+    "stations_one": "1 station",
+    "stations_many": "{count} stations",
+    "approximate": "approx. {text}",
+    "aligned": "{registered}/{total} completed"
   },
   "apriltag": {
     "pending": "AprilTag search pending",
@@ -124,12 +131,14 @@
     "processing_started": "Processing started. Keep SAMcloud open while COLMAP and the classification run.",
     "control_points_started": "Control-point georeferencing and processing started.",
     "reclassify_started": "Classification is being recomputed.",
-    "refine_started": "Step 6 is being recomputed from the intermediate state.",
+    "refine_started": "Improve & filter is being recomputed from the intermediate state.",
     "las_export_started": "LAS export started. The result will be saved in products/classified.",
     "scan_started": "Processing started. Keep SAMcloud open while the scan is imported and classified.",
     "full_export_started": "Export in full resolution started."
   },
   "scan": {
+    "not_needed_page": "Laser scans do not need this page: the scan is already measured and aligned. Control points for checking are imported in the settings, the processing report is on the overview. You will be taken there in a moment.",
+    "to_overview": "Go to the overview",
     "export_full": "Export LAS in full resolution",
     "export_full_tooltip": "Transfers the classes to every point of the E57 files, one LAZ file per scan. It continues after an interruption.",
     "full_ready": "LAZ in full resolution: {folder}",

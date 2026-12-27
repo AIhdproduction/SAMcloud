@@ -31,6 +31,7 @@ from samcloud.app.components.native_dialogs import (
     attach_folder_button,
 )
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text
+from samcloud.app.components.scan_control_points import render_scan_control_points
 from samcloud.app.components.scan_form import ScanForm, load_scan_inspection, scan_error_text
 from samcloud.app.layout import render_page
 from samcloud.app.pages.projects import (
@@ -311,6 +312,7 @@ def render() -> None:
                 if scan_form.inspection is None and (not acquisition_locked or all(
                         Path(path).is_file() for path in scan_form.value["files"])):
                     scan_form.schedule()
+                render_scan_control_points(project_directory)
             elif capture_type == "drone_gps":
                 recordings = None
                 image_directory = ui.input(

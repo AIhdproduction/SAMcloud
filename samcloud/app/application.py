@@ -12,6 +12,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 
 from samcloud.app import export_queue, splat_jobs
 from samcloud.app.pages import control_points, dense_cloud, dxf, home, projects, settings, sparse_cloud, splat, targets
+from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import current_language, t
 from samcloud.app.state import state
 from samcloud.app.dxf_controller import DxfPageController
@@ -543,7 +544,7 @@ def _review_action(payload: dict[str, object], action):
     try:
         result = action(project_directory, payload)
     except ValueError as error:
-        return JSONResponse({"error": str(error)}, status_code=400)
+        return JSONResponse({"error": control_point_error_text(error)}, status_code=400)
     return JSONResponse({"status": "ok", "result": result})
 
 

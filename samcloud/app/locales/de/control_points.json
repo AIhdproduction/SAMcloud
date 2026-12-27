@@ -1,6 +1,15 @@
 {
   "page_title": "Passpunkte",
   "no_project": "Öffne ein Projekt, um Passpunkte zu verwalten.",
+  "file_error": {
+    "encoding": "Die Datei lässt sich nicht als Text lesen. Speichern Sie sie als CSV in UTF-8.",
+    "empty": "Die Datei enthält keine Punkte.",
+    "missing_columns": "Fehlende Spalten: {columns}. Erwartet werden name, x, y und z.",
+    "duplicate_columns": "Mehrfach vorhandene Spalten: {columns}. name, x, y, z und role dürfen je nur einmal vorkommen.",
+    "too_many_values": "Punkt «{point}», Zeile {line}: mehr Werte als Spalten.",
+    "coordinate": "Punkt «{point}», Zeile {line}: Die Koordinate {column} fehlt oder ist keine gültige Zahl (gelesen: «{value}»).",
+    "role": "Punkt «{point}», Zeile {line}: unbekannte Rolle «{value}». Erlaubt sind Passpunkt und Kontrollpunkt."
+  },
   "coordinates": {
     "title": "Passpunkt-Koordinaten",
     "hint": "Name sowie x-, y- und z-Koordinaten importieren. Standard ist Schweizer LV95 + LN02.",
@@ -90,7 +99,8 @@
     "camera_list": "Kamera-Liste pro Bild",
     "create": "Protokoll erstellen (PDF)",
     "missing_control_points": "Passpunkt-Auswertung fehlt",
-    "missing_step6": "Schritt 6 (Verbessern & Filtern) ist nicht fertig",
+    "missing_step6": "„Verbessern & filtern“ ist nicht fertig",
+    "missing_step6_scan": "„Punktwolke & Bilder aufbereiten“ ist nicht fertig",
     "phase_collect": "Daten sammeln",
     "phase_charts": "Diagramme erstellen",
     "phase_pdf": "PDF erzeugen",

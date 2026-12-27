@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+"""Which workflow steps have a valid result although the project file still says ``not_started``.
+
+A run started from the command line does not write the workflow of the project file. The app only looks at what lies in
+the project; nothing is written. A step counts as completed when its result is complete, belongs to the present
+alignment and the last run got past it. In doubt it stays ``not_started``.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Mapping
+
+from samcloud.acquisition.scan import is_scan
+from samcloud.core.outdated import is_outdated
+from samcloud.core.processes import pid_reused, recorded_run
+from samcloud.core.sparse_model import resolve_sparse_model
+from samcloud.engine.ply_io import _PLY_TYPES
+from samcloud.scan import status as scan_status
+
+# Estimator stages of each workflow phase.
+PHASE_STAGES = {
+    "acquisition": ("prepare_images", "scan_import"),
+    "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
+    "control_points": ("control_points",),
+    "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
+    "splat": ("splat",),
+    "classification": ("classification",),
+    "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
+                   "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
+}
+
+# Order of the processing phases; the live status follows the estimator's running stage.
+PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "splat", "classification", "refinement")
+
+_ACTIVE = {"running", "queued", "waiting", "failed"}
+_WAITING = "Waiting for control points"
+_CLOCK_SECONDS = 60.0  # between the last file of a run and the time its report names
+
+
+def _modified(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _epoch(value: Any) -> float:
+    try:
+        return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(str(value)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+@lru_cache(maxsize=256)
+def _whole(path: Path, _modified_ns: int, size: int) -> bool:
+    """Whether a PLY or LAS file holds every point its header names (an interrupted export does not)."""
+    with path.open("rb") as file:
+        if path.suffix == ".las":
+            header = file.read(255)
+            if len(header) < 227 or header[:4] != b"LASF":
+                return False
+            count = int.from_bytes(header[247:255] if header[25] >= 4 else header[107:111], "little")
+            start, length = int.from_bytes(header[96:100], "little"), int.from_bytes(header[105:107], "little")
+            return count > 0 and size >= start + count * length
+        if file.readline().strip() != b"ply":
+            return False
+        count = length = 0
+        element = ""
+        for line in iter(file.readline, b""):
+            words = line.decode("ascii", errors="replace").split()
+            if words[:1] == ["end_header"]:
+                return count > 0 and size >= file.tell() + count * length
+            if words[:1] == ["element"]:
+                element = words[1]
+                count = int(words[2]) if element == "vertex" else count
+            elif words[:1] == ["property"] and element == "vertex":
+                length += int(_PLY_TYPES[words[1]][1:])
+    return False
+
+
+def _complete(path: Path) -> bool:
+    try:
+        stat = path.stat()
+        return _whole(path, stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError, KeyError, IndexError):
+        return False
+
+
+def _alive(directory: Path) -> tuple[float, int] | None:
+    """Start time of the run that works on this project now and the number of phases it left untouched, else None."""
+    from samcloud.engine.pipeline import RUN_LOCK
+
+    path = Path(directory) / "products" / RUN_LOCK
+    try:
+        with path.open("rb", buffering=0) as file:
+            file.seek(1)  # Windows does not let others read the locked first byte
+            pid, _, started = file.read().decode(errors="replace").strip().partition(" ")
+        import psutil  # here, so that the app opens without it
+
+        if pid.isdigit() and psutil.pid_exists(int(pid)) and not pid_reused(int(pid), started):
+            return _epoch(started), 0
+    except (OSError, ImportError):
+        pass
+    record = recorded_run(path.parent)  # a continued run or a scan: no lock
+    return None if record is None else (float(record["started_at"]), PHASE_ORDER.index(record["phase"]))
+
+
+def run_alive(directory: Path) -> float | None:
+    """Start time of a run that works on this project now (also a continued one, whoever started it), else None."""
+    alive = _alive(directory)
+    return None if alive is None else alive[0]
+
+
+def _reached(directory: Path, metrics: dict) -> int:
+    """Number of phases of :data:`PHASE_ORDER` the last run left behind; 0 when nothing is known about it."""
+    progress_file = directory / "reports" / "progress.json"
+    progress = scan_status.read_json(progress_file)
+    finished = _epoch(metrics.get("finished_at")) if metrics.get("status") == "Completed" else 0.0
+    alive = _alive(directory)
+    if alive is not None and max(finished, _epoch(progress.get("started_at") or 0)) < alive[0] - 2:
+        return alive[1]  # works without a progress file, or has not written it yet
+    waiting = PHASE_ORDER.index("dense_cloud")
+    if not progress_file.is_file():
+        return len(PHASE_ORDER) if finished else waiting if metrics.get("status") == _WAITING else 0
+    if progress.get("stage") == _WAITING:
+        return waiting
+    if float(progress.get("percent") or 0) >= 100 or finished > _epoch(progress.get("updated_at") or 0) > 0:
+        return len(PHASE_ORDER)
+    # Running, interrupted or failed: the stage it was at and everything behind it is open.
+    return next((PHASE_ORDER.index(phase) for phase, stages in PHASE_STAGES.items() if progress.get("stage_key") in stages), 0)
+
+
+def _found(project: Mapping[str, Any], directory: Path) -> set[str]:
+    """Steps with a valid result, whatever the project file says."""
+    products = directory / "products"
+    metrics = scan_status.read_json(directory / "reports" / "run_metrics.json")
+    reached = _reached(directory, metrics)
+    done = {phase for phase in PHASE_ORDER[:reached]}
+    found: set[str] = set()
+    classified, dense = products / "classified" / "classified.ply", products / "dense"
+    las = [path for path in (classified.with_suffix(".las"), products / "classified.las") if _complete(path)]
+    # Every step after the classification is written before the report of the run; a later raw cloud has no such report.
+    raw = max((_modified(classified.with_name(name)) or 0.0 for name in ("classified_raw.ply", "classified_raw.ply.gz")))
+    raw = raw or _modified(classified) or 0.0  # removed to save space: the cloud itself must not be younger either
+    reported = metrics.get("status") == "Completed" and raw <= _epoch(metrics.get("finished_at")) + _CLOCK_SECONDS
+
+    if is_scan(project):
+        stages = scan_status.stages(directory)
+        if ("classification" in done and _complete(classified)
+                and all(stages.get(name, {}).get("done") for name in ("Scan classification", "Classified cloud"))):
+            found.add("classification")
+            if "refinement" in done and reported:
+                found.add("refinement")
+                if classified.with_suffix(".las") in las:
+                    found.add("export")
+        return found
+
+    model = resolve_sparse_model(products / "sparse")
+    aligned = _modified(model / "points3D.bin") if model is not None else None
+    listed = _modified(products / "image_list.txt")
+    # A new alignment works in its own folder; an image list younger than the model belongs to one that did not finish.
+    if ("alignment" not in done or aligned is None or (products / "alignment_new").exists()
+            or (listed is not None and listed > aligned)):
+        return found
+    found.add("alignment")
+    report = scan_status.read_json(directory / "reports" / "control_points_report.json")
+    if "control_points" in done and (report.get("gate") or {}).get("passed") is True:
+        found.add("control_points")
+    fused = dense / "fused.ply"
+    compressed = _modified(fused.with_name("fused.ply.gz"))  # written under another name first, so never a part of it
+    made = _modified(fused) if _complete(fused) else None if fused.is_file() else compressed
+    if "dense_cloud" not in done or made is None or made < aligned or is_outdated(products, "dense"):
+        return found
+    found.add("dense_cloud")
+    if (not {"classification", "refinement"} <= done or not reported or not _complete(classified)
+            or (_modified(classified) or 0.0) < aligned or is_outdated(products, "classified")):
+        return found
+    found.update(("classification", "refinement"))
+    if any((_modified(path) or 0.0) >= (_modified(classified) or 0.0) for path in las):
+        found.add("export")
+    return found
+
+
+def shown_workflow(project: Mapping[str, Any] | None, directory: Path | str | None) -> dict[str, Any]:
+    """The stored workflow; a step that is ``not_started`` there but has a valid result is ``completed``.
+
+    What the app stored has priority: from the first step on that runs, waits or failed, nothing is derived.
+    """
+    stored = dict((project or {}).get("workflow") or {})
+    phases = [phase for phase in PHASE_ORDER if phase in stored]
+    busy = next((index for index, phase in enumerate(phases) if stored[phase] in _ACTIVE), len(phases))
+    open_steps = {phase for phase in phases[:busy] if stored[phase] == "not_started"}
+    if busy == len(phases) and stored.get("export") == "not_started":
+        open_steps.add("export")
+    if directory is None or not open_steps:
+        return stored
+    return {**stored, **dict.fromkeys(open_steps & _found(project or {}, Path(directory)), "completed")}
+
+
+def drawings_older_than_cloud(directory: Path) -> bool:
+    """Whether the DXF or IFC files were made before the classified cloud, or that cloud belongs to an old alignment."""
+    products = Path(directory) / "products"
+    cloud = _modified(products / "classified" / "classified.ply")
+    if is_outdated(products, "classified"):
+        return True
+    newest = [max((_modified(path) or 0.0 for path in (products / folder).glob(pattern)), default=0.0)
+              for folder, pattern in (("dxf/export", "*_clean.dxf"), ("bim", "*/*.ifc"))]
+    return cloud is not None and min(newest) < cloud

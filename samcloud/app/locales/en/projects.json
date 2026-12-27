@@ -3,7 +3,7 @@
     "keep_control_point_inputs": "Allow re-optimising the control points later",
     "keep_classification_inputs": "Allow re-running the classification later",
     "keep_refinement_inputs": "Allow re-running the geometry refinement later",
-    "keep_processing_cache": "Allow fast re-runs of step 6 (improve & filter) later – keeps depth maps, SAM images and estimated depth (needs a lot of disk space)"
+    "keep_processing_cache": "Allow fast re-runs of improve & filter later – keeps depth maps, SAM images and estimated depth (needs a lot of disk space)"
   },
   "engine": {
     "sam3": "SAM3 – customisable and extensible classes (default)",
@@ -31,7 +31,8 @@
     "flurseg_summary": "ground, sealed surface (road, sidewalk, marking → road), curb, low vegetation, tree, building, vehicle, construction site (→ construction machinery), manhole cover (→ manhole); everything else → unknown",
     "flurseg_note": "FlurSeg is about 15× faster than SAM3, but its classes are fixed by training and cannot be customised: {summary}.",
     "title": "Customise classes (SAM3)",
-    "hint": "Prompts are English terms separated by commas. The standard classes are kept (step 6 and the geometry rules use them); custom classes are appended and get LAS codes from 64.",
+    "hint": "Prompts are English terms separated by commas. The standard classes are kept (\"Improve & filter\" and the geometry rules use them); custom classes are appended and get LAS codes from 64.",
+    "hint_scan": "Prompts are English terms separated by commas. The standard classes are kept (the geometry rules use them); custom classes are appended and get LAS codes from 64.",
     "custom_classes": "Custom classes",
     "add": "Add class",
     "name": "Name (English)",

@@ -102,7 +102,7 @@ def test_job_refuses_before_step_6(tmp_path: Path) -> None:
     job = _job(tmp_path, project)
     assert job.run() is None
     progress = read_progress(project)
-    assert progress["state"] == "error" and "Schritt 6" in progress["error"]
+    assert progress["state"] == "error" and "Verbessern & filtern" in progress["error"]
 
 
 def test_share_available_by_workflow_or_classified_file(tmp_path: Path) -> None:

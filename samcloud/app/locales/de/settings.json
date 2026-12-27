@@ -82,7 +82,7 @@
     "geometry_refinement": "Geometrische Verfeinerung (Höhen- und Ebenheitsprüfung)"
   },
   "refinement": {
-    "title": "Verbessern & filtern (Schritt 6)",
+    "title": "Verbessern & filtern",
     "hint": "Bei Innenaufnahmen schätzt das Tiefenmodell Abstände auf Flächen, auf denen COLMAP wenig Textur findet, etwa auf weissen Wänden.",
     "depth_usage": "Nutzung",
     "non_commercial": "Nur nicht-kommerziell (Depth Anything V2 Large, CC-BY-NC-4.0)",
@@ -115,6 +115,16 @@
   "scan": {
     "rerun_hint": "Änderungen an diesen Werten gelten erst nach einem neuen Lauf. Das bestehende Ergebnis bleibt bis dahin unverändert.",
     "rerun_needed": "Gespeichert. Starten Sie die Verarbeitung neu, damit die geänderten Scan-Werte wirken.",
-    "skipped": "Ausrichtung, dichte Rekonstruktion und Passpunkt-Ausgleich: nicht nötig (Scan). Der Scan ist bereits masshaltig und registriert."
+    "skipped": "Ausrichtung, dichte Rekonstruktion und Passpunkt-Ausgleich: nicht nötig (Scan). Der Scan ist bereits masshaltig und registriert.",
+    "control_points": {
+      "title": "Passpunkte zur Kontrolle (optional)",
+      "hint": "Vermessene Punkte mit Name, x, y und z in LV95 + LN02. Die Verarbeitung sucht ihre Zielmarken im Scan und vergleicht die Lage. Der Scan selbst bleibt unverändert.",
+      "present": "Vorhandene Datei {file} · Punkte: {count} ({names})",
+      "read": "{file} · gelesene Punkte: {count}",
+      "replaces": "Importieren ersetzt die vorhandene Datei.",
+      "not_lv95": "Diese Punkte liegen ausserhalb von LV95 (E 2'480'000–2'840'000, N 1'070'000–1'300'000): {names}. Das sieht nach WGS84 oder LV03 aus. Der Import ist trotzdem möglich.",
+      "saved": "Passpunkte importiert. Der nächste Lauf wertet sie aus.",
+      "saved_button": "Passpunkte importiert. Ausgewertet werden sie beim nächsten Lauf: in der Übersicht «{button}» wählen."
+    }
   }
 }

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from nicegui import ui
 
+from samcloud.acquisition.scan import is_scan
 from samcloud.app.i18n import t
 
 
@@ -32,18 +33,23 @@ _NAVIGATION_CHILDREN = {
 
 _PROJECT_PAGES = {"/sparse", "/control-points", "/dense", "/splat", "/dxf"}
 
+# Pages a laser scan does not need: it is measured and registered already.
+_NOT_FOR_SCANS = {"/sparse", "/control-points"}
+_REDIRECT_SECONDS = 5.0
+
 _TECHNOLOGIES = ("COLMAP", "SAM3", "FlurSeg", "MoGe-2")
 
 
-def _visible_navigation(project_open: bool, project_directory: Path | str | None = None) -> list[tuple[str, str, str]]:
+def _visible_navigation(project_open: bool, project_directory: Path | str | None = None, *,
+                        scan: bool = False) -> list[tuple[str, str, str]]:
     """Hide project-specific pages until a project is open; returns (translated label, path, icon).
 
     FlurSeg projects deliver point clouds only, so their navigation has no DXF/IFC entry at all; the Gaussian splat
-    appears only where it is switched on."""
+    appears only where it is switched on. A laser scan has no sparse cloud and no control-point page."""
     from samcloud.app.processing import project_uses_flurseg
     from samcloud.app.splat_jobs import splat_visible
 
-    hidden = set()
+    hidden = set(_NOT_FOR_SCANS) if scan else set()
     if project_open and project_uses_flurseg(project_directory):
         hidden.add("/dxf")
     if not splat_visible(project_directory):
@@ -68,6 +74,14 @@ def _navigation_disabled_reason(path: str, project_directory: Path | None) -> st
 
         return dxf_unavailable_reason(project_directory)
     return None
+
+
+def _render_not_for_scans() -> None:
+    """An old link or bookmark led a laser scan project to a page it does not have: say so, then show the overview."""
+    with ui.card().classes("w-full items-start gap-3").mark("not-for-scans"):
+        ui.label(t("home.scan.not_needed_page"))
+        ui.button(t("home.scan.to_overview"), icon="home", on_click=lambda: ui.navigate.to("/")).classes("sam-button-primary")
+    ui.timer(_REDIRECT_SECONDS, lambda: ui.navigate.to("/"), once=True)
 
 
 def _nav_marker(path: str) -> str:
@@ -122,9 +136,10 @@ body { background:var(--sam-bg)!important; color:var(--sam-text); }
 .sam-workflow { padding:25px 22px; }.sam-workflow-title { margin-bottom:16px; color:var(--sam-text); font-size:19px; font-weight:600; }.sam-workflow-step { position:relative; min-height:66px; padding:10px 0 10px 50px; color:#c9d8e4; }.sam-workflow-step:not(:last-child)::before { content:''; position:absolute; left:17px; top:43px; height:28px; border-left:1px dashed #537189; }
 .sam-step-number { position:absolute; left:0; top:7px; width:35px; height:35px; display:grid; place-items:center; border:1px solid #5f7a90; border-radius:50%; color:#d9e9f4; font-size:13px; }.sam-workflow-step.is-active { margin:0 -8px; padding-left:58px; border:1px solid #24719b; border-radius:7px; background:rgba(24,105,150,.14); }.sam-workflow-step.is-active .sam-step-number { left:8px; border-color:var(--sam-accent); background:var(--sam-accent); color:#06202f; }.sam-workflow-step.is-complete .sam-step-number { border-color:var(--sam-success); color:var(--sam-success); }
 .sam-step-label { display:block; font-size:15px; }.sam-step-status { display:block; margin-top:3px; color:var(--sam-muted); font-size:12px; text-transform:capitalize; }
-.sam-recent { margin-top:22px; padding:20px 22px 10px; }.sam-recent-head { padding-bottom:16px; border-bottom:1px solid var(--sam-line); }.sam-project-row { padding:16px 2px; border-bottom:1px solid var(--sam-line-soft); }.sam-project-row:last-child { border-bottom:0; }.sam-project-name { color:var(--sam-text); font-weight:600; }.sam-project-path { color:var(--sam-muted); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.sam-empty-row { padding:22px 2px; color:var(--sam-muted); }
+.sam-recent { margin-top:22px; padding:20px 22px 10px; }.sam-recent-head { padding-bottom:16px; border-bottom:1px solid var(--sam-line); }.sam-project-row { padding:16px 2px; border-bottom:1px solid var(--sam-line-soft); }.sam-project-row:last-child { border-bottom:0; }.sam-project-name { max-width:100%; color:var(--sam-text); font-weight:600; overflow-wrap:anywhere; }.sam-project-path { max-width:100%; color:var(--sam-muted); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.sam-empty-row { padding:22px 2px; color:var(--sam-muted); }
 .q-field__label,.q-field__native,.q-field__input,.q-select__dropdown-icon,.q-select .q-field__native span,.q-menu .q-item { color:var(--sam-text)!important; }.q-menu { background:var(--sam-panel)!important; color:var(--sam-text)!important; }.q-field--outlined .q-field__control:before { border-color:#456176!important; }.q-field--outlined .q-field__control:hover:before { border-color:var(--sam-accent)!important; }.q-toggle__label,.q-checkbox__label,.q-radio__label { color:var(--sam-text); }.q-btn { text-transform:none; letter-spacing:0; }
 @media (max-width:820px) { .sam-sidebar { width:58px; min-width:58px; padding:24px 5px; }.sam-wordmark { margin:0 0 32px; justify-content:center; }.sam-wordmark-text { display:none; }.sam-nav { min-width:48px; padding:0; justify-content:center; font-size:0; }.sam-nav .q-btn__content { font-size:0; }.sam-nav .q-icon { margin:0; font-size:21px!important; }.sam-nav-active,.sam-nav-child,.sam-nav-child.sam-nav-active { padding-left:0; }.sam-nav-active { border-left-width:2px; }.sam-nav-folder .on-right { display:none; }.sam-sidebar-footer { display:none; }.sam-page { padding:30px 18px 48px; }.sam-page-title { font-size:29px; }.sam-dropzone { min-height:320px; } }
+@media (max-width:600px) { .sam-project-row { flex-wrap:wrap!important; row-gap:6px; }.sam-project-row > .sam-project-text { flex:1 1 calc(100% - 48px)!important; }.sam-project-path { white-space:normal; overflow-wrap:anywhere; }.sam-project-row > .sam-project-date { margin-left:46px; }.sam-project-row > .q-btn { margin-left:auto; } }
 </style>
 """
 
@@ -139,7 +154,11 @@ def render_page(
     """Render the common navigation shell around a page's functional content."""
     from samcloud.app.state import state
 
-    project_open = state.active_project_directory is not None and state.active_project() is not None
+    project = state.active_project() if state.active_project_directory is not None else None
+    project_open = project is not None
+    scan = is_scan(project)
+    if scan and current_path in _NOT_FOR_SCANS:
+        content = _render_not_for_scans
     ui.add_head_html(_STYLE)
     ui.colors(primary="#26b7ef", positive="#4bc692", negative="#ef6b73")
     ui.dark_mode(value=True)
@@ -147,7 +166,7 @@ def render_page(
         with ui.element("aside").classes("sam-sidebar column"):
             ui.html('<div class="sam-wordmark"><img class="sam-wordmark-logo" src="/assets-static/samcloud-logo-96.png" alt="SAMcloud logo"><span class="sam-wordmark-text"><strong>SAM</strong>cloud</span></div>')
             project_directory = state.active_project_directory if project_open else None
-            for label, path, icon in _visible_navigation(project_open, project_directory):
+            for label, path, icon in _visible_navigation(project_open, project_directory, scan=scan):
                 reason = _navigation_disabled_reason(path, project_directory)
                 if reason is None and path in _NAVIGATION_CHILDREN:
                     _nav_folder(label, path, icon, current_path)

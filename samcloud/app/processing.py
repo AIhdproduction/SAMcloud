@@ -16,6 +16,7 @@ from samcloud.acquisition.recordings import is_combined, recording_argument
 from samcloud.acquisition.scan import is_scan, pye57_missing
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app import splat_jobs
+from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import catalogue, t
 from samcloud.classification.custom import project_classes_path
 from samcloud.colmap.depth_prior import project_depth_model
@@ -118,6 +119,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.job_running"))
+        splat_jobs.require_no_run(project_directory)
         project = self._state.projects.load(project_directory)
         if not (project_directory / "control_points" / "detections.json").is_file():
             raise ValueError(t("processing.error.detections_missing"))
@@ -159,6 +161,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
 
         project = self._state.projects.load(project_directory)
@@ -210,6 +213,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.job_still_running"))
+        splat_jobs.require_no_run(project_directory)
 
         project = self._state.projects.load(project_directory)
         classified = project_directory / "products" / "classified" / "classified.ply"
@@ -295,6 +299,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
         if load_manifest(project_directory) is None:
             raise ValueError(t("processing.error.no_cache"))
@@ -323,6 +328,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
         if not reclassification_available(project_directory):
             raise ValueError(t("processing.error.dense_not_kept"))
@@ -354,6 +360,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
         project = self._state.projects.load(project_directory)
         if project.get("workflow", {}).get("control_points") != "waiting":
@@ -364,7 +371,10 @@ class ProcessingManager:
         minimum_points = int(settings.get("min_points", 3))
         minimum_observations = int(settings.get("min_observations_per_point", 2))
         control_points = project_directory / "control_points"
-        points = read_control_points(control_points / "control_points.csv")
+        try:
+            points = read_control_points(control_points / "control_points.csv")
+        except ValueError as error:
+            raise ValueError(control_point_error_text(error)) from error
         detections = load_detections(control_points / "detections.json")
         observations = load_observations(control_points / "observations.json")
         usable = sum(

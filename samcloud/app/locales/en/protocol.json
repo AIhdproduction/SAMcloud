@@ -15,7 +15,7 @@
   "densify": "Dense point cloud",
   "refine": "Geometry refinement",
   "classification": "Classification",
-  "refinement": "Improve and filter (step 6)",
+  "refinement": "Improve and filter",
   "products": "Products",
   "runtimes": "Runtimes",
   "appendix": "Appendix"

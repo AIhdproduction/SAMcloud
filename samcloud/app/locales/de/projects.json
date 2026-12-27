@@ -3,7 +3,7 @@
     "keep_control_point_inputs": "Passpunkte später neu optimieren können",
     "keep_classification_inputs": "Klassifizierung später neu rechnen können",
     "keep_refinement_inputs": "Geometrie-Verfeinerung später neu rechnen können",
-    "keep_processing_cache": "Schritt 6 (Verbessern & filtern) später schnell neu rechnen können – behält Tiefenkarten, SAM-Bilder und geschätzte Tiefe (braucht viel Speicher)"
+    "keep_processing_cache": "Verbessern & filtern später schnell neu rechnen können – behält Tiefenkarten, SAM-Bilder und geschätzte Tiefe (braucht viel Speicher)"
   },
   "engine": {
     "sam3": "SAM3 – Klassen anpassbar und erweiterbar (Standard)",
@@ -31,7 +31,8 @@
     "flurseg_summary": "Boden, versiegelte Fläche (Strasse, Gehweg, Markierung → road), Randstein, niedrige Vegetation, Baum, Gebäude, Fahrzeug, Baustelle (→ construction machinery), Schachtdeckel (→ manhole); alles andere → unknown",
     "flurseg_note": "FlurSeg ist etwa 15× schneller als SAM3, die Klassen sind aber durch das Training fest und nicht anpassbar: {summary}.",
     "title": "Klassen anpassen (SAM3)",
-    "hint": "Prompts sind englische Begriffe, mit Komma getrennt. Die Standardklassen bleiben erhalten (Schritt 6 und die Geometrie-Regeln nutzen sie), eigene Klassen werden hinten angehängt und bekommen LAS-Codes ab 64.",
+    "hint": "Prompts sind englische Begriffe, mit Komma getrennt. Die Standardklassen bleiben erhalten („Verbessern & filtern“ und die Geometrie-Regeln nutzen sie), eigene Klassen werden hinten angehängt und bekommen LAS-Codes ab 64.",
+    "hint_scan": "Prompts sind englische Begriffe, mit Komma getrennt. Die Standardklassen bleiben erhalten (die Geometrie-Regeln nutzen sie), eigene Klassen werden hinten angehängt und bekommen LAS-Codes ab 64.",
     "custom_classes": "Eigene Klassen",
     "add": "Klasse hinzufügen",
     "name": "Name (englisch)",

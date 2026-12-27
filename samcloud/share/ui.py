@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from nicegui import run, ui
 
+from samcloud.acquisition.scan import is_scan
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.core.project_manager import ProjectManager
 from samcloud.share import credentials as creds
@@ -554,7 +555,7 @@ def _has_link(project_dir: Path, kind: ShareKind) -> bool:
 
 
 def render_share_button(project_dir: Path | None, project: dict[str, Any] | None) -> ui.button | None:
-    """"Teilen (QR)" button: disabled with a tooltip until step 6 is done; opens setup or share dialog."""
+    """"Teilen (QR)" button: disabled with a tooltip until the point cloud is finished; opens setup or share dialog."""
     if project_dir is None:
         return None
     available = share_available(project_dir, project) or _has_link(project_dir, POINTCLOUD)
@@ -562,7 +563,7 @@ def render_share_button(project_dir: Path | None, project: dict[str, Any] | None
     if not available:
         button.props("disable")
         with button:
-            ui.tooltip(t("share.unavailable"))
+            ui.tooltip(t("share.unavailable_scan" if is_scan(project) else "share.unavailable"))
         return button
     _open_on_click(button, project_dir, POINTCLOUD)
     return button

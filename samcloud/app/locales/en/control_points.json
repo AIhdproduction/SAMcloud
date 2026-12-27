@@ -1,6 +1,15 @@
 {
   "page_title": "Control points",
   "no_project": "Open a project before managing control points.",
+  "file_error": {
+    "encoding": "The file cannot be read as text. Save it as CSV in UTF-8.",
+    "empty": "The file contains no points.",
+    "missing_columns": "Missing columns: {columns}. Expected are name, x, y and z.",
+    "duplicate_columns": "Columns that appear more than once: {columns}. Each of name, x, y, z and role may appear only once.",
+    "too_many_values": "Point “{point}”, line {line}: more values than columns.",
+    "coordinate": "Point “{point}”, line {line}: the coordinate {column} is missing or not a valid number (read: “{value}”).",
+    "role": "Point “{point}”, line {line}: unknown role “{value}”. Allowed are pass and control."
+  },
   "coordinates": {
     "title": "Control point coordinates",
     "hint": "Import name, x, y, z coordinates. The default is Swiss LV95 + LN02.",
@@ -90,7 +99,8 @@
     "camera_list": "Camera list per image",
     "create": "Create report (PDF)",
     "missing_control_points": "Control-point evaluation is missing",
-    "missing_step6": "Step 6 (Refine & filter) is not finished",
+    "missing_step6": "\"Improve & filter\" is not finished",
+    "missing_step6_scan": "\"Prepare point cloud & images\" is not finished",
     "phase_collect": "Collecting data",
     "phase_charts": "Creating charts",
     "phase_pdf": "Generating PDF",

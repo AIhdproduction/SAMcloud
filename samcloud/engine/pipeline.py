@@ -3785,7 +3785,7 @@ def _refine_from_cache(
     project_directory = outdir.parent
     manifest = load_manifest(project_directory)
     if manifest is None:
-        sys.exit("No usable processing cache: enable 'Schritt 6 schnell neu rechnen' and process the project once.")
+        sys.exit("No usable processing cache: enable 'Allow fast re-runs of improve & filter later' and process the project once.")
     if manifest.get("class_set") != args.class_set:
         sys.exit(f"The processing cache was made with class set {manifest.get('class_set')}, not {args.class_set}.")
     stale = stale_cache_reason(project_directory)
@@ -4428,6 +4428,11 @@ def main():
     if args.control_points_mode == "automatic" and not (control_points_dir / "control_points.csv").is_file():
         print("Automatic control points skipped: control_points/control_points.csv is missing.")
         args.control_points_mode = "none"
+    if args.control_points_mode == "automatic":  # an unusable file stops the run now, not after the alignment
+        try:
+            read_control_points(control_points_dir / "control_points.csv")
+        except ValueError as error:
+            raise SystemExit(f"control_points/control_points.csv: {error}") from error
     classified_output = (
         Path(args.classified_output).resolve()
         if args.classified_output
@@ -5323,14 +5328,18 @@ RUN_LOCK = "pipeline_run.lock"  # in products
 def _only_complete_run(args):
     """One complete run per project: a second one would empty the working folder of the first.
 
-    The system releases the lock when its process ends, also by a crash. Continuing a run never asks for it.
+    The system releases the lock when its process ends, also by a crash. Continuing a run never asks for it, it only
+    records its process for the app.
     """
+    from samcloud.core.processes import pid_reused, record_run
+
     if (args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification
             or args.resume_dense_stereo):
+        record_run(Path(args.outdir), "refinement" if args.refine_from_cache else "classification"
+                   if args.reclassify or args.resume_classification else "dense_cloud")
         yield
         return
     from samcloud.assistant.history import _try_lock, _unlock
-    from samcloud.core.processes import pid_reused
     from samcloud.dxf.job_runner import is_process_alive
 
     path = Path(args.outdir).resolve() / RUN_LOCK
