@@ -281,3 +281,19 @@ def test_curb_vertex_rule_is_as_strict_as_before_without_a_height_knee():
     assert _curb_rules([(0, 0, 0.1), (1, 0, 0.0), (2, 0, 0.1)]) == (True, True)
     assert _curb_rules([(0, 0, 0.1), (1, 0, 0.1), (1.03, 0, 0.0), (2, 0, 0.0)]) == (True, False)  # a bend never closer than 5 cm
     assert _curb_rules([(0, 0, 0.1), (1, 0, 0.0), (1.5, 0, 0.05), (2, 0, 0.1)]) == (False, True)  # the vertex on the slope beside it
+
+
+def test_a_drop_no_curb_can_have_is_no_curb_step():
+    from samcloud.outdoor_model.civil import snap_curb_to_surface
+
+    axis = np.array([(0.0, 0.0, 0.12), (8.0, 0.0, 0.12)])
+
+    def surface(xy):  # a 12 cm curb, from 5 m on the ground falls 1.1 m behind it
+        low = np.where(xy[:, 0] > 5.0, -0.98, 0.0)
+        return np.where(xy[:, 1] >= 0.0, 0.12, low)
+
+    cfg = c.load_drone_config()
+    out = snap_curb_to_surface(axis, -1, 0.3, cfg["curb"], surface, None, LineString(axis[:, :2]), cfg["terrain"]["step"])
+    step = out["axis"][:, 2] - out["axis_foot"]
+    assert step.max() == pytest.approx(0.12) and step[out["axis"][:, 0] > 5.3].max() == 0.0
+    assert out["gutter_axis"] is None or out["gutter_axis"][:, 0].max() <= 5.3

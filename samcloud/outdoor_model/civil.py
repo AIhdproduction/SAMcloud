@@ -744,7 +744,8 @@ def snap_curb_to_surface(
     (upper side at a step) exactly on that step line (the outline point nearest to the axis, else the axis); the road
     side is the lower side. The gutter strip is sampled per station at its curb-side edge (just beyond the step) and at
     its outer edge, so its top coincides with the TIN everywhere. A gutter exists only where W1's step exists, the road
-    side really is pavement (road/sidewalk polygon on the strip) and the curb is not flush.
+    side really is pavement (road/sidewalk polygon on the strip) and the curb is not flush. Where the surface drops by more
+    than ``max_reveal_m`` (a wall or a bank beside the curb) the curb gets no step.
     Returns ``None`` when the surface does not cover the curb.
     """
     steps = steps or {}
@@ -810,6 +811,9 @@ def snap_curb_to_surface(
             hit |= shapely.distance(shapely.points(sxy + side * snrm * (hw + offset)), pavement) <= 0.02
         on_pavement = float(np.mean(hit)) >= 0.5
     plausible = float(np.median(reveal_d)) <= float(cc.get("max_reveal_m", 0.35))
+    too_high = reveal_d > float(cc.get("max_reveal_m", 0.35))  # the TIN drops at a wall or a bank there: no curb face, no gutter
+    raw_in = np.where(too_high, np.nan, raw_in)
+    foot_d = np.where(too_high, top_d, z_in)
     at_vertices = lambda z: np.interp(cum, at, z)  # noqa: E731
     # a gutter stone is only built on a calm road surface: where the TIN across / along the strip is not (nearly) planar
     # (ramps, stair-like steps, manhole rings) no flat-topped draped slab can lie on it, so those stretches get none
@@ -817,10 +821,10 @@ def snap_curb_to_surface(
     if on_pavement and plausible and not flush and step_built:
         run = _calm_gutter_run(surface, sxy, snrm, stations, line_xy, top_d, raw_in, raw_out, inner_off, side, hw, gw, base, cc)
     gutter_axis = None if run is None else np.column_stack([sxy[run[0]:run[1] + 1], z_in[run[0]:run[1] + 1]])
-    table = np.column_stack([sxy, top_d, z_in])
+    table = np.column_stack([sxy, top_d, foot_d])
     table = table[thin_collinear_indices(table, float(cc.get("dp_tolerance_m", 0.015)), z_tolerance=0.01)]
     # top / foot per input vertex (callers that keep the vertex count); axis / axis_foot also where the heights bend
-    return {"top": at_vertices(top_d), "foot": at_vertices(z_in), "axis": table[:, :3], "axis_foot": table[:, 3], "side": side, "flush": flush,
+    return {"top": at_vertices(top_d), "foot": at_vertices(foot_d), "axis": table[:, :3], "axis_foot": table[:, 3], "side": side, "flush": flush,
             "gutter": run is not None, "on_pavement": bool(on_pavement), "step_built": step_built,
             "calm": run is not None, "reveal": float(np.median(reveal_d)),
             "gutter_axis": gutter_axis, "gutter_z_outer": None if run is None else z_out[run[0]:run[1] + 1]}
