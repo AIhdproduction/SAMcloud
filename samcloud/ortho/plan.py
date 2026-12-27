@@ -75,7 +75,7 @@ from samcloud.ortho.vector.upper_cabinets import UpperCabinetSettings, detect_up
 from samcloud.bim.furniture_footprint import TightFootprintSettings, instance_point_sets
 from samcloud.ortho.vector.upper_points import UpperPointSettings, detect_upper_cabinets_from_points, load_class_points, measured_z_band
 from samcloud.bim.depth_evidence.plan_use import PlanDepth, open_plan_depth, plan_depth_fingerprint
-from samcloud.ortho.vector.room_names import RoomNameSettings, kitchens_are_no_bathrooms, name_halls, name_rooms, room_label_text, tag_for_name
+from samcloud.ortho.vector.room_names import RoomNameSettings, fixtures_in_one_room, kitchens_are_no_bathrooms, name_halls, name_rooms, room_label_text, tag_for_name
 from samcloud.ortho.vector.builtin_fronts import BuiltinFrontSettings, _absorb_einb, _absorb_furniture, _strip_label, resolve_builtin_fronts, tall_furniture_mask
 from samcloud.ortho.vector.niche import NicheSettings, content_mask, resolve_recessed_niches
 from samcloud.ortho.vector.wardrobe_fronts import WardrobeFrontSettings, add_wardrobe_fronts
@@ -1661,8 +1661,10 @@ def _generate_indoor_clean_plan(
         ), default={}, layers=output_layers))
 
     report_progress(progress, 0.72, "Labelling enclosed room areas")
-    tagged_points = _collect_room_tags(output_layers, units_per_metre)
+    fixture_footprints: dict[int, Polygon] = {}
+    tagged_points = _collect_room_tags(output_layers, units_per_metre, fixture_footprints)
     if scan is not None:
+        tagged_points = fixtures_in_one_room(sorted_rooms, tagged_points, fixture_footprints, units_per_metre)
         tagged_points = kitchens_are_no_bathrooms(sorted_rooms, tagged_points, units_per_metre, plan_settings.indoor_room_names)
     room_names = name_rooms(sorted_rooms, tagged_points, units_per_metre, plan_settings.indoor_room_names)
     room_names = name_halls(sorted_rooms, room_names, [(opening.center, opening.axis_angle) for opening in openings if opening.kind in {"DOOR", "passage"}], units_per_metre, plan_settings.indoor_room_names)
@@ -3776,9 +3778,10 @@ def _kitchen_runs(einb: list[dict[str, Any]]) -> list[Polygon]:
     return runs
 
 
-def _collect_room_tags(layers: dict[str, list[dict[str, Any]]], units_per_metre: float) -> list[tuple[tuple[float, float], str]]:
-    """Semantic fixture / furniture tags with a position inside the room they stand in."""
+def _collect_room_tags(layers: dict[str, list[dict[str, Any]]], units_per_metre: float, footprints: dict[int, Polygon] | None = None) -> list[tuple[tuple[float, float], str]]:
+    """Semantic fixture / furniture tags with a position inside the room they stand in; ``footprints`` gets their outlines by index."""
     tagged: list[tuple[tuple[float, float], str]] = []
+    footprints = {} if footprints is None else footprints
     for name in ("P-SANI", "A-EINB", "A-FURN"):
         for entity in layers.get(name, []):
             if entity.get("type") == "insert":
@@ -3786,11 +3789,13 @@ def _collect_room_tags(layers: dict[str, list[dict[str, Any]]], units_per_metre:
                 footprint = _insert_footprint(entity)
                 if tag and footprint is not None:
                     centre = footprint.centroid
+                    footprints[len(tagged)] = footprint
                     tagged.append(((float(centre.x), float(centre.y)), tag))
             elif entity.get("type") == "polyline" and entity.get("closed") and len(entity.get("points", [])) >= 3:
                 label = entity.get("_label") or ("Küche" if entity.get("_einb_kind") in {"fine_kitchen", "island"} else None)
                 tag = tag_for_name(str(label)) if label else None
                 if tag:
+                    footprints[len(tagged)] = Polygon(entity["points"]).buffer(0)
                     centre = Polygon(entity["points"]).centroid
                     tagged.append(((float(centre.x), float(centre.y)), tag))
             elif entity.get("type") == "text" and name == "A-EINB":
