@@ -84,3 +84,34 @@ def test_outside_and_tiny_openings_are_rejected():
 
     assert not openings
     assert any("area" in item.reason or "outside facade" in item.reason for item in qa)
+
+
+def _wall_pieces(*pieces):
+    """One wall per (x0, x1, y); x0 > x1 faces the other way."""
+    vertices = np.array([corner for x0, x1, y in pieces for corner in ((x0, y, 0), (x1, y, 0), (x1, y, 3), (x0, y, 3))], float)
+    faces = np.array([face for n in range(0, len(vertices), 4) for face in ((n, n + 1, n + 2), (n, n + 2, n + 3))])
+    return BuildingModel(11, "2.2", vertices, faces, np.ones(len(faces), np.uint8), "ok")
+
+
+def _found(model, *patches):
+    return detect_building_openings(_points(*patches), model, [], dtm_sampler=lambda x, y: 0.0)
+
+
+def test_a_window_seen_on_two_parallel_wall_pieces_is_one():
+    openings, qa = _found(_wall_pieces((0, 6, 0.0), (3, 10, 0.12)), _patch(3.5, 5.5, 1, 2, WINDOW), _patch(1, 2, 1, 2, WINDOW), _patch(7, 8, 1, 2, WINDOW))
+
+    assert len(openings) == 3  # the shared one once, the neighbours on either piece stay
+    assert [item.reason for item in qa] == ["same opening on a parallel wall"]
+
+
+def test_windows_in_opposite_walls_both_stay():
+    for pieces in (((0, 6, 0.0), (6, 0, 0.4)), ((0, 6, 0.0), (0, 6, 0.4))):  # facing apart, or a step back
+        openings, _qa = _found(_wall_pieces(*pieces), _patch(3, 4, 1, 2, WINDOW))
+
+        assert len(openings) == 2
+
+
+def test_the_windows_seen_on_both_faces_of_a_sliver_stay_on_one_wall():
+    openings, _qa = _found(_wall_pieces((0, 6, 0.0), (6, 0, 0.12)), _patch(1, 2, 1, 2, WINDOW), _patch(3, 4, 1, 2, WINDOW))
+
+    assert len(openings) == 2 and len({item.facade_index for item in openings}) == 1
