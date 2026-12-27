@@ -643,6 +643,10 @@ def test_a_small_room_behind_a_door_does_not_hang_on_the_hall() -> None:
     assert len(rooms(1.5, door=False, window=True)) == 1  # the space behind an inner window alone is no proof
     assert len(rooms(1.5, slit=0.6)) == 1  # one walks around the wall
     assert len(rooms(0.6)) == 1  # a cupboard
+    # two strips side by side on the same side of a wide door, only a slit apart at the end of the wall between them: no door leads from one to the other
+    walls = [box(0.0, 0.0, 0.2, 0.4), box(0.0, 1.9, 0.2, 2.2), box(0.35, 1.05, 4.0, 1.15), box(0.2, 2.2, 4.0, 2.4), box(0.2, -0.2, 4.0, 0.0)]
+    strips = box(0.2, 0.0, 4.0, 2.2).difference(unary_union(walls))
+    assert len(split_rooms_at_walls([strips], walls, [box(0.0, 0.4, 0.2, 1.9)], 1.0, replace(PlanPolishSettings(), room_slit_m=0.24))) == 1
 
 
 def test_a_narrow_slot_between_two_wall_bodies_closes_the_wall_cell() -> None:

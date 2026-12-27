@@ -214,6 +214,14 @@ def close_corner_slits(walls: Any, width: float) -> Any:
 ROOM_BEHIND_DOOR_M = 0.8  # a room behind a door is at least this wide everywhere it counts, a cupboard is not
 
 
+def _both_sides(slab: Polygon, reach: float) -> tuple[Any, Any]:
+    """The places in front of and behind the middle of a door (its long sides are the wall faces)."""
+    corners = np.asarray(slab.minimum_rotated_rectangle.exterior.coords)[:4]
+    if np.linalg.norm(corners[1] - corners[0]) < np.linalg.norm(corners[2] - corners[1]):
+        corners = np.roll(corners, -1, axis=0)
+    return Point((corners[0] + corners[1]) / 2.0).buffer(reach), Point((corners[2] + corners[3]) / 2.0).buffer(reach)
+
+
 def split_rooms_at_walls(rooms: list[Polygon], wall_bodies: Iterable[Polygon], doors: Iterable[Any], units_per_metre: float, settings: PlanPolishSettings,
                          windows: Iterable[Any] = ()) -> list[Polygon]:
     """``rooms``; one that walls, doors (``doors``, ``windows``: their slabs) and slits of at most ``room_slit_m`` part into two or
@@ -226,14 +234,14 @@ def split_rooms_at_walls(rooms: list[Polygon], wall_bodies: Iterable[Polygon], d
         return rooms
     doors = list(doors)
     closed = close_corner_slits(unary_union([*bodies, *doors, *windows]), settings.room_slit_m * upm)
-    reaches = [door.buffer(0.05 * upm, join_style=2) for door in doors]
+    ways = [_both_sides(door, 0.10 * upm) for door in doors]
     output: list[Polygon] = []
     for room in rooms:
         pieces = [piece for piece in _parts(room.difference(closed)) if isinstance(piece, Polygon)]
         own = [piece for piece in pieces if piece.area >= settings.room_min_area_m2 * upm * upm]
         if sum(piece.area > settings.wall_crack_cell_max_m2 * upm * upm for piece in pieces) < 2:
             roomy = [piece for piece in own if not piece.buffer(-ROOM_BEHIND_DOOR_M / 2 * upm).is_empty]  # no cupboard, no reveal
-            behind = [index for reach in reaches if len(sides := [index for index, piece in enumerate(roomy) if piece.intersects(reach)]) > 1 for index in sides]
+            behind = {index for way in ways if len(sides := {next((index for index, piece in enumerate(roomy) if piece.intersects(end)), -1) for end in way} - {-1}) > 1 for index in sides}
             own = [piece for index, piece in enumerate(roomy) if index in behind]
             if not own:
                 output.append(room)
