@@ -397,13 +397,14 @@ class ProgressEstimator:
         if stage is not None and total > 0:
             stage.done_fraction = max(stage.done_fraction, min(1.0, done / total))
 
-    def finish_stage(self, *, learn: bool = True) -> None:
+    def finish_stage(self, *, learn: bool = True, seconds: float | None = None) -> None:
+        """``seconds``: what the result needed, when an earlier run did a part of it."""
         stage = self.current
         if stage is None:
             return
         stage.status, stage.done_fraction, stage.finished_at = "done", 1.0, self.clock()
         if learn and stage.started_at is not None:
-            self.rates.update(stage.name, stage.finished_at - stage.started_at, stage.units)
+            self.rates.update(stage.name, seconds or stage.finished_at - stage.started_at, stage.units)
 
     def fail_stage(self) -> None:
         """End the running optional stage as failed; its time teaches nothing and the run goes on."""

@@ -174,9 +174,33 @@ def cloud_file(project_dir: Path) -> Path:
 
 
 def viewer_cloud_file(project_dir: Path) -> Path:
-    """The cloud the point cloud viewer shows."""
-    classified = Path(project_dir) / "products" / "classified" / "classified.ply"
-    return classified if classified.is_file() else cloud_file(project_dir)
+    """The cloud the point cloud viewer shows; the dense one when the classified one belongs to other cameras or is broken."""
+    problem = classified_problem(project_dir)
+    return classified_file(project_dir) if problem in (None, NO_CLASSES) else cloud_file(project_dir)
+
+
+NO_CLASSES = "the classified cloud has no classes"
+
+
+def classified_file(project_dir: Path) -> Path:
+    return Path(project_dir) / "products" / "classified" / "classified.ply"
+
+
+def classified_problem(project_dir: Path) -> str | None:
+    """Why the classified cloud cannot be used, None when it can."""
+    from samcloud.engine.geometry.outdoor_cleanup.cli import _parse_header
+
+    path = classified_file(project_dir)
+    if not path.is_file():
+        return "the project has no classified cloud"
+    if is_outdated(path.parents[1], "classified"):
+        return "the classified cloud belongs to an older alignment than the cameras"
+    try:
+        with path.open("rb") as file:
+            dtype, count, *_ = _parse_header(file.read(65536))
+    except (OSError, ValueError) as error:
+        return f"the classified cloud cannot be read ({error})"
+    return None if count and "scalar_class" in (dtype.names or ()) else NO_CLASSES
 
 
 def read_xyz(path: Path) -> np.ndarray:
@@ -196,13 +220,9 @@ def read_floor(project_dir: Path, own: bool) -> tuple[np.ndarray, np.ndarray] | 
     from samcloud.classification.custom import class_name, cloud_classes
     from samcloud.engine.geometry.outdoor_cleanup.cli import read_ply
 
-    products = Path(project_dir) / "products"
-    path = products / "classified" / "classified.ply"
-    if own or not path.is_file() or is_outdated(products, "classified"):
+    if own or classified_problem(project_dir):
         return None
-    vertex = read_ply(path)[0]
-    if "scalar_class" not in vertex.dtype.names:
-        return None
+    vertex = read_ply(classified_file(project_dir))[0]
     entries = cloud_classes(project_dir)["indoor" if is_indoor(load_project(project_dir)) else "outdoor"]
     names = ["", *(class_name(entry) for entry in entries)]
     walked = vertex[np.isin(vertex["scalar_class"], [n for n, name in enumerate(names) if name in WALKED_ON])]

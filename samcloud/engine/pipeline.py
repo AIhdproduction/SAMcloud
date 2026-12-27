@@ -245,46 +245,72 @@ def _note_outdated_splat(args) -> None:
         print(f"WARNING: The existing splat could not be checked: {error}")
 
 
-def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) -> None:
-    """Gaussian splat right after the dense cloud, as a process of its own. Whatever happens there, the run goes on."""
-    _note_outdated_splat(args)
+def _has_current_splat(args) -> bool:
+    """A finished splat that a run on the same dense cloud keeps."""
+    from samcloud.splat.meta import load_splat_meta
+
     try:
-        if not _splat_requested(args):
-            return
+        shown = load_splat_meta(Path(args.outdir).resolve().parent)
+    except (AttributeError, OSError, TypeError):
+        return False
+    return shown is not None and shown["outdated_reason"] != "source"
+
+
+def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, dense_dir: Path | None = None) -> None:
+    """Gaussian splat of the finished cloud, before the exports, as a process of its own. Whatever happens there, the run
+    goes on. A splat that still fits gets only the eye level and start views of the new classes."""
+    if not getattr(args, "outdir", None):
+        return
+    _note_outdated_splat(args)
+    mirrors = Path(dense_dir or "") / "sam_mirror"
+    try:
         from samcloud.splat.meta import made_with_another_trainer
 
-        if made_with_another_trainer(Path(args.outdir).resolve().parent):
+        project = Path(args.outdir).resolve().parent
+        requested = _splat_requested(args)
+        if requested and made_with_another_trainer(project):
             print("The existing splat stays: it was made with another trainer. Compute it again in the app to replace it.")
+            requested = False
+        if not requested:
+            _splat_floor_stage(args, summary)
             return
         if progress:
             progress.begin("splat")
-            progress.update(84, "Creating splat")
-        started = time.perf_counter()
-        result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(Path(args.outdir).resolve().parent)],
+            progress.update(98, "Creating splat")
+        estimator, before = progress.estimator if progress else None, _splat_meta(args).get("created_at")
+        result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(project), "--keep-current",
+                      *(["--mirror-masks", str(mirrors)] if mirrors.is_dir() else [])],
                      summary=summary, stage="Splat", allow_failure=True, cwd=PROJECT_ROOT)
-        ok = result.returncode == 0
-        summary.settings["splat"] = "completed" if ok else "failed"
+        ok, made = result.returncode == 0, _splat_meta(args)
+        kept = ok and made.get("created_at") == before
+        summary.settings["splat"] = "kept" if kept else "completed" if ok else "failed"
         if not ok:
             print("WARNING: The splat was not created; the point cloud is not affected (see products/splat/splat_status.json).")
-            if progress and progress.estimator is not None:
-                progress.estimator.fail_stage()
-        elif progress and progress.estimator is not None and time.perf_counter() - started < .8 * _splat_seconds(args):
-            progress.estimator.set_units("splat", 0)  # finished steps were taken over: this time teaches nothing
+            if estimator is not None:
+                estimator.fail_stage()
+        elif estimator is not None:  # its own time counts the steps an earlier attempt finished; a kept one teaches nothing
+            estimator.finish_stage(learn=not kept, seconds=made.get("total_s"))
     except Exception as error:  # noqa: BLE001 - optional step
         print(f"WARNING: The splat step could not run: {error}")
         if isinstance(getattr(summary, "settings", None), dict):
             summary.settings["splat"] = "failed"
+    finally:  # kept for this step only; those of a processing cache stay with it
+        try:
+            if mirrors.is_dir() and mirrors.resolve().parent.parent == Path(args.outdir).resolve():
+                remove_generated(mirrors, mirrors.parent.parent)
+        except (AttributeError, OSError, TypeError, ValueError) as error:
+            print(f"WARNING: The mirror masks could not be removed: {error}")
 
 
 def _splat_floor_stage(args, summary: RunSummary) -> None:
-    """The splat is made before the classification, which knows the floor: eye level and start views follow it afterwards."""
+    """A splat that is not computed in this run (step off, other trainer): eye level and start views follow the new classes."""
     try:
         project = Path(args.outdir).resolve().parent
         if not (project / "products" / "splat" / "splat_meta.json").is_file():
             return
         from samcloud.splat.meta import load_splat_meta
 
-        if (load_splat_meta(project) or {"outdated_reason": "source"})["outdated_reason"] == "source":
+        if load_splat_meta(project) is None or not _has_current_splat(args):
             return
         result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(project), "--start-views"],
                      summary=summary, stage="Splat floor", allow_failure=True, cwd=PROJECT_ROOT)
@@ -294,13 +320,13 @@ def _splat_floor_stage(args, summary: RunSummary) -> None:
         print(f"WARNING: The eye level of the splat could not be renewed: {error}")
 
 
-def _splat_seconds(args) -> float:
-    """Computing time of the finished splat, 0 when unknown."""
+def _splat_meta(args) -> dict:
+    """What the finished splat says about itself, empty without one."""
     try:
-        path = Path(args.outdir).resolve() / "splat" / "splat_meta.json"
-        return float(json.loads(path.read_text(encoding="utf-8"))["total_s"])
-    except (OSError, ValueError, TypeError, KeyError):
-        return 0.0
+        stored = json.loads((Path(args.outdir).resolve() / "splat" / "splat_meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
 
 
 def _siftgpu_chosen(args, features_config: dict) -> bool:
@@ -420,8 +446,6 @@ def _build_estimator(
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
                                               num_iterations=iterations, geometric_consistency=geometric)),
                  ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
-        if _splat_requested(args):
-            plan.append(("splat", num_images))
         flurseg = _classification_engine(args) == "flurseg"
         plan.append(("classification", num_images if flurseg else
                      classification_units(num_images, _photo_size(args, size) if resume else size, capture_type,
@@ -442,6 +466,9 @@ def _build_estimator(
             plan.append(("superpoint_vote", num_images))
         if args.geometry_refinement == "1":
             plan.append(("geometry_refinement", num_images))
+        same_cloud = getattr(args, "resume_classification", False) or getattr(args, "reclassify", False)
+        if _splat_requested(args) and not (same_cloud and _has_current_splat(args)):
+            plan.append(("splat", num_images))
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
                         classifier=_classification_engine(args),
@@ -3541,7 +3568,7 @@ def _refine_after_classification(
         return
     if (dense_dir.parent.parent / "project.samcloud.yml").is_file():
         for generated in (labels_dir, dense_dir / "depth_prior", dense_dir / "depth_normals",
-                          dense_dir / "sam_mirror"):
+                          *(() if _splat_requested(args) else (dense_dir / "sam_mirror",))):  # else _splat_stage removes it
             if generated.exists():
                 remove_generated(generated, dense_dir.parent)
     if _window_filter_settings(args, summary, report_dir) is None:
@@ -4000,6 +4027,8 @@ def _refine_from_cache(
             plan.append(("superpoint_vote", views))
         if geometry_enabled:
             plan.append(("geometry_refinement", views))
+        if _splat_requested(args) and not _has_current_splat(args):
+            plan.append(("splat", views))
         progress.estimator = ProgressEstimator(
             plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json",
                             profile=getattr(args, "capture_type", None),
@@ -4196,7 +4225,6 @@ def _classify_and_finish(
     classified_output.parent.mkdir(parents=True, exist_ok=True)
     _ensure_if_compressed(dense_dir / "fused.ply")
     _ensure_if_compressed(dense_dir / "fused.ply.vis")
-    _splat_stage(args, summary, progress)
     if progress:
         progress.begin("classification")
     classify_command = [sys.executable, str(classify_script), "--dense-dir", str(dense_dir),
@@ -4362,7 +4390,7 @@ def _finish_classification(
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
-    _splat_floor_stage(args, summary)
+    _splat_stage(args, summary, progress, dense_dir)
     if args.skip_export:
         if progress:
             progress.finish()
@@ -5232,7 +5260,6 @@ def main():
     classified_output.parent.mkdir(parents=True, exist_ok=True)
     _ensure_if_compressed(dense_dir / "fused.ply")
     _ensure_if_compressed(dense_dir / "fused.ply.vis")
-    _splat_stage(args, summary, progress)
     if progress:
         progress.begin("classification")
         progress.update(87, "Classifying point cloud")
@@ -5318,7 +5345,7 @@ def main():
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
-    _splat_floor_stage(args, summary)
+    _splat_stage(args, summary, progress, dense_dir)
     if args.skip_export:
         if progress:
             progress.finish()

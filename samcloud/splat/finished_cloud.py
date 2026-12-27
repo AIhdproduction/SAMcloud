@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Start points from the classified, refined and filtered cloud (experiment, ``settings.splat.start_cloud: finished``).
+"""Start points from the classified, refined and filtered cloud (the default; ``settings.splat.start_cloud: dense`` turns it off).
 
 The finished cloud has filled walls and ceilings but no far surroundings and few thin parts. Points of the dense cloud
 (and of the depth maps, if the project has them) that lie away from it are candidates. Nothing records why a filter removed
@@ -82,23 +82,21 @@ def candidates(project_dir: Path, finished: np.ndarray, shade: np.ndarray, centr
     return points[apart], colours[apart], layer[apart]
 
 
-def judge(project_dir: Path, photos: scene.Photos, solid: np.ndarray, extra: np.ndarray, colour: np.ndarray, unit: float,
+def judge(photos: scene.Photos, solid: np.ndarray, extra: np.ndarray, colour: np.ndarray, unit: float,
           progress: Callable[[float], None]) -> dict[str, np.ndarray]:
     """Per point of ``solid`` + ``extra``: photos that count, and the shares of them on a mirror, on a person, with its
     colour, before a surface of ``solid``."""
     import torch
 
-    from samcloud.colmap.mirror_filter import read_mirror_mask
-
-    mirrors = Path(project_dir) / "products" / "dense" / "sam_mirror"
     chosen = photos.train[:: -(-len(photos.train) // MAX_PHOTOS)]
     points = np.concatenate([solid, extra])
 
     def load(i: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         photo = scene.read_image(photos.original(i))
         size = (max(1, photo.shape[1] // 4), max(1, photo.shape[0] // 4))
-        mirror = read_mirror_mask(mirrors, photos.items[i].name)
-        mirror = np.zeros(size[::-1], np.uint8) if mirror is None else cv2.resize(mirror.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+        mirror = np.zeros(size[::-1], np.uint8)
+        if photos.mirror(i).is_file():
+            mirror = cv2.resize((scene.read_image(photos.mirror(i), 0) > 0).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
         label = cv2.resize(scene.read_image(photos.label(i), 0), size, interpolation=cv2.INTER_NEAREST)
         body = ((label == scene.PERSON) | (label == scene.PET)).astype(np.uint8)
         margin = np.ones((max(3, round(0.02 * size[0])),) * 2, np.uint8)
@@ -133,21 +131,23 @@ def accepted(votes: dict[str, np.ndarray], coloured: np.ndarray, layer: np.ndarr
             & np.where(coloured, votes["match"] >= np.where(empty, MATCH_EMPTY, MATCH), empty & (votes["seen"] >= DEPTH_SHARE)))
 
 
+def unavailable(project_dir: Path, own_depth: bool) -> str | None:
+    """Why a splat cannot start from the finished cloud, None when it can. ``own_depth``: see source.own_depth."""
+    return "it holds depth points of a model that forbids commercial use" if own_depth else source.classified_problem(project_dir)
+
+
 def finished_cloud(project_dir: Path, photos: scene.Photos, unit: float,
                    progress: Callable[[float], None]) -> tuple[np.ndarray, dict[str, Any]]:
     """The start cloud and how it was put together."""
     project_dir = Path(project_dir)
-    products = project_dir / "products"
-    path = products / "classified" / "classified.ply"
-    if not path.is_file() or source.is_outdated(products, "classified"):
-        raise source.SplatError("splat.error.no_dense", f"The refined cloud is missing: {path}")
-    vertex = _read(path)
+    vertex = _read(source.classified_file(project_dir))
+    vertex = vertex[plan.within_scene(_xyz(vertex))]
     names = _classes(project_dir)
     glass = np.isin(vertex["scalar_class"], [n for n, name in enumerate(names) if name == "window"])
     cloud, panes = _xyz(vertex[~glass]), _xyz(vertex[glass])
     rgb = np.stack([vertex[k] for k in ("red", "green", "blue")], 1).astype(np.float32)
     extra, colour, layer = candidates(project_dir, np.concatenate([cloud, panes]), np.concatenate([rgb[~glass], rgb[glass]]), photos.cameras.centres, unit)
-    votes = judge(project_dir, photos, cloud, extra, colour, unit, progress)
+    votes = judge(photos, cloud, extra, colour, unit, progress)
     first, last = ({name: value[part] for name, value in votes.items()} for part in (slice(len(cloud)), slice(len(cloud), None)))
     # more than half: a portrait or clock, see scene.write_masks
     bodies = (first["photos"] > 4) & (first["person"] > MAX_SHARE) & (first["person"] <= 0.5)
@@ -157,5 +157,5 @@ def finished_cloud(project_dir: Path, photos: scene.Photos, unit: float,
               "hidden_or_rare": int((last["photos"] < MIN_PHOTOS).sum()), "mirror": int((last["mirror"] > MAX_SHARE).sum()),
               "person": int((last["person"] > MAX_SHARE).sum()),
               "other_colour": int(((last["match"] < np.where(last["before"] <= MAX_SHARE, MATCH_EMPTY, MATCH)) & (colour[:, 0] >= 0)).sum()),
-              "mirror_masks": (products / "dense" / "sam_mirror").is_dir(), "depth_points": source.depth_points_file(project_dir) is not None}
+              "mirror_masks": sum(photos.mirror(i).is_file() for i in range(len(photos.items))), "depth_points": source.depth_points_file(project_dir) is not None}
     return np.concatenate([cloud[~bodies], panes, extra[back]]), report

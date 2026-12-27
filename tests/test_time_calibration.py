@@ -210,17 +210,21 @@ def test_frames_of_a_video_and_photos_learn_apart(tmp_path) -> None:
     assert eta.RateStore(path, profile="drone_gps").rate("prepare_images") == eta.DEFAULT_RATES["prepare_images"]
 
 
-@pytest.mark.parametrize("total, units", [(1000.0, 0), (0.0, 100)])
-def test_a_splat_taken_over_from_an_earlier_run_teaches_nothing(tmp_path, monkeypatch, total, units) -> None:
+@pytest.mark.parametrize("made, learned", [("before", None), ("now", 1000.0)])
+def test_a_kept_splat_teaches_nothing_and_a_new_one_its_whole_time(tmp_path, monkeypatch, made, learned) -> None:
     (tmp_path / "splat").mkdir()
-    (tmp_path / "splat" / "splat_meta.json").write_text(json.dumps({"total_s": total}), encoding="utf-8")
+    file = tmp_path / "splat" / "splat_meta.json"
+    file.write_text(json.dumps({"total_s": 1000.0, "created_at": "before"}), encoding="utf-8")
     monkeypatch.setattr(pipeline, "_note_outdated_splat", lambda _: None)
     monkeypatch.setattr("samcloud.splat.meta.made_with_another_trainer", lambda _: False)
-    monkeypatch.setattr(pipeline, "run", lambda *_, **__: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(pipeline, "run", lambda *_, **__: file.write_text(json.dumps({"total_s": 1000.0, "created_at": made}), encoding="utf-8")
+                        and SimpleNamespace(returncode=0))
     _, estimator = _estimator([("splat", 100)])
+    taught = []
+    monkeypatch.setattr(estimator.rates, "update", lambda name, seconds, units: taught.append(seconds))
     progress = SimpleNamespace(estimator=estimator, begin=estimator.start_stage, update=lambda *_: None)
     pipeline._splat_stage(Namespace(outdir=tmp_path, splat=True), SimpleNamespace(settings={}), progress)
-    assert estimator.stages[0].units == units
+    assert taught == ([] if learned is None else [learned]) and estimator.current is None
 
 
 def test_the_expected_end_of_the_export_is_written_once_and_removed(tmp_path) -> None:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Splat started from the finished cloud: what comes back from the dense cloud, and a comparison with the same sizes and masks."""
+"""Splat started from the finished cloud: what comes back from the dense cloud, and the choice of the cloud."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import yaml
 
-from samcloud.splat import finished_cloud, meta, run, scene, source
+from samcloud.splat import finished_cloud, meta, run, scene, settings, source
 from test_splat_staging import _project, fake_run  # noqa: F401 - fixture
 
 GREY, RED = (128, 128, 128), (250, 20, 20)
@@ -82,6 +82,7 @@ def room(tmp_path):
     for i in range(len(photos.items)):
         scene.write_image(photos.label(i), shows(i, groups["person"]) * scene.PERSON)
         scene.write_image(project / "products/dense/sam_mirror" / f"{photos.items[i].name}.png", shows(i, walls[mirror]) * 255)
+    scene.keep_mirrors(photos, project / "products/dense/sam_mirror")
     return project, groups
 
 
@@ -121,39 +122,31 @@ def test_depth_points_only_fill_what_is_empty(room):
     assert _share(filled, free) > 0.9 and _share(filled, free + 0.01) < 0.05  # seen by two photos only
 
 
-def test_comparison_keeps_sizes_and_masks(fake_run, monkeypatch):  # noqa: F811
-    project, state = fake_run
+def test_the_dense_cloud_on_request_and_the_same_masks_for_both(fake_run, monkeypatch):  # noqa: F811
+    project, _ = fake_run
     seen = []
     masks = scene.write_masks
     monkeypatch.setattr(scene, "write_masks", lambda photos, xyz, *rest: seen.append(np.array(xyz)) or masks(photos, xyz, *rest))
+    walls = source.read_xyz(project / "products/dense/fused.ply")
+    _cloud(project / "products/classified/classified.ply", [(walls + np.float32([0, 0, 0.004]), GREY, 2)])
     path = project / "project.samcloud.yml"
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["settings"]["storage"] = {"keep_processing_cache": True}
+    data["settings"]["splat"] = {"start_cloud": "dense"}
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     assert run.run_splat(project, "fine") == 0
     first = meta.load_splat_meta(project)
-    walls = source.read_xyz(project / "products/dense/fused.ply")
-    data["settings"]["splat"] = {"start_cloud": "finished", "sizes": {name: {**size, "splats": 5000} for name, size in first["size"].items()}}
+    settings.write_splat_settings(project, quality="fine")
+    assert settings.start_cloud(yaml.safe_load(path.read_text(encoding="utf-8"))) == "dense"  # the app keeps the choice
+    del data["settings"]["splat"]
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
-    assert run.run_splat(project, "fine") in (0, 1)
-    assert meta.load_splat_meta(project)["created_at"] == first["created_at"]  # no refined cloud: the old result stays
-    _cloud(project / "products/classified/classified.ply", [(walls + np.float32([0, 0, 0.004]), GREY, 2)])
-    steps = meta.read_json(project / "products/splat/work/steps.json")
-    meta.write_json(project / "products/splat/work/steps.json", {key: value for key, value in steps.items() if not key.startswith("done_")})
     assert run.run_splat(project, "fine") == 0
     second = meta.load_splat_meta(project)
-    assert second["size"]["fine"]["splats"] == 5000 and second["size"]["fine"]["steps"] == first["size"]["fine"]["steps"]
+    assert (first["start_cloud"], second["start_cloud"]) == ("dense", "finished") and first["size"] == second["size"]
     assert np.array_equal(seen[0], seen[-1]) and len(seen) == 2
-    with np.load(project / "products/splat/work/start_fine.npz") as stored:
-        assert np.isin(stored["xyz"][:, 2], walls[:, 2] + np.float32(0.004)).mean() > 0.95
 
 
-def test_depth_of_a_non_commercial_model_is_refused(fake_run):  # noqa: F811
+def test_depth_of_a_non_commercial_model_starts_from_the_dense_cloud(fake_run, monkeypatch):  # noqa: F811
     project, _ = fake_run
-    (project / "products/dense/depth_prior.json").write_text('{"model": "large"}', encoding="utf-8")
-    path = project / "project.samcloud.yml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["settings"]["splat"] = {"start_cloud": "finished"}
-    path.write_text(yaml.safe_dump(data), encoding="utf-8")
-    assert run.run_splat(project, "fine") == 1
-    assert "commercial" in str(meta.load_splat_status(project))
+    _cloud(project / "products/classified/classified.ply", [(source.read_xyz(project / "products/dense/fused.ply"), GREY, 2)])
+    assert finished_cloud.unavailable(project, False) is None
+    assert "commercial" in finished_cloud.unavailable(project, True)

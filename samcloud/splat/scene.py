@@ -87,6 +87,7 @@ class Photos:
         digests = photo_digests(folder, names)
         # Named by the content of the photo: the label of one photo can never cover another. Indoors there is no sky.
         self._labels = [self.labels / f"{digest[:32]}_{'in' if indoor else 'out'}.png" for digest in digests]
+        self._mirrors = [work / "mirrors" / f"{digest[:32]}.png" for digest in digests]
         self.identity = identity_of(names, digests)
 
     def original(self, index: int) -> Path:
@@ -97,6 +98,10 @@ class Photos:
 
     def label(self, index: int) -> Path:
         return self._labels[index]
+
+    def mirror(self, index: int) -> Path:
+        """Mirror mask of the photo; only photos that show a mirror have one."""
+        return self._mirrors[index]
 
     def even_photo(self, index: int) -> Path:
         return self.even / f"{index:05d}.jpg"
@@ -156,6 +161,22 @@ def label_photos(photos: Photos, indoor: bool, progress: Progress) -> None:
     finally:
         del labeler
         release_cuda_memory()
+
+
+def keep_mirrors(photos: Photos, folder: Path) -> int:
+    """Copy the mirror masks of the classification, which the pipeline removes; returns how many photos show a mirror."""
+    from samcloud.colmap.mirror_filter import read_mirror_mask
+
+    def keep(i: int) -> bool:
+        mask = read_mirror_mask(folder, photos.items[i].name)
+        if mask is None:
+            return photos.mirror(i).is_file()
+        if mask.any() or photos.mirror(i).is_file():  # the classification found none any more: an empty mask says so
+            write_image(photos.mirror(i), mask.astype(np.uint8) * 255)
+        return bool(mask.any())
+
+    with ThreadPoolExecutor(8) as pool:
+        return sum(pool.map(keep, range(len(photos.items))))
 
 
 def static_share(photos: Photos, xyz: np.ndarray, unit: float, progress: Progress) -> np.ndarray:

@@ -736,7 +736,7 @@ def test_the_classified_floor_reaches_a_finished_splat_and_stays(fake_run):  # n
     assert after["floors"][0]["z"] == after["ground"][0][3]
     assert after["start_views"][0]["position"][2] == pytest.approx(after["ground"][0][3] + after["eye_height_m"], abs=1e-3)
     assert {key for key in after if after[key] != before.get(key)} <= {"ground", "floors", "start_views"}
-    assert run.run_splat(project, "fine") == 0 and len(state["trained"]) == trained
+    assert run.run_splat(project, "fine", keep_current=True) == 0 and len(state["trained"]) == trained
     assert meta.load_splat_meta(project)["ground"] == after["ground"]
     # points of an older alignment, or of a depth model the splat must not use, say nothing
     assert run.source.read_floor(project, True) is None
