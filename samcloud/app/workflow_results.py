@@ -16,7 +16,7 @@ from typing import Any, Mapping
 
 from samcloud.acquisition.scan import is_scan
 from samcloud.core.outdated import is_outdated
-from samcloud.core.processes import pid_reused
+from samcloud.core.processes import pid_reused, recorded_run
 from samcloud.core.sparse_model import resolve_sparse_model
 from samcloud.engine.ply_io import _PLY_TYPES
 from samcloud.scan import status as scan_status
@@ -90,8 +90,8 @@ def _complete(path: Path) -> bool:
         return False
 
 
-def run_alive(directory: Path) -> float | None:
-    """Start time of a complete run of the command line that works on this project now, else None."""
+def _alive(directory: Path) -> tuple[float, int] | None:
+    """Start time of the run that works on this project now and the number of phases it left untouched, else None."""
     from samcloud.engine.pipeline import RUN_LOCK
 
     path = Path(directory) / "products" / RUN_LOCK
@@ -102,10 +102,17 @@ def run_alive(directory: Path) -> float | None:
         import psutil  # here, so that the app opens without it
 
         if pid.isdigit() and psutil.pid_exists(int(pid)) and not pid_reused(int(pid), started):
-            return _epoch(started)
+            return _epoch(started), 0
     except (OSError, ImportError):
         pass
-    return None
+    record = recorded_run(path.parent)  # a continued run or a scan: no lock
+    return None if record is None else (float(record["started_at"]), PHASE_ORDER.index(record["phase"]))
+
+
+def run_alive(directory: Path) -> float | None:
+    """Start time of a run that works on this project now (also a continued one, whoever started it), else None."""
+    alive = _alive(directory)
+    return None if alive is None else alive[0]
 
 
 def _reached(directory: Path, metrics: dict) -> int:
@@ -113,9 +120,9 @@ def _reached(directory: Path, metrics: dict) -> int:
     progress_file = directory / "reports" / "progress.json"
     progress = scan_status.read_json(progress_file)
     finished = _epoch(metrics.get("finished_at")) if metrics.get("status") == "Completed" else 0.0
-    alive = run_alive(directory)
-    if alive is not None and max(finished, _epoch(progress.get("started_at") or 0)) < alive - 2:
-        return 0  # works without a progress file, or has not written it yet
+    alive = _alive(directory)
+    if alive is not None and max(finished, _epoch(progress.get("started_at") or 0)) < alive[0] - 2:
+        return alive[1]  # works without a progress file, or has not written it yet
     waiting = PHASE_ORDER.index("dense_cloud")
     if not progress_file.is_file():
         return len(PHASE_ORDER) if finished else waiting if metrics.get("status") == _WAITING else 0
@@ -138,6 +145,7 @@ def _found(project: Mapping[str, Any], directory: Path) -> set[str]:
     las = [path for path in (classified.with_suffix(".las"), products / "classified.las") if _complete(path)]
     # Every step after the classification is written before the report of the run; a later raw cloud has no such report.
     raw = max((_modified(classified.with_name(name)) or 0.0 for name in ("classified_raw.ply", "classified_raw.ply.gz")))
+    raw = raw or _modified(classified) or 0.0  # removed to save space: the cloud itself must not be younger either
     reported = metrics.get("status") == "Completed" and raw <= _epoch(metrics.get("finished_at")) + _CLOCK_SECONDS
 
     if is_scan(project):

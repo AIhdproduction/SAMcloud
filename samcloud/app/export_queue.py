@@ -297,6 +297,9 @@ def start_next(state: PageState) -> bool:
         if environment is not None:
             if controller.blocked_message is not None:
                 raise ValueError(controller.blocked_message)
+            from samcloud.app import splat_jobs  # it imports this module
+
+            splat_jobs.require_no_run(controller.project_dir)
             env_job.start_environment_job(controller.project_dir, force, steps=environment[0] or None, cad_only=environment[1])
         elif action == "export":
             # the panel only exists in the ortho view: the assistant export always writes the ortho plan and

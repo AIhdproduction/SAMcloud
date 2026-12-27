@@ -137,7 +137,7 @@
     "full_export_started": "Export in voller Auflösung gestartet."
   },
   "scan": {
-    "not_needed_page": "Diese Seite braucht es bei Laserscans nicht: Der Scan ist bereits vermessen und ausgerichtet. Das Protokoll findest du in der Übersicht. Du wirst gleich dorthin weitergeleitet.",
+    "not_needed_page": "Diese Seite braucht es bei Laserscans nicht: Der Scan ist bereits vermessen und ausgerichtet. Passpunkte zur Kontrolle importierst du in den Einstellungen, das Protokoll findest du in der Übersicht. Du wirst gleich dorthin weitergeleitet.",
     "to_overview": "Zur Übersicht",
     "export_full": "LAS in voller Auflösung exportieren",
     "export_full_tooltip": "Überträgt die Klassen auf alle Punkte der E57-Dateien, eine LAZ-Datei pro Scan. Nach einem Abbruch geht es dort weiter.",

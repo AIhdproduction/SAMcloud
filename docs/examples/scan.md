@@ -100,6 +100,7 @@ offers **Export LAS in full resolution**, which writes the same LAZ files and
 continues after an interruption.
 
 Scanner type, indoor/outdoor, coordinate system and point spacing can be changed
-later on the settings page. A change needs a new run; only the steps that depend
+later on the settings page. Surveyed points (CSV with name, x, y, z in LV95 + LN02)
+can be imported there too: the next run compares them with the scan. A change needs a new run; only the steps that depend
 on it are repeated. The E57 files stay where they are and are only read, so keep
 them until the project is finished.

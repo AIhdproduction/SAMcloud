@@ -1095,6 +1095,8 @@ def _project_is_processing(project_directory: Path) -> bool:
     """Protect projects with active persisted or in-memory processing jobs."""
     if state.processing.is_running(project_directory) or splat_jobs.status(project_directory)["state"] in {"waiting", "running"}:
         return True
+    if splat_jobs.command_line_run(project_directory):
+        return True
     if share_running(project_directory):  # an upload would put a link online that no project knows
         return True
     project = state.projects.load(project_directory)

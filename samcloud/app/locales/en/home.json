@@ -137,7 +137,7 @@
     "full_export_started": "Export in full resolution started."
   },
   "scan": {
-    "not_needed_page": "Laser scans do not need this page: the scan is already measured and aligned. The processing report is on the overview. You will be taken there in a moment.",
+    "not_needed_page": "Laser scans do not need this page: the scan is already measured and aligned. Control points for checking are imported in the settings, the processing report is on the overview. You will be taken there in a moment.",
     "to_overview": "Go to the overview",
     "export_full": "Export LAS in full resolution",
     "export_full_tooltip": "Transfers the classes to every point of the E57 files, one LAZ file per scan. It continues after an interruption.",

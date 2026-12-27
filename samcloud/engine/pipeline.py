@@ -5316,14 +5316,18 @@ RUN_LOCK = "pipeline_run.lock"  # in products
 def _only_complete_run(args):
     """One complete run per project: a second one would empty the working folder of the first.
 
-    The system releases the lock when its process ends, also by a crash. Continuing a run never asks for it.
+    The system releases the lock when its process ends, also by a crash. Continuing a run never asks for it, it only
+    records its process for the app.
     """
+    from samcloud.core.processes import pid_reused, record_run
+
     if (args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification
             or args.resume_dense_stereo):
+        record_run(Path(args.outdir), "refinement" if args.refine_from_cache else "classification"
+                   if args.reclassify or args.resume_classification else "dense_cloud")
         yield
         return
     from samcloud.assistant.history import _try_lock, _unlock
-    from samcloud.core.processes import pid_reused
     from samcloud.dxf.job_runner import is_process_alive
 
     path = Path(args.outdir).resolve() / RUN_LOCK

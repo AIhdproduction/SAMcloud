@@ -115,6 +115,15 @@
   "scan": {
     "rerun_hint": "Änderungen an diesen Werten gelten erst nach einem neuen Lauf. Das bestehende Ergebnis bleibt bis dahin unverändert.",
     "rerun_needed": "Gespeichert. Starten Sie die Verarbeitung neu, damit die geänderten Scan-Werte wirken.",
-    "skipped": "Ausrichtung, dichte Rekonstruktion und Passpunkt-Ausgleich: nicht nötig (Scan). Der Scan ist bereits masshaltig und registriert."
+    "skipped": "Ausrichtung, dichte Rekonstruktion und Passpunkt-Ausgleich: nicht nötig (Scan). Der Scan ist bereits masshaltig und registriert.",
+    "control_points": {
+      "title": "Passpunkte zur Kontrolle (optional)",
+      "hint": "Vermessene Punkte mit Name, x, y und z in LV95 + LN02. Die Verarbeitung sucht ihre Zielmarken im Scan und vergleicht die Lage. Der Scan selbst bleibt unverändert.",
+      "present": "Vorhandene Datei {file} · Punkte: {count} ({names})",
+      "read": "{file} · gelesene Punkte: {count}",
+      "replaces": "Importieren ersetzt die vorhandene Datei.",
+      "no_points": "Die Datei enthält keine Punkte.",
+      "saved": "Passpunkte importiert. Der nächste Lauf wertet sie aus."
+    }
   }
 }

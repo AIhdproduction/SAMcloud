@@ -1009,6 +1009,7 @@ class DxfPageController:
                 raise ValueError(t("assistant.agent.busy"))
         if self.blocked_message is not None:
             raise ValueError(self.blocked_message)
+        splat_jobs.require_no_run(self.project_dir)
         if self.profile_required:
             raise ValueError(t("dxf_ui.errors.profile_required"))
         las = self.las_path
@@ -1111,6 +1112,8 @@ class DxfPageController:
             return False
         if self.uses_environment_chain or self.blocked_message is not None or self.profile_required or self.runner.is_running():
             return False
+        if splat_jobs.command_line_run(self.project_dir):
+            return False
         las = self.las_path
         if las is None or not Path(las).is_file():
             return False
@@ -1136,6 +1139,7 @@ class DxfPageController:
 
         if self.blocked_message is not None:
             raise ValueError(self.blocked_message)
+        splat_jobs.require_no_run(self.project_dir)
         splat_jobs.require_idle()
         try:
             return start_environment_job(self.project_dir, rerun_all, **({"ai_review_fresh": "open"} if review_open else {}))

@@ -33,6 +33,8 @@ from samcloud.engine.run_summary import RunSummary
 if __name__ == "__main__" and pye57_missing():  # before the imports below fail with a traceback
     raise SystemExit(f"[scan] ERROR: {PYE57_MISSING}")
 
+from samcloud.core.processes import record_run
+
 from .classify import TILING
 from .import_scan import _scene_list, _write_json, import_scan, is_occupied
 from .precheck import inspect
@@ -608,6 +610,7 @@ def main(arguments=None) -> int:
     run = None
     try:
         run = ScanRun(args.project, args.progress_file)
+        record_run(run.products, "acquisition")
         run.run()
     except (OSError, RuntimeError, ValueError, MemoryError) as error:
         print(f"[scan] ERROR: {type(error).__name__}: {error}", flush=True)

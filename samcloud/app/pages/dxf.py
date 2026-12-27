@@ -1817,6 +1817,7 @@ class DxfPage:
             not scene_ready
             or self.env_running()
             or self.controller.blocked_message is not None
+            or splat_jobs.command_line_run(project_dir)
         ):
             ui.notify(t("dxf.compute.env_labels_later"))
             return

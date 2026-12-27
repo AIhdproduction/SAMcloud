@@ -118,6 +118,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.job_running"))
+        splat_jobs.require_no_run(project_directory)
         project = self._state.projects.load(project_directory)
         if not (project_directory / "control_points" / "detections.json").is_file():
             raise ValueError(t("processing.error.detections_missing"))
@@ -159,6 +160,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
 
         project = self._state.projects.load(project_directory)
@@ -210,6 +212,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.job_still_running"))
+        splat_jobs.require_no_run(project_directory)
 
         project = self._state.projects.load(project_directory)
         classified = project_directory / "products" / "classified" / "classified.ply"
@@ -295,6 +298,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
         if load_manifest(project_directory) is None:
             raise ValueError(t("processing.error.no_cache"))
@@ -323,6 +327,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
         if not reclassification_available(project_directory):
             raise ValueError(t("processing.error.dense_not_kept"))
@@ -354,6 +359,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
         splat_jobs.require_idle()
         project = self._state.projects.load(project_directory)
         if project.get("workflow", {}).get("control_points") != "waiting":
