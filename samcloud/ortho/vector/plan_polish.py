@@ -214,12 +214,15 @@ def close_corner_slits(walls: Any, width: float) -> Any:
 ROOM_BEHIND_DOOR_M = 0.8  # a room behind a door is at least this wide everywhere it counts, a cupboard is not
 
 
-def _both_sides(slab: Polygon, reach: float) -> tuple[Any, Any]:
-    """The places in front of and behind the middle of a door (its long sides are the wall faces)."""
+def _both_sides(slab: Polygon, upm: float) -> tuple[Any, Any]:
+    """The places in front of and behind the middle of a door (its long sides are the wall faces).  Each lies outside its face:
+    through a thin wall it would reach the room on the other side as well."""
     corners = np.asarray(slab.minimum_rotated_rectangle.exterior.coords)[:4]
     if np.linalg.norm(corners[1] - corners[0]) < np.linalg.norm(corners[2] - corners[1]):
         corners = np.roll(corners, -1, axis=0)
-    return Point((corners[0] + corners[1]) / 2.0).buffer(reach), Point((corners[2] + corners[3]) / 2.0).buffer(reach)
+    out = (corners[0] + corners[1] - corners[2] - corners[3]) / 2.0  # from one face to the other
+    out *= 0.05 * upm / max(float(np.linalg.norm(out)), 1e-9)
+    return Point((corners[0] + corners[1]) / 2.0 + out).buffer(0.045 * upm), Point((corners[2] + corners[3]) / 2.0 - out).buffer(0.045 * upm)
 
 
 def split_rooms_at_walls(rooms: list[Polygon], wall_bodies: Iterable[Polygon], doors: Iterable[Any], units_per_metre: float, settings: PlanPolishSettings,
@@ -234,7 +237,7 @@ def split_rooms_at_walls(rooms: list[Polygon], wall_bodies: Iterable[Polygon], d
         return rooms
     doors = list(doors)
     closed = close_corner_slits(unary_union([*bodies, *doors, *windows]), settings.room_slit_m * upm)
-    ways = [_both_sides(door, 0.10 * upm) for door in doors]
+    ways = [_both_sides(door, upm) for door in doors]
     output: list[Polygon] = []
     for room in rooms:
         pieces = [piece for piece in _parts(room.difference(closed)) if isinstance(piece, Polygon)]

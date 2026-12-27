@@ -649,6 +649,26 @@ def test_a_small_room_behind_a_door_does_not_hang_on_the_hall() -> None:
     assert len(split_rooms_at_walls([strips], walls, [box(0.0, 0.4, 0.2, 1.9)], 1.0, replace(PlanPolishSettings(), room_slit_m=0.24))) == 1
 
 
+@pytest.mark.parametrize("upm", UPMS)
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("thickness", [0.06, 0.08, 0.10, 0.20])
+def test_a_door_in_a_thin_wall_parts_the_bath_from_the_hall(thickness: float, turned: bool, upm: float) -> None:
+    from dataclasses import replace
+
+    from shapely import affinity
+
+    from samcloud.ortho.vector.plan_polish import PlanPolishSettings, split_rooms_at_walls
+
+    end = 9.0 + thickness
+    walls = [box(9.0, 0.0, end, 0.5), box(9.0, 1.4, end, 1.95), box(-0.2, 2.0, end + 1.7, 2.2), box(9.0, -0.2, end + 1.7, 0.0)]
+    room = unary_union([box(0.0, -2.0, 9.0, 2.0), box(9.0, 0.0, end + 1.5, 2.0)]).difference(unary_union(walls))
+    door = box(9.0, 0.5, end, 1.4)
+    place = lambda shape: _s(affinity.rotate(shape, 90 if turned else 0, origin=(0, 0)), upm)
+    rooms = split_rooms_at_walls([place(room)], [place(wall) for wall in walls], [place(door)], upm, replace(PlanPolishSettings(), room_slit_m=0.24))
+    bath, hall = sorted(item.area / upm**2 for item in rooms)
+    assert bath == pytest.approx(3.0, abs=0.25) and hall == pytest.approx(36.0, abs=0.25)
+
+
 def test_a_narrow_slot_between_two_wall_bodies_closes_the_wall_cell() -> None:
     """A 9 cm slot between a closing piece and the measured partition beside it is no way through: the cell is closed.  A 0.6 m
     gap (a doorway width) and a short notch stay open."""
