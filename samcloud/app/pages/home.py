@@ -42,6 +42,8 @@ from samcloud.app.workflow_results import (
 from samcloud.colmap.loops import unsolved_places
 from samcloud.core.licence_status import depth_model_failure
 from samcloud.core.project_manager import apriltags_enabled
+from samcloud.engine import step_times
+from samcloud.engine.step_times import DXF
 from samcloud.splat.settings import splat_settings
 from samcloud.share.ui import render_project_share_button
 
@@ -54,9 +56,9 @@ _WORKFLOW = (
     ("Align cameras", "alignment"),
     ("Add control points", "control_points"),
     ("Build dense cloud", "dense_cloud"),
-    ("Gaussian splat", "splat"),
     ("Classify", "classification"),
     ("Improve & filter", "refinement"),
+    ("Gaussian splat", "splat"),
     ("Export LAS / PLY", "export"),
     ("DXF/IFC export", "dxf"),
 )
@@ -74,21 +76,6 @@ _PHASE_RANGES = {
     "classification": (87.0, 93.0),
     "refinement": (93.0, 98.0),
 }
-
-_TIME_GROUPS = (
-    ("Bilder vorbereiten", ("Preparing images",)),
-    ("Scan importieren", ("Scan scenes", "Scan import")),
-    ("Ausrichtung", ("Preparing GPS references", "Configuring panorama rig", "Feature extraction", "Image matching",
-                     "Sparse reconstruction", "Tie point analysis", "GPS alignment")),
-    ("Passpunkte", ("Preparing automatic control points", "Applying control points", "Preparing control points")),
-    ("Dichte Punktwolke", ("Preparing dense reconstruction", "Dense stereo", "Dense fusion")),
-    ("Gaussian Splat", ("Splat",)),
-    ("Klassifizierung", ("Preparing classification", "Preparing images for reclassification", "SAM3 classification",
-                         "SAM3 classification (legacy log)", "Georeference", "Scan classification")),
-    ("Verbessern & filtern", ("Depth prior", "Mirror detection", "Point cleaning", "Depth fill", "Surface fusion",
-                              "Plane filling", "Superpoint voting", "Geometric refinement")),
-    ("Export", ("LAS export",)),
-)
 
 # Display keys of the processing-time groups; the German group names above stay the data keys.
 _TIME_GROUP_KEYS = {
@@ -150,55 +137,13 @@ def _status_text(status: str) -> str:
 
 
 def _processing_time_summary(project_directory: Path | None) -> dict | None:
-    """Total processing time of the latest completed run chain (alignment run + resume run)."""
-    if project_directory is None:
+    """Computing time of every step and their sum (see step_times.py), None before the first complete run."""
+    summary = step_times.summary(project_directory)
+    if summary is None:
         return None
-    dxf_seconds = _dxf_ifc_seconds(project_directory)
-    runs = []
-    for path in (project_directory / "reports").glob("run_metrics_*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data.get("total_seconds"), (int, float)):
-            runs.append(data)
-    runs.sort(key=lambda item: str(item.get("started_at", "")))
-    completed = [index for index, item in enumerate(runs) if item.get("status") == "Completed"]
-    if not completed:
-        return None
-    chain = [runs[completed[-1]]]
-    if "Sparse reconstruction" not in chain[0].get("stage_seconds", {}):
-        for item in reversed(runs[:completed[-1]]):
-            if "Sparse reconstruction" in item.get("stage_seconds", {}):
-                chain.insert(0, item)
-                break
-    photogrammetry_total = float(sum(float(item["total_seconds"]) for item in chain))
-    # A scan run writes DXF/IFC and AI review into its own total; they belong to the DXF/IFC line only once.
-    drawings = sum(float(item.get("stage_seconds", {}).get(name, 0)) for item in chain for name in ("DXF/IFC", "AI review"))
-    if drawings:
-        photogrammetry_total = max(0.0, photogrammetry_total - drawings)
-        dxf_seconds = max(dxf_seconds or 0.0, drawings)
-    groups: dict[str, float] = {name: 0.0 for name, _ in _TIME_GROUPS}
-    for item in chain:
-        for stage, seconds in item.get("stage_seconds", {}).items():
-            for name, members in _TIME_GROUPS:
-                if stage in members or (name == "Ausrichtung" and (stage.startswith("Tie point filtering") or stage.startswith("Bundle adjustment"))):
-                    groups[name] += float(seconds)
-                    break
-    other = max(0.0, photogrammetry_total - sum(groups.values()))
-    if other >= 1.0:
-        groups["Übrige Schritte"] = other
-    splat_seconds = 0.0
-    if not groups["Gaussian Splat"]:  # started on its own page, so it is not part of the chain
-        splat_seconds = groups["Gaussian Splat"] = splat_jobs.computing_seconds(project_directory) or 0.0
-    if dxf_seconds is not None:
-        groups["DXF/IFC-Export"] = dxf_seconds
-    visible = {name: value for name, value in groups.items() if value >= 1.0}
-    # The header and the Total line are the sum of exactly the lines shown, DXF/IFC included.
-    total = photogrammetry_total + (dxf_seconds if dxf_seconds is not None and dxf_seconds >= 1.0 else 0.0)
-    total += splat_seconds if splat_seconds >= 1.0 else 0.0
-    dxf_pending = dxf_seconds is None and not dxf_ifc_created(project_directory)
-    return {"total_seconds": total, "groups": visible, "runs": len(chain), "dxf_pending": dxf_pending}
+    pending = (DXF not in summary["groups"] and DXF not in summary["running"] and _dxf_ifc_seconds(project_directory) is None
+               and not dxf_ifc_created(project_directory))
+    return {**summary, "dxf_pending": pending}
 
 
 def _dxf_ifc_metrics(project_directory: Path | None) -> dict | None:
@@ -1068,6 +1013,10 @@ def _render_workflow(project: dict | None) -> None:
                         group_key = _TIME_GROUP_KEYS.get(name)
                         ui.label(translate_or(group_key, name) if group_key else name).classes("text-xs sam-muted")
                         ui.label(_format_elapsed(seconds)).classes("text-xs sam-muted")
+                for name in timing["running"]:
+                    with ui.row().classes("items-center justify-between w-full no-wrap").mark("time-running"):
+                        ui.label(t(_TIME_GROUP_KEYS[name])).classes("text-xs sam-muted")
+                        ui.label(_status_text("running")).classes("text-xs text-cyan-4")
                 if timing.get("dxf_pending"):
                     with ui.row().classes("items-center justify-between w-full no-wrap"):
                         ui.label(translate_or("home.time_group.dxf_ifc", "DXF/IFC")).classes("text-xs sam-muted")

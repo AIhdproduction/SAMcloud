@@ -53,7 +53,8 @@ classification: model (mode), engine, thresholds{background, query}, classes[{na
 refinement: stages[{stage, before, after, removed, added, skipped, reason, seconds}], final_points.
 products: files[{kind (las, ortho, dsm, dtm, dxf, ifc, glb, potree), path (project-relative), size_bytes, crs}],
     dxf_qa{passed, failed, rules[{rule, ok, value, threshold}]} or None.
-runtimes: steps[{name, seconds}] (pipeline stages, DXF/IFC steps, environment steps), total_seconds, hardware{
+runtimes: steps[{name, seconds}] (pipeline stages, DXF/IFC steps, environment steps), total_seconds (their sum), running[] (groups
+    of step_times.py that are being computed), hardware{
     gpu_name, vram_gb, ram_gb, cpu, cpu_count, os}.
 appendix: cameras_per_image[{name, camera_id, reprojection_rms_px}], warnings[].
 """
@@ -76,8 +77,7 @@ from samcloud.colmap.capture_sources import load_report
 from samcloud.core.licence_status import licence_status
 from samcloud.report import metrics
 from samcloud.report import run_metrics_writer as writer
-from samcloud.splat.meta import load_splat_meta
-from samcloud.splat.settings import splat_settings
+from samcloud.engine import step_times
 
 LOGGER = logging.getLogger(__name__)
 PROTOCOL_DATA_VERSION = 1
@@ -746,9 +746,13 @@ def _products(b: _Builder) -> Section:
 def _runtimes(b: _Builder) -> Section:
     processing = _dict(b.processing())
     run_metrics = b.run_metrics()
-    steps = [{"name": name, "seconds": _num(value)} for name, value in
-             _dict(_dict(run_metrics).get("stage_seconds")).items()]
-    dxf = b.json("reports/dxf_run_metrics.json")
+    times = step_times.summary(b.project_dir)
+    if times:  # the same times as in the overview
+        steps = [{"name": "Gaussian splat" if name == "Splat" else name, "seconds": round(seconds, 1)}
+                 for group, stages in times["stages"].items() if group not in (step_times.DXF, step_times.OTHER) for name, seconds in stages.items()]
+    else:
+        steps = [{"name": name, "seconds": _num(value)} for name, value in _dict(_dict(run_metrics).get("stage_seconds")).items()]
+    dxf = None if times and step_times.DXF in times["running"] else b.json("reports/dxf_run_metrics.json")  # not of a storey done already
     for name, value in _dict(_dict(dxf).get("step_seconds")).items():
         steps.append({"name": name, "seconds": _num(value)})
     environment = b.json("products/environment/environment_report.json")
@@ -760,14 +764,14 @@ def _runtimes(b: _Builder) -> Section:
     else:
         dataset = _dict(b.json("reports/dataset_report.json"))
         hardware = _dict(dataset.get("hardware")) or None
-    if not any(step["name"] == "Splat" for step in steps) and splat_settings(writer.read_project_config(b.project_dir))["enabled"]:
-        seconds = _num(_dict(load_splat_meta(b.project_dir)).get("total_s"))
-        if seconds:  # in the workflow the splat follows the dense cloud
-            after = max((index for index, step in enumerate(steps, start=1) if step["name"] == "Dense fusion"), default=len(steps))
-            steps.insert(after, {"name": "Gaussian splat", "seconds": seconds})
+    if times:
+        rest = times["total_seconds"] - sum(step["seconds"] or 0.0 for step in steps)
+        if rest >= 1:
+            steps.append({"name": "Other steps", "seconds": round(rest, 1)})
     b.derived = bool(steps)
     b.has = bool(steps) or bool(hardware)
-    b.data = {"steps": steps, "total_seconds": _num(_dict(run_metrics).get("total_seconds")), "hardware": hardware}
+    b.data = {"steps": steps, "total_seconds": times["total_seconds"] if times else _num(_dict(run_metrics).get("total_seconds")),
+              "running": times["running"] if times else [], "hardware": hardware}
     return b.finish()
 
 
@@ -867,7 +871,7 @@ def _summary(b: _Builder, sections: dict[str, Section], config: dict[str, Any]) 
         "apriltag_max_deviation_pct": max(deviations) if deviations else None,
         "dense_points": densify.get("points"),
         "filtered_points": run_metrics.get("classified_points") or sections["classification"].data.get("total_points"),
-        "total_seconds": _num(run_metrics.get("total_seconds")),
+        "total_seconds": _num((step_times.summary(b.project_dir) or run_metrics).get("total_seconds")),
     })
     if scan := sections["import_"].data.get("scan"):
         data["scan"] = {"stations": len(scan["stations"]), "images": scan["panoramas"], "points": scan["points_read"]}

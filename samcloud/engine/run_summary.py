@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from samcloud.core.sparse_model import sparse_points_path
+from samcloud.engine.step_times import StepTimes
 
 
 def _format_duration(seconds: float | None) -> str:
@@ -82,13 +83,18 @@ class RunSummary:
         self.finished_at: datetime | None = None
         self.started_clock = time.perf_counter()
         self.stages: dict[str, float] = {}
+        self.times: StepTimes | None = None  # what every result of the project needed, across its runs
 
-    def record_stage(self, name: str, elapsed_seconds: float) -> None:
+    def record_stage(self, name: str, elapsed_seconds: float, *, failed: bool = False) -> None:
         self.stages[name] = self.stages.get(name, 0.0) + elapsed_seconds
+        if self.times is not None:
+            self.times.record(name, elapsed_seconds, failed=failed)
 
     def write(self, status: str = "Completed", note: str = "") -> Path:
         self.report_dir.mkdir(parents=True, exist_ok=True)
         metrics = self._collect_metrics(status, note)
+        if self.times is not None:
+            self.times.finish_run(metrics["total_seconds"])
         metrics_text = json.dumps(metrics, indent=2, ensure_ascii=False)
         report_text = self._render(metrics)
         run_suffix = self.started_at.strftime("%Y%m%d_%H%M%SZ")

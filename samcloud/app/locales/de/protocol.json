@@ -331,6 +331,7 @@
   "potree": "Web-Viewer (Potree)"
  },
  "run": {
+  "running": "läuft noch",
   "step": "Schritt",
   "seconds": "Dauer (s)",
   "duration": "Dauer",
@@ -383,6 +384,25 @@
   "y_rel": "Y relativ zur Mitte (m)"
  },
  "step": {
+  "sam3_classification_outside": "SAM3-Klassifikation (aussen)",
+  "class_profiles_after_superpoint": "Klassenregeln",
+  "apriltags": "AprilTags suchen",
+  "gravity_alignment": "Modell waagrecht ausrichten",
+  "other_steps": "Übrige Schritte",
+  "ghost_layer_cleanup": "Doppelte Schichten entfernen",
+  "indoor_cleanup": "Innenraum bereinigen",
+  "window_filter": "Punkte hinter Fenstern entfernen",
+  "class_refinement": "Klassen verfeinern",
+  "inside_and_outside": "Innen und aussen zusammenführen",
+  "inside_or_outside": "Innen oder aussen",
+  "splat_floor": "Augenhöhe des Splats",
+  "las_export": "LAS-Export",
+  "plane_filling": "Ebenen-Auffüllung",
+  "preparing_control_points": "Passpunkte vorbereiten",
+  "preparing_automatic_control_points": "Automatische Passpunkte vorbereiten",
+  "applying_control_points": "Passpunkte anwenden",
+  "preparing_images_for_reclassification": "Bilder für neue Klassifizierung vorbereiten",
+  "dxf_ifc_export": "DXF/IFC",
   "3d_lines": "3D-Linien",
   "dxf_ifc": "DXF/IFC",
   "scan_scenes": "Innen oder aussen",

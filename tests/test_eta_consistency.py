@@ -13,7 +13,7 @@ from PIL import Image
 
 from samcloud.app.pages import home
 from samcloud.core.configuration import load_global_config
-from samcloud.engine import pipeline
+from samcloud.engine import pipeline, step_times
 from samcloud.engine.eta import CAPTURE_DEFAULT_RATES, DEFAULT_RATES, PANORAMA_RATES, STAGE_LABELS, ProgressEstimator, RateStore
 
 LOCALES = Path(__file__).resolve().parents[1] / "samcloud" / "app" / "locales"
@@ -167,12 +167,12 @@ def test_every_planned_stage_maps_to_exactly_one_phase() -> None:
 
 
 def test_step_six_run_summary_stages_are_grouped() -> None:
-    refinement = dict(home._TIME_GROUPS)["Verbessern & filtern"]
+    refinement = next(members for name, _, members in step_times.GROUPS if name == "Verbessern & filtern")
     for name in ("Surface fusion", "Superpoint voting", "Mirror detection", "Depth fill", "Geometric refinement"):
         assert name in refinement
-    all_members = [member for _, members in home._TIME_GROUPS for member in members]
+    all_members = [member for _, _, members in step_times.GROUPS for member in members]
     assert len(all_members) == len(set(all_members))
-    assert set(dict(home._TIME_GROUPS)) | {"Übrige Schritte", "DXF/IFC-Export"} == set(home._TIME_GROUP_KEYS)
+    assert {name for name, _, _ in step_times.GROUPS} | {"Übrige Schritte"} == set(home._TIME_GROUP_KEYS)
 
 
 def test_processing_time_summary_puts_surface_fusion_into_step_six(tmp_path: Path) -> None:
