@@ -537,10 +537,10 @@ def _building_lod1_fallback(inst, points: PointSet, building_id: int, sampler, r
                          heights={"ground": ground, "height": top - ground, "eave": top, "ridge": top})
 
 
-def _other_footprints(instances, inst):
-    """Union of the source footprints of every other building instance (None without)."""
+def _other_footprints(instances, inst, without=()):
+    """Union of the source footprints of every other building instance (None without) except the positions ``without``."""
     from shapely.ops import unary_union
-    others = [getattr(item, "footprint", None) for item in instances if item is not inst]
+    others = [getattr(item, "footprint", None) for number, item in enumerate(instances) if item is not inst and number not in without]
     others = [item for item in others if item is not None and not item.is_empty]
     return unary_union(others) if others else None
 
@@ -603,7 +603,7 @@ def _step_buildings(project, out, cfg, cache):
     separation_report: dict = {}
     order, higher = list(range(len(instances))), {}
     try:  # every roof to one building: overhang strips back to their house, the lower of two touching houses is built after the higher
-        from samcloud.buildings.separation import build_order, in_order, seam_of, settle_roof_strips
+        from samcloud.buildings.separation import build_order, far_below, in_order, seam_of, settle_roof_strips, with_overhang
         instances, separation_report["strips"] = settle_roof_strips(instances, ps.xyz, dsm_points, separation_cfg)
         higher = build_order(instances, ps.xyz, dsm_points, separation_cfg)
         order = in_order(len(instances), higher)
@@ -659,13 +659,13 @@ def _step_buildings(project, out, cfg, cache):
                 bid,
                 dtm_sampler=sample,
                 base_sampler=base_sampler,
-                config=cfg,
+                config=with_overhang(cfg, separation_report["strips"], bid) if separation_report.get("strips") else cfg,
                 dsm_roof_points=building_dsm,
                 dsm_cell_area_m2=dsm_resolution * dsm_resolution,
                 cut_by_boundary=cut_by_boundary,
                 context_points=ps,  # facade points of buildings.facade_inset (facade points may lie outside the instance)
                 corner_photos=corner_photos,
-                exclude_footprints=_other_footprints(instances, inst),  # the roof extension never enters another building
+                exclude_footprints=_other_footprints(instances, inst, far_below(number, higher) if higher else ()),  # the roof extension never enters another building
                 **({"seam": seam} if seam is not None else {}),
             )
             if model.status == "failed":

@@ -38,6 +38,8 @@ DEFAULT_SEPARATION: dict[str, object] = {
     "seam_gap_m": 2.0,             # touching buildings: the lower one is drawn on to the wall of the higher one over at most this distance
 }
 
+STRIP_EXTEND_MIN_M = 0.4  # narrower measured roof edges stay outside the outline (two raster cells of the extension: noise)
+
 
 def separation_settings(value: Mapping[str, object] | None) -> dict[str, object]:
     """``buildings.separation`` completed with the defaults."""
@@ -263,9 +265,20 @@ def settle_roof_strips(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, se
     return result, report
 
 
-def build_order(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, settings: Mapping[str, object] | None = None) -> dict[int, list[int]]:
-    """``{lower: [higher, ...]}`` (positions in ``instances``): the touching pairs, the one with the higher roof along
-    the common border is built first."""
+def with_overhang(config: dict, report: list[dict], building_id: int) -> dict:
+    """The configuration for a building that got strips back: its outline is joined with the measured roof down to the width
+    of an overhang (``roof_closure.extend_*``), so walls found on the facades do not cut the strip off again."""
+    if not any(row.get("moved") and row["roof_of"] == building_id or row.get("into") == building_id for row in report):
+        return config
+    buildings = dict(config.get("buildings") or {})
+    closure = dict(buildings.get("roof_closure") or {})
+    closure.update(extend_min_width_m=STRIP_EXTEND_MIN_M, extend_min_area_m2=min(float(closure.get("extend_min_area_m2", 4.0)), 2.0))
+    return {**config, "buildings": {**buildings, "roof_closure": closure}}
+
+
+def build_order(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, settings: Mapping[str, object] | None = None) -> dict[int, dict[int, float]]:
+    """``{lower: {higher: step in m}}`` (positions in ``instances``): the touching pairs, the one with the higher roof along
+    the common border is built first (without a step: the larger one)."""
     cfg = separation_settings(settings)
     items = list(instances or [])
     grid = roof_cells(items, xyz, dsm_xyz, float(cfg["cell_m"])) if cfg["enabled"] and len(items) > 1 else None
@@ -275,7 +288,7 @@ def build_order(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, settings:
     cells = [np.argwhere(grid.owner == number) for number in range(len(items))]
     trees = [cKDTree(grid.centres(own)) if len(own) else None for own in cells]
     size = [len(own) for own in cells]
-    higher: dict[int, list[int]] = {}
+    higher: dict[int, dict[int, float]] = {}
     for a in range(len(items)):
         for b in range(a + 1, len(items)):
             if trees[a] is None or trees[b] is None or items[a].footprint.distance(items[b].footprint) > reach:
@@ -286,11 +299,17 @@ def build_order(instances: list, xyz: np.ndarray, dsm_xyz: np.ndarray, settings:
                 continue
             step = float(np.median(grid.height[tuple(cells[a][close].T)]) - np.median(grid.height[tuple(cells[b][near[close]].T)]))
             first = a if (step > 0 if abs(step) > 0.3 else size[a] >= size[b]) else b
-            higher.setdefault(b if first == a else a, []).append(first)
+            higher.setdefault(b if first == a else a, {})[first] = abs(step)
     return higher
 
 
-def in_order(count: int, higher: dict[int, list[int]]) -> list[int]:
+def far_below(number: int, higher: Mapping[int, Mapping[int, float]], step_m: float = 0.5) -> set[int]:
+    """The touching neighbours whose roof lies clearly below the roof of ``number``: their (coarse) outlines do not
+    limit it, they end at its wall themselves."""
+    return {lower for lower, firsts in higher.items() if firsts.get(number, 0.0) > step_m}
+
+
+def in_order(count: int, higher: Mapping[int, Mapping[int, float]]) -> list[int]:
     """Positions 0..count-1, every one after the ones it depends on (a circle is cut where it is met), else unchanged."""
     order: list[int] = []
     state: dict[int, int] = {}
@@ -299,7 +318,7 @@ def in_order(count: int, higher: dict[int, list[int]]) -> list[int]:
         if state.get(number):
             return
         state[number] = 1
-        for first in higher.get(number, []):
+        for first in higher.get(number, {}):
             visit(first)
         order.append(number)
 
