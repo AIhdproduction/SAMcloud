@@ -355,7 +355,10 @@ def fake_run(tmp_path, monkeypatch):
             label[10:30, 10:20] = scene.PERSON if i == 5 else 0
             scene.write_image(photos.label(i), label)
 
-    def worker(arguments, log, *, cwd, on_line, **options):
+    def worker(arguments, log, *, cwd, on_line=None, **options):
+        if arguments == ["check"]:
+            state.setdefault("checks", []).append(log)
+            return
         job = json.loads(open(arguments[1], encoding="utf-8").read())
         part = {"psnr": 25.0, "ssim": 0.8}
         result = {str(photo["index"]): [1.0, 1.1, 0.9] if arguments[0] == "gains" else

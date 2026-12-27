@@ -54,7 +54,9 @@ def trainer_options() -> dict[str, str]:
 
 def trainer_note(chosen: str) -> bool:
     """Whether the training program is there; explains in the page what is missing when it is not."""
-    available = trainer.availability(chosen)
+    available = trainer.usable(chosen)
+    if available["ok"] or available["reason_key"] == trainer.CANNOT_DRAW:
+        splat_jobs.want_check(chosen)
     if not available["ok"]:
         with ui.row().classes("items-start gap-3 no-wrap w-full").mark("splat-no-trainer"):
             ui.icon("info", color="warning").classes("text-xl")

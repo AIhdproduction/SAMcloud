@@ -80,7 +80,7 @@ from samcloud.pointcloud.georeference import (
     georeference_is_control_point_based, load_georeference, save_georeference,
 )
 from samcloud.engine import alignment_switch
-from samcloud.engine.eta import ProgressEstimator, RateStore, stage_units
+from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, stage_units
 from samcloud.core.project_manager import LOCAL_CRS_GPS_MESSAGE
 
 
@@ -341,7 +341,8 @@ def _build_estimator(
                  ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
         if _splat_requested(args):
             plan.append(("splat", num_images))
-        plan.append(("classification", num_images))
+        plan.append(("classification", classification_units(num_images, size, capture_type, int(getattr(args, "sam_tile_size", 1008)),
+                                                            float(getattr(args, "sam_tile_min_overlap", 0.2)))))
         if _depth_prior_settings(args) is not None:
             plan.append(("depth_prior", num_images))
         if _depth_fill_settings(args) is not None:

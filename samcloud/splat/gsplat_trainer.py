@@ -159,6 +159,20 @@ def draw(table, floor, view, camera, active, clip, depth=False):
     return image[0].permute(2, 0, 1), alpha[0, :, :, 0]
 
 
+def check():
+    """Draw a few splats and train on the picture once: importing gsplat works even when parts it needs are missing."""
+    table = torch.zeros(1000, 14 + view_dependent(1), device=DEVICE)
+    table[:, :3] = torch.rand(1000, 3, device=DEVICE) + torch.tensor([-0.5, -0.5, 2.0], device=DEVICE)
+    table[:, 3:6], table[:, 6], table[:, 10], table[:, 11:14] = float(np.log(0.02)), 1.0, 1.0, 1.0
+    table.requires_grad_()
+    picture, alpha = draw(table, torch.full((1000,), 0.001, device=DEVICE), torch.eye(4, device=DEVICE),
+                          (480, 480, 300.0, 300.0, 240.0, 240.0), 1, 0.02, depth=True)
+    picture.sum().backward()
+    if not (torch.isfinite(picture).all() and alpha.max() > 0 and torch.isfinite(table.grad).all() and table.grad[:, :3].any()):
+        raise RuntimeError("gsplat drew an empty or broken picture")
+    print("Drawing works", flush=True)
+
+
 def move_invisible(state, error, limit):
     """Give splats nobody sees a new place: next to a visible one where the picture is still wrong. Returns their number.
 

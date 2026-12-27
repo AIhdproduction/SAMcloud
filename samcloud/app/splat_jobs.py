@@ -10,12 +10,13 @@ right after the dense cloud (same process, same status file).
 from __future__ import annotations
 
 import logging
+import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import RLock
+from threading import RLock, Thread
 from typing import Any
 
 from samcloud.acquisition.scan import is_scan
@@ -33,6 +34,8 @@ _lock = RLock()
 _processes: dict[Path, subprocess.Popen] = {}
 _waiting: list[Path] = []  # shortcut: kept in memory only, a restart of the app forgets a run that has not started yet
 _start_errors: dict[Path, str] = {}
+_checked: list[Any] = []  # environments of gsplat this app has tested; after a restart a failed one gets another chance
+_check_wanted = False
 
 
 def _manager() -> Any:
@@ -134,7 +137,7 @@ def request(project_dir: Path | str, quality: str | None = None) -> None:
     project = load_project(project_dir)
     if not cloud_ready(project):
         raise ValueError(t("splat.error.no_dense"))
-    available = trainer.availability(splat_settings(project)["trainer"])
+    available = trainer.usable(splat_settings(project)["trainer"])
     if not available["ok"]:
         raise ValueError(reason_text(available.get("reason_key")))
     if status(project_dir)["state"] in ("waiting", "running"):
@@ -147,11 +150,35 @@ def request(project_dir: Path | str, quality: str | None = None) -> None:
     tick()
 
 
+def want_check(kind: str) -> None:
+    """A page shows whether gsplat is there: test once per environment that it can also draw, see :func:`tick`."""
+    global _check_wanted
+    if kind != "gsplat" or os.environ.get("SAMCLOUD_SPLAT_CHECK") == "0":
+        return
+    now = trainer.environment()
+    known = trainer.last_check(now)
+    if now not in _checked and (known is None or known["error"]):
+        _checked.append(now)
+        _check_wanted = True
+
+
+def _check_trainer() -> None:
+    try:
+        trainer.check_drawing(trainer.CHECK_FILE.with_suffix(".log"), cwd=PROJECT_ROOT)
+    except Exception as error:  # noqa: BLE001 - the page shows it, a run tests again itself
+        LOGGER.warning("splat trainer check: %s", error)
+
+
 def tick() -> None:
     """Every second for the whole app: start the next waiting run when nothing else uses the graphics card."""
-    if not _waiting:
+    global _check_wanted
+    if not _waiting and not _check_wanted:
         return
     if busy():
+        return
+    if not _waiting:
+        _check_wanted = False
+        Thread(target=_check_trainer, name="splat-trainer-check", daemon=True).start()
         return
     with _lock:
         project_dir = _waiting.pop(0)

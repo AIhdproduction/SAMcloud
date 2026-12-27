@@ -68,7 +68,7 @@ def unavailable(project: Path | str | None) -> str:
             return "the project has no current splat"
         from samcloud.splat import trainer
 
-        return "" if trainer.availability("gsplat")["ok"] else "gsplat is not installed on this computer"
+        return "" if trainer.usable("gsplat")["ok"] else "gsplat is not installed on this computer or cannot draw"
     except Exception as error:  # noqa: BLE001 - optional evidence
         LOGGER.info("assistant: splat views unavailable (%s)", type(error).__name__)
         return "splat pictures are not available in this installation"

@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from samcloud.engine.tiles import effective_tile_size, iter_tiles
+
 # Seconds per unit measured on the Gruettistrasse test project
 # (291 images à 20 MP, RTX 4090, 2026-11-03). Learned rates override these.
 DEFAULT_RATES: dict[str, float] = {
@@ -47,7 +49,7 @@ PANORAMA_RATES: dict[str, float] = {
     "undistortion": 0.004,
     "dense_stereo": 38.0,          # per unit; small faces have a high per-view overhead
     "dense_fusion": 0.17,
-    "classification": 1.7,         # Nomivox prompts, one SAM pass per face (~2.1 s), ~78 % of faces carry points
+    "classification": 3.5,         # per SAM tile, indoor classes; a face up to 2016 px is one tile
     "depth_prior": 0.65,           # MoGe-2, four predictions per view (Depth-Anything: 0.15)
     "point_cleaning": 0.1,
     "plane_fill": 0.05,
@@ -142,6 +144,16 @@ def stage_units(
     return float(images)
 
 
+def classification_units(images: int, size: int, capture_type: str | None, tile_size: int = 1008, overlap: float = 0.2) -> float:
+    """360 faces of ``size`` px: SAM tiles. Other photos: images, as their learned rates count them; one that is small
+    enough for a single tile takes the time of a tile instead of that of a large photo (~20 tiles)."""
+    tile = effective_tile_size(size, size, tile_size)
+    if capture_type == "panorama_360":
+        return float(images * len(list(iter_tiles(size, size, tile, overlap))))
+    rates = CAPTURE_DEFAULT_RATES.get(capture_type or "", {})
+    return images * (PANORAMA_RATES["classification"] / rates["classification"] if tile >= size and rates else 1.0)
+
+
 class RateStore:
     """Self-learning seconds-per-unit rates, persisted as JSON (exponential moving average).
 
@@ -158,6 +170,7 @@ class RateStore:
             self._stored_key["depth_prior"] = f"depth_prior@{depth_provider}"
         if profile == "panorama_360":  # its plain key holds times per panorama, whatever the length of the video
             self._stored_key["prepare_images"] = "prepare_images@size"
+            self._stored_key["classification"] = "classification@tile"  # plain key: per face, also of faces cut into 9 tiles
         self.path = path
         self.alpha = alpha
         self.profile = profile

@@ -99,6 +99,16 @@ def _no_automatic_ai_review(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_splat_trainer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pages never start the test drawing on the graphics card, and nothing reads or writes the result of this computer."""
+    from samcloud.splat import trainer
+
+    base = Path(os.environ.get("SAMCLOUD_TEST_WORKDIR") or tempfile.gettempdir())
+    monkeypatch.setenv("SAMCLOUD_SPLAT_CHECK", "0")
+    monkeypatch.setattr(trainer, "CHECK_FILE", base / f"splat_check_{uuid.uuid4().hex}.json", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_claude_account(monkeypatch: pytest.MonkeyPatch) -> None:
     """The pages show the account of the claude program: tests never ask the one of this computer."""
     from samcloud.assistant.providers import claude_code

@@ -98,7 +98,7 @@ def render_views(project_dir: Path | str, cameras: list[dict[str, Any]], out_dir
     if splat is None or not cameras:
         LOGGER.info("No splat pictures of %s: %s", project_dir, "no cameras given" if splat else "no current splat")
         return []
-    out_dir, cameras, available = Path(out_dir).resolve(), checked(cameras), trainer.availability("gsplat")
+    out_dir, cameras, available = Path(out_dir).resolve(), checked(cameras), trainer.usable("gsplat")
     if not available["ok"]:
         LOGGER.warning("No splat pictures of %s: gsplat cannot be used (%s, %s)", project_dir, available["reason_key"], available["path"])
         return []

@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -225,3 +226,129 @@ def test_time_of_the_masks_follows_the_photo_size(fake_run, monkeypatch):  # noq
     state["stop"] = "reference"
     run.run_splat(project, "fine")
     assert dict(seen)["masks"] == pytest.approx(48 * plan.mask_seconds(64 * 48))
+
+
+# ---- can the trainer draw? ----
+
+
+def _environment(tmp_path, monkeypatch, output, code):
+    """A gsplat environment whose worker prints ``output`` and ends with ``code``."""
+    packages = tmp_path / "gsplat/.venv/Lib/site-packages"
+    (packages / "gsplat-1.5.3+pt24cu124.dist-info").mkdir(parents=True)
+    python = trainer._python(tmp_path / "gsplat")
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("x", encoding="utf-8")
+    script = tmp_path / "check_worker.py"
+    script.write_text(f"import sys\nassert sys.argv[2:] == ['check']\nprint({output!r})\nsys.exit({code})\n", encoding="utf-8")
+    monkeypatch.setenv(trainer.GSPLAT_ENVIRONMENT, str(tmp_path / "gsplat"))
+    monkeypatch.setattr(trainer, "CHECK_FILE", tmp_path / "check.json")
+    monkeypatch.setattr(trainer, "WORKER", script)
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: [[24000.0, 48000.0]] if "memory" in query else [[610.88]])
+    monkeypatch.setattr(trainer, "MIN_FREE_RAM_GB", 0.0)
+    monkeypatch.setattr(trainer, "_python", lambda root: Path(sys.executable))
+    return packages
+
+
+_NO_PACKAGING = """Traceback (most recent call last):
+  File "D:\\app\\tools\\gsplat\\Lib\\site-packages\\gsplat\\cuda\\_backend.py", line 15, in <module>
+    from packaging import version
+ModuleNotFoundError: No module named 'packaging'"""
+
+
+def test_missing_package_is_found_and_remembered_for_this_environment(tmp_path, monkeypatch):
+    packages = _environment(tmp_path, monkeypatch, _NO_PACKAGING, 1)
+    assert trainer.usable()["ok"] and trainer.last_check() is None  # not tested yet
+    with pytest.raises(source.SplatError, match="setup_gsplat.bat.*No module named 'packaging'.*_backend.py:15") as error:
+        trainer.check_drawing(tmp_path / "check.log", cwd=tmp_path)
+    assert error.value.key == "splat.trainer.gsplat_broken" == trainer.usable()["reason_key"] and not trainer.usable()["ok"]
+    assert trainer.availability()["ok"]  # the files are there, that alone says nothing
+    (packages / "packaging-26.4.dist-info").mkdir()  # the setup ran again
+    assert trainer.usable()["ok"] and trainer.last_check() is None
+
+
+def test_successful_check_is_remembered_and_little_memory_is_not(tmp_path, monkeypatch):
+    _environment(tmp_path, monkeypatch, "torch.OutOfMemoryError: CUDA out of memory.", 1)
+    with pytest.raises(source.SplatError) as error:
+        trainer.check_drawing(tmp_path / "check.log", cwd=tmp_path)
+    assert error.value.key == "splat.error.gpu_memory" and trainer.last_check() is None and trainer.usable()["ok"]
+    trainer.WORKER.write_text("print('Drawing works')\n", encoding="utf-8")
+    trainer.check_drawing(tmp_path / "check.log", cwd=tmp_path)
+    assert trainer.last_check()["error"] == "" and trainer.usable()["ok"]
+
+
+def test_run_tests_the_drawing_before_the_masks(fake_run, monkeypatch):  # noqa: F811
+    project, state = fake_run
+
+    def broken(log, *, cwd):
+        raise source.SplatError(trainer.CANNOT_DRAW, "No module named 'packaging'")
+
+    labelled = []
+    label = scene.label_photos
+    monkeypatch.setattr(scene, "label_photos", lambda *args: (labelled.append(1), label(*args)))
+    with monkeypatch.context() as patch:
+        patch.setattr(trainer, "check_drawing", broken)
+        assert run.run_splat(project, "fine") == 1
+    status = meta.load_splat_status(project)
+    assert status["message_key"] == "splat.trainer.gsplat_broken" and "packaging" in status["error"]
+    assert not labelled and not state["trained"]
+    assert run.run_splat(project, "fine") == 0 and labelled and len(state["checks"]) == 1
+    assert run.run_splat(project, "fine") == 0 and len(state["checks"]) == 1  # finished: nothing to test
+
+
+def test_perf_gs_is_not_tested_with_gsplat(fake_run):  # noqa: F811
+    from samcloud.splat import settings
+
+    project, state = fake_run
+    settings.write_splat_settings(project, trainer="perf_gs")
+    assert run.run_splat(project, "fine") == 0 and "checks" not in state
+
+
+def test_test_picture_needs_drawing_and_gradients(gsplat_trainer, monkeypatch, capsys):
+    def rasterization(place, turn, size, opacity, colour, view, matrix, width, height, **options):
+        value = place.sum() + colour.sum() + size.sum() + opacity.sum() + turn.sum()
+        return value.expand(1, height, width, 4), torch.ones(1, height, width, 1), {}
+
+    with pytest.raises(TypeError):  # nothing there to draw with
+        gsplat_trainer.check()
+    monkeypatch.setattr(gsplat_trainer, "rasterization", rasterization)
+    gsplat_trainer.check()
+    assert "Drawing works" in capsys.readouterr().out
+    monkeypatch.setattr(gsplat_trainer, "rasterization", lambda *a, **k: (rasterization(*a, **k)[0] * float("nan"), torch.ones(1, 480, 480, 1), {}))
+    with pytest.raises(RuntimeError, match="empty or broken"):
+        gsplat_trainer.check()
+
+
+def test_setup_installs_packaging_and_draws():
+    from samcloud.core.paths import PROJECT_ROOT
+
+    assert "packaging==" in (PROJECT_ROOT / "requirements-gsplat.txt").read_text(encoding="utf-8")
+    setup = (PROJECT_ROOT / "setup_gsplat.bat").read_text(encoding="utf-8")
+    assert setup.index("pip install") < setup.index("gsplat_trainer import check; check()") < setup.index("is ready")
+
+
+def test_app_checks_once_in_the_background_and_only_when_the_card_is_free(tmp_path, monkeypatch):
+    from samcloud.app import splat_jobs
+
+    _environment(tmp_path, monkeypatch, _NO_PACKAGING, 1)
+    monkeypatch.setattr(trainer, "_python", lambda root: tmp_path / "check_worker.py")  # a file that exists
+    started, state = [], {"busy": True}
+    monkeypatch.setattr(splat_jobs, "Thread", lambda target, **options: SimpleNamespace(start=lambda: started.append(target)))
+    monkeypatch.setattr(splat_jobs, "busy", lambda: state["busy"])
+    monkeypatch.setattr(splat_jobs, "_checked", [])
+    monkeypatch.setattr(splat_jobs, "_check_wanted", False)
+    splat_jobs.want_check("gsplat")
+    splat_jobs.tick()
+    assert started == []  # switched off in the tests
+    monkeypatch.delenv("SAMCLOUD_SPLAT_CHECK")
+    splat_jobs.want_check("perf_gs")
+    splat_jobs.want_check("gsplat")
+    splat_jobs.tick()
+    assert started == []  # another job uses the card
+    state["busy"] = False
+    for _ in range(3):
+        splat_jobs.want_check("gsplat")
+        splat_jobs.tick()
+    assert started == [splat_jobs._check_trainer]
+    for language in ("de", "en"):
+        text = json.loads((splat_jobs.PROJECT_ROOT / f"samcloud/app/locales/{language}/splat.json").read_text(encoding="utf-8"))
+        assert "setup_gsplat.bat" in text["trainer"]["gsplat_broken"]

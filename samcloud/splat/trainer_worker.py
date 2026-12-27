@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Runs with the Python of the external trainer, not SAMcloud's: ``trainer_worker.py PARENT_PID train|gains|score|render ...``.
+"""Runs with the Python of the external trainer, not SAMcloud's: ``trainer_worker.py PARENT_PID train|gains|score|render|check ...``.
 
 ``gains JOB`` compares renders with photos and writes one colour gain per photo; ``score JOB`` measures PSNR and SSIM
 and saves pictures (photo left, render right; views without a photo alone); ``render JOB`` only draws. JOB is a JSON
-file, see samcloud.splat.run. SAMCLOUD_SPLAT_TRAINER tells whose Python this is.
+file, see samcloud.splat.run. ``check`` (gsplat) draws a small test picture. SAMCLOUD_SPLAT_TRAINER tells whose Python this is.
 """
 
 import json
@@ -178,6 +178,10 @@ def main():
 
         job = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
         draw(Path(job["splat"]), job["cameras"], Path(job["out"]))
+    elif kind == "check":
+        from samcloud.splat.gsplat_trainer import check
+
+        check()
     elif kind == "train" and GSPLAT:
         from samcloud.splat.gsplat_trainer import train
 

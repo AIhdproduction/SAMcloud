@@ -311,3 +311,28 @@ def test_estimator_plan_follows_capture_type_and_class_set() -> None:
     assert indoor.rates.profile == "panorama_360" and drone.rates.profile == "drone_gps"
     matching_units = next(stage.units for stage in indoor.stages if stage.name == "matching")
     assert matching_units == 1350 * 1349 / 2 - 225 * 15
+
+
+def test_classification_time_follows_the_sam_tiles(tmp_path) -> None:
+    from argparse import Namespace
+
+    from samcloud.engine.pipeline import _build_estimator
+
+    def seconds(capture, size, images=100):
+        args = Namespace(capture_type=capture, class_set="indoor", control_points_mode="none", stop_after_alignment=False, geometry_refinement="0",
+                         sam_tile_size=1008, sam_tile_min_overlap=0.2, depth_model="large")
+        units = dict(_build_estimator(args, images, {}, resume=True, dense_max_image_size=size).plan)["classification"]
+        return units * RateStore(None, profile=capture).rate("classification")
+
+    store = tmp_path / "rates.json"  # learned per face, when 1920 px were nine tiles
+    store.write_text(json.dumps({"profiles": {"panorama_360": {"classification": 32.0}}}), encoding="utf-8")
+    learned = RateStore(store, alpha=0.5, profile="panorama_360")
+    assert learned.rate("classification") == 3.5
+    learned.update("classification", 250.0, 100.0)
+    learned.save()
+    assert RateStore(store, profile="panorama_360").rate("classification") == pytest.approx(3.0)
+
+    assert seconds("panorama_360", 1232) == seconds("panorama_360", 1920) == pytest.approx(350)
+    assert seconds("panorama_360", 2048) == pytest.approx(9 * 350)
+    assert seconds("drone_gps", 3200) == pytest.approx(3000)  # large photos as before
+    assert seconds("camera", 1920) == pytest.approx(350)      # a video frame is one tile

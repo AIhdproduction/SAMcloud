@@ -27,11 +27,15 @@ Both need an NVIDIA graphics card and an own Python environment, so the main env
 | found in | `SAMCLOUD_GSPLAT`, `gsplat_directory` in `config/splat.yaml`, `tools/gsplat` | `SAMCLOUD_PERF_GS`, `trainer_directory`, `tools/perf-gs` |
 
 **Setting up gsplat (Windows):** install Python 3.10 (64-bit) next to your other Python, then run `setup_gsplat.bat` in the
-SAMcloud folder once. It makes `tools/gsplat/.venv` from `requirements-gsplat.txt` (about 3 GB to download). Python 3.10 is
+SAMcloud folder once. It makes `tools/gsplat/.venv` from `requirements-gsplat.txt` (about 3 GB to download)
+and draws a small test picture at the end. Python 3.10 is
 needed because the ready-made gsplat for Windows exists for it only. `setup.bat` offers the same step. On Linux make
 `tools/gsplat/.venv` yourself with the packages of `requirements-gsplat.txt`, gsplat 1.5.3 from PyPI instead of the
 Windows file; it then compiles its CUDA part on first use (not tested by us). Without a trainer everything else works,
 and finished splats can still be viewed and shared.
+
+Every run starts with the same test picture, before the hours of the masks. The app does it once per state of the environment
+and remembers the result (`projects/.samcloud_splat_check.json`). If gsplat cannot draw, run `setup_gsplat.bat` again.
 
 **PERF-GS** is set up as its own documentation says, with its environment in `.venv`. SAMcloud never changes that folder.
 It makes a copy next to it (`perf-gs-samcloud-…`) with a few added lines: masks, photos read from disk instead of kept in

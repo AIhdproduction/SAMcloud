@@ -17,7 +17,8 @@ if not exist "tools\gsplat\.venv\Scripts\python.exe" py -3.10 -m venv "tools\gsp
 if errorlevel 1 goto failed
 "tools\gsplat\.venv\Scripts\python.exe" -m pip install --timeout 300 --retries 10 -r requirements-gsplat.txt
 if errorlevel 1 goto failed
-"tools\gsplat\.venv\Scripts\python.exe" -c "import torch, gsplat; from gsplat import csrc; assert torch.cuda.is_available(), 'PyTorch found no NVIDIA graphics card'"
+echo Checking that it can draw...
+"tools\gsplat\.venv\Scripts\python.exe" -c "import torch; assert torch.cuda.is_available(), 'PyTorch found no NVIDIA graphics card'; from samcloud.splat.gsplat_trainer import check; check()"
 if errorlevel 1 goto failed
 echo The splat trainer is ready.
 pause

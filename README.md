@@ -413,7 +413,8 @@ fit on the drive. The cache keeps the previous classes, so recomputing step 6
 from it is refused after a reclassification.
 
 More prompts cost time: indoor 360 runs take about 2 s per cubemap face
-(one SAM pass per 1024 px face); large drone photos are tiled and take longer.
+(one SAM pass per face, 1024 to 1232 px; 3.6 s at 1920 px); photos longer than two
+tiles (2016 px) are tiled and take longer.
 
 ### Step 1: SAM3 per image (SegEarth-OV3)
 
@@ -421,7 +422,7 @@ The method follows *SegEarth-OV3: Exploring SAM 3 for Open-Vocabulary
 Semantic Segmentation in Remote Sensing Images* (arXiv:2512.08730). It is
 implemented in `samcloud/engine/sam_labeler.py`.
 
-1. **Tiling:** every undistorted image is split into evenly spaced tiles
+1. **Tiling:** an undistorted image longer than two tiles is split into evenly spaced tiles
    (768, 1008, or 1280 px, overlap at least 0.2) so thin structures are not lost.
 2. **Raw heads:** SAM3 runs once per tile with all class prompts. SAMcloud reads
    the three heads separately instead of the final masks:

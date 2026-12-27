@@ -332,7 +332,12 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
             made_photos.append(scene.Photos(cameras, folder, run.work, indoor))
         return made_photos[0]
 
+    drawn: list[bool] = []
+
     def find_persons(photos: scene.Photos) -> None:
+        if kind == "gsplat" and not drawn:  # before the hours of the first step, not after them
+            trainer.check_drawing(run.work / "logs" / "check.log", cwd=run.work)
+            drawn.append(True)
         run.step("masks", [photos.label(i) for i in range(count)], lambda progress: scene.label_photos(photos, indoor, progress), indoor=indoor)
 
     def stereo_points() -> np.ndarray:

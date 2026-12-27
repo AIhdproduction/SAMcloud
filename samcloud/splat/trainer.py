@@ -23,11 +23,12 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-
+from typing import Any
 
 from samcloud.core.configuration import load_global_config
 from samcloud.core.gpu_memory import nvidia_smi
 from samcloud.core.paths import PROJECT_ROOT
+from samcloud.splat.meta import read_json, write_json
 from samcloud.splat.settings import DEFAULT_TRAINER
 from samcloud.splat.source import SplatError
 
@@ -37,6 +38,8 @@ GSPLAT_ENVIRONMENT = "SAMCLOUD_GSPLAT"
 WORKER = Path(__file__).with_name("trainer_worker.py")
 MIN_FREE_GPU_GB = 3.0
 MIN_FREE_RAM_GB = 8.0
+CHECK_FILE = PROJECT_ROOT / "projects" / ".samcloud_splat_check.json"  # last test drawing of gsplat
+CANNOT_DRAW = "splat.trainer.gsplat_broken"
 CUDA_OWN_GB = 0.8  # what CUDA itself takes beside the memory PyTorch counts
 
 _SSIM, _L1 = "shaders/losses/ssim_loss.slang", "shaders/losses/l1_l2_loss.slang"
@@ -166,6 +169,49 @@ def availability(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
     if not same:
         return answer("splat.trainer.wrong_version")
     return answer("" if nvidia_smi("memory.total") else "splat.trainer.no_gpu")
+
+
+def environment(root: Path | None = None) -> list[Any]:
+    """What a test drawing of gsplat depends on: the folder, its installed packages and the graphics driver."""
+    root = root or trainer_directory("gsplat")
+    places = ("Lib/site-packages", "lib/python3*/site-packages")  # Windows, Linux
+    packages = sorted({folder.name for place in places for folder in (root / ".venv").glob(f"{place}/*.dist-info")})
+    return [str(root), packages, nvidia_smi("driver_version")]
+
+
+def last_check(now: list[Any] | None = None) -> dict[str, Any] | None:
+    """``{"environment", "error"}`` of the test drawing in the present environment, "" = it can draw; None = not tested."""
+    stored = read_json(CHECK_FILE)
+    return stored if stored and stored.get("environment") == (now or environment()) else None
+
+
+def usable(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
+    """:func:`availability` and, for gsplat, the last test drawing. Starts nothing."""
+    available = availability(trainer)
+    if available["ok"] and trainer == "gsplat" and (last_check() or {}).get("error"):
+        return {**available, "ok": False, "reason_key": CANNOT_DRAW}
+    return available
+
+
+def check_drawing(log: Path, *, cwd: Path) -> None:
+    """Let gsplat draw a small picture (some seconds); the result is kept for :func:`usable`.
+
+    Raises :class:`SplatError`. Too little free memory is not kept: that says nothing about the installation."""
+    tested, error = environment(), None
+    try:
+        run_worker(["check"], log, cwd=cwd, timeout_s=900, trainer="gsplat")
+    except SplatError as failed:
+        if failed.key != "splat.error.training":
+            raise
+        if "out of memory" in str(failed).lower():
+            raise SplatError("splat.error.gpu_memory", str(failed)) from failed
+        error = failed
+    try:
+        write_json(CHECK_FILE, {"environment": tested, "error": str(error or "")})
+    except OSError as problem:  # only remembered for the app
+        print(f"WARNING: The result of the splat trainer check was not saved: {problem}", flush=True)
+    if error is not None:
+        raise SplatError(CANNOT_DRAW, f"gsplat cannot draw, run setup_gsplat.bat again. {error}") from error
 
 
 def patched_copy(root: Path) -> Path:

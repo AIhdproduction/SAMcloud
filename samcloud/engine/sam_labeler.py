@@ -13,7 +13,7 @@ merged back by taking the highest-confidence class at every pixel.
 Tiling is done so tile count is derived from image size, not a fixed
 stride: the tiles are evenly spaced to exactly cover the image edge to
 edge, so overlap grows a bit beyond the minimum instead of ever leaving a
-small leftover tile at the border. See compute_tile_starts().
+small leftover tile at the border. See tiles.py.
 
 NOTE: SAM3 / SAM3SemanticPredictor is a very recent release (Nov 2025).
 The exact call signature below matches the ultralytics docs at the time
@@ -22,7 +22,6 @@ that needs updating - everything downstream just consumes the raster
 this module returns.
 """
 
-import math
 import time
 from pathlib import Path
 from typing import Callable
@@ -36,52 +35,7 @@ from ultralytics.models.sam import SAM3SemanticPredictor
 
 from samcloud.dxf.cancel import CancelToken, check_cancel
 from samcloud.core.images import read_stored
-
-
-def compute_tile_starts(dim, tile, min_overlap_frac=0.2):
-    """
-    Returns (starts, tile_size) for one dimension (width or height).
-
-    If the image is smaller than or equal to one tile, returns a single
-    tile spanning the whole dimension.
-
-    Otherwise, computes the minimum number of tiles needed so that overlap
-    between neighbours is at least min_overlap_frac of the tile size, then
-    spaces that many tiles EVENLY from 0 to (dim - tile). Because the tile
-    count is rounded up, the actual overlap ends up slightly larger than
-    the minimum instead of leaving a smaller, unevenly-sized last tile.
-    """
-    if dim <= 0 or tile <= 0:
-        raise ValueError("dim and tile must be positive")
-    if not 0 <= min_overlap_frac < 1:
-        raise ValueError("min_overlap_frac must be in [0, 1)")
-
-    if dim <= tile:
-        return [0], dim
-
-    stride_max = tile * (1.0 - min_overlap_frac)
-    n_tiles = max(2, math.ceil((dim - tile) / stride_max) + 1)
-
-    if n_tiles == 2:
-        starts = [0, dim - tile]
-    else:
-        step = (dim - tile) / (n_tiles - 1)
-        starts = [round(i * step) for i in range(n_tiles)]
-
-    # de-duplicate in case rounding collapsed two starts onto each other
-    starts = sorted(set(starts))
-    starts[0] = 0
-    starts[-1] = dim - tile
-    return starts, tile
-
-
-def iter_tiles(width, height, tile_size, min_overlap_frac=0.2):
-    """Yields (x0, y0, x1, y1) boxes covering the full image, no leftovers."""
-    xs, tile_w = compute_tile_starts(width, tile_size, min_overlap_frac)
-    ys, tile_h = compute_tile_starts(height, tile_size, min_overlap_frac)
-    for y0 in ys:
-        for x0 in xs:
-            yield x0, y0, x0 + tile_w, y0 + tile_h
+from samcloud.engine.tiles import WHOLE_RASTER, compute_tile_starts, effective_tile_size, iter_tiles  # noqa: F401 - also imported from here
 
 
 def aggregate_instances(inst_probs, conf_scores, query_threshold):
@@ -278,16 +232,6 @@ class RawHeadSAM3SemanticPredictor(_PromptBatchingMixin, SAM3SemanticPredictor):
             retained_query_counts,
             instances,
         )]
-
-
-def effective_tile_size(width, height, tile_size):
-    """Use one tile for images up to 1.5x a tile (1024 or 1440 px cubemap faces).
-
-    SAM3 runs at a 644 px canvas anyway; splitting a 1024 px face into four
-    1008 px tiles costs four passes for almost identical content.
-    """
-    longest = max(int(width), int(height))
-    return longest if longest <= 1.5 * int(tile_size) else int(tile_size)
 
 
 def resolve_prompts(class_names, prompts=None):
@@ -500,7 +444,7 @@ class SemanticLabeler:
         height, width = img.shape[:2]
         raster = np.zeros((height, width), dtype=np.uint8)
         best_conf = np.zeros((height, width), dtype=np.float32)
-        tiles = list(iter_tiles(width, height, effective_tile_size(width, height, self.tile_size), self.min_overlap_frac))
+        tiles = list(iter_tiles(width, height, effective_tile_size(width, height, self.tile_size, WHOLE_RASTER), self.min_overlap_frac))
         for index, (x0, y0, x1, y1) in enumerate(tiles, start=1):
             check_cancel(cancel)
             tile_raster, tile_conf = self._label_tile(img[y0:y1, x0:x1])

@@ -209,3 +209,47 @@ def test_cubemap_faces_are_one_tile_but_large_photos_are_tiled() -> None:
 
 def test_native_1440_cubemap_faces_are_one_tile() -> None:
     assert sam_labeler.effective_tile_size(1440, 1440, 1008) == 1440
+
+
+def test_images_up_to_two_tiles_are_classified_in_one_piece() -> None:
+    def count(width, height, *whole):
+        return len(list(sam_labeler.iter_tiles(width, height, sam_labeler.effective_tile_size(width, height, 1008, *whole), 0.2)))
+
+    assert count(1920, 1920) == count(1920, 1080) == count(2016, 2016) == 1
+    assert count(2017, 2017) == 9 and count(4000, 3000) == 20 and count(3000, 2250) == 12  # drones as before
+
+
+def test_person_masks_keep_their_tiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    labeler = object.__new__(sam_labeler.SemanticLabeler)
+    labeler.tile_size, labeler.min_overlap_frac = 1008, 0.2
+    seen = []
+    monkeypatch.setattr(labeler, "_label_tile", lambda tile: (seen.append(tile.shape), (np.zeros(tile.shape[:2], np.uint8), np.zeros(tile.shape[:2], np.float32)))[1])
+    labeler.label_image_scores(np.zeros((1920, 1920, 3), np.uint8))
+    assert len(seen) == 9
+    seen.clear()
+    labeler.label_image_scores(np.zeros((1232, 1232, 3), np.uint8))
+    assert len(seen) == 1
+
+
+def test_classification_scores_a_1920_face_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    labeler = object.__new__(sam_labeler.HeadFusionLabeler)
+    labeler.class_names, labeler.tile_size, labeler.min_overlap_frac = ["wall"], 1008, 0.2
+    labeler.last_instances, labeler.fine_queries = None, None
+    seen = []
+
+    def score(tile):
+        seen.append(tile.shape[:2])
+        return sam_labeler.torch.zeros((1, *tile.shape[:2]))
+
+    monkeypatch.setattr(labeler, "_score_tile", score)
+    labeler.score_points("x.png", np.array([5, 1900]), np.array([5, 1900]), image=np.zeros((1920, 1920, 3), np.uint8))
+    assert seen == [(1920, 1920)]
+
+
+def test_scan_views_keep_their_tiles() -> None:
+    from types import SimpleNamespace
+
+    from samcloud.scan.classify import _tile_plan
+
+    view = SimpleNamespace(size=1920, id="front")
+    assert len(_tile_plan(view, "native")) == 9  # part of the identity of stored results

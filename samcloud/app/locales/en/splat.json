@@ -69,7 +69,8 @@
     "wrong_version": "The installed version of PERF-GS does not match SAMcloud.",
     "no_gpu": "No NVIDIA graphics card was found.",
     "gsplat_missing": "The splat trainer gsplat is not set up yet. Run setup_gsplat.bat in the SAMcloud folder once, then it is ready.",
-    "gsplat_version": "The installed version of gsplat does not match SAMcloud. Run setup_gsplat.bat in the SAMcloud folder again."
+    "gsplat_version": "The installed version of gsplat does not match SAMcloud. Run setup_gsplat.bat in the SAMcloud folder again.",
+    "gsplat_broken": "The splat trainer gsplat is installed but cannot draw. Run setup_gsplat.bat in the SAMcloud folder again, it adds missing parts."
   },
   "switch": {
     "label": "Gaussian splat",
