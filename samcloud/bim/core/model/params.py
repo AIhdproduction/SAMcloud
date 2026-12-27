@@ -186,6 +186,7 @@ PARAM_SCHEMAS: dict[ElementKind, tuple[ParamSpec, ...]] = {
         _typed("flights", "flights", "", "Flights: riser count, landing length, landing outline."),
         _num("nosing", "m", 0.0, 0.1, 0.001, "Nosing projection of the treads."),
         _num("landing_thickness", "m", 0.05, 0.5, 0.005, "Landing slab thickness."),
+        _typed("treads", "polygon_list", "m", "Tread outlines from the bottom up (curved or free stair); empty for a straight stair."),
     ),
 }
 
