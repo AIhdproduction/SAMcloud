@@ -9,8 +9,9 @@ finished cloud hides it; window panes hide nothing, what is seen through them is
 * at least MIN_PHOTOS photos count: an image behind a mirror, wall or cabinet is hidden by that surface,
 * at most MAX_SHARE of them have it on a mirror mask: images in a mirror whose surface has no points,
 * at most MAX_SHARE of them have it on a person or pet,
-* in at least MATCH of them the photo has its colour there: in front of or behind a floating point the photos show
-  something else, and a person has moved on,
+* enough of them have its colour there. MATCH_EMPTY when nothing of the finished cloud lies behind it (in at most MAX_SHARE
+  of the photos): the view outside, where missing things also hide each other. MATCH before a finished surface: that is where
+  points float, and the photos show the surface instead of them,
 * within LAYER_M of the finished cloud it has another colour than the cloud there: otherwise it is a second layer of the
   same surface, not a thin part before it.
 
@@ -34,7 +35,7 @@ from scipy.spatial import cKDTree
 from samcloud.splat import plan, scene, source
 
 GAP_M, GAP_SHARE = 0.05, 0.015  # nearer to the finished cloud (or this share of the distance to the camera): only moved or merged
-MIN_PHOTOS, MAX_SHARE, MATCH = 3, 0.2, 0.6
+MIN_PHOTOS, MAX_SHARE, MATCH, MATCH_EMPTY = 3, 0.2, 0.8, 0.3
 COLOUR = 40.0                   # mean difference of the channels, the exposure of the photos differs
 LAYER_M = 0.25
 DEPTH_SHARE = 0.015
@@ -127,8 +128,9 @@ def judge(project_dir: Path, photos: scene.Photos, solid: np.ndarray, extra: np.
 
 def accepted(votes: dict[str, np.ndarray], coloured: np.ndarray, layer: np.ndarray) -> np.ndarray:
     """Candidates that come back."""
+    empty = votes["before"] <= MAX_SHARE
     return (~layer & (votes["photos"] >= MIN_PHOTOS) & (votes["mirror"] <= MAX_SHARE) & (votes["person"] <= MAX_SHARE)
-            & np.where(coloured, votes["match"] >= MATCH, (votes["before"] <= MAX_SHARE) & (votes["seen"] >= DEPTH_SHARE)))
+            & np.where(coloured, votes["match"] >= np.where(empty, MATCH_EMPTY, MATCH), empty & (votes["seen"] >= DEPTH_SHARE)))
 
 
 def finished_cloud(project_dir: Path, photos: scene.Photos, unit: float,
@@ -154,6 +156,6 @@ def finished_cloud(project_dir: Path, photos: scene.Photos, unit: float,
               "second_layer": int(layer.sum()),
               "hidden_or_rare": int((last["photos"] < MIN_PHOTOS).sum()), "mirror": int((last["mirror"] > MAX_SHARE).sum()),
               "person": int((last["person"] > MAX_SHARE).sum()),
-              "other_colour": int(((last["match"] < MATCH) & (colour[:, 0] >= 0)).sum()),
+              "other_colour": int(((last["match"] < np.where(last["before"] <= MAX_SHARE, MATCH_EMPTY, MATCH)) & (colour[:, 0] >= 0)).sum()),
               "mirror_masks": (products / "dense" / "sam_mirror").is_dir(), "depth_points": source.depth_points_file(project_dir) is not None}
     return np.concatenate([cloud[~bodies], panes, extra[back]]), report
