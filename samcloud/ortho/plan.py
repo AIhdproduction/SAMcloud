@@ -95,6 +95,7 @@ from samcloud.scan_cad.glazing import doors_behind, refined_windows, window_open
 from samcloud.scan_cad.ceilings import apply_ceilings, ceiling_mask
 from samcloud.scan_cad.levels import height_to_next_floor, scanner_shadows, seen_from_outside, without_outdoor_doors, without_outdoor_ground
 from samcloud.scan_cad.evidence import columns_once, furniture_off_the_flights, stair_heads, walls_at_stair_heads, walls_end_below_stairs, without_railings, without_stubs
+from samcloud.scan_cad.photo_openings import fingerprint_key as photo_openings_key, photo_openings, photo_report
 from samcloud.scan_cad.project import is_combined, is_scan_project
 from samcloud.scan_cad.walls import ScanWallSettings, columns_in_walls, scan_openings, scan_plan_faces, scan_walls, without_free_standing_doors
 from samcloud.scan_cad.terraces import add_terraces
@@ -345,6 +346,9 @@ def clean_plan_fingerprint(
     depth_key = plan_depth_fingerprint(project)
     if depth_key is not None:  # only when depth is used: projects without a product keep their fingerprint
         payload["depth_in_plan"] = depth_key
+    scan_photos = photo_openings_key(project) if plan_settings.indoor_scan_walls.enabled else None
+    if scan_photos is not None:  # only a scan with stored panorama masks: other projects keep their fingerprint
+        payload["scan_photos"] = scan_photos
     if load_config_overlay():  # e.g. the scan profile: sections outside plan_settings change the plan too
         payload["config_overlay"] = load_config_overlay()
     from samcloud.core.metric_scale import metric_scale_decision
@@ -1120,6 +1124,9 @@ def _generate_indoor_clean_plan(
         doors = doors_behind([window for window in refined if window not in windows], without_free_standing_doors(scan, measured_openings, units_per_metre), openings, units_per_metre)
         if doors:
             openings = without_outdoor_doors(openings + doors, faces, outside, inside, grid, units_per_metre)
+        shown = photo_openings(project, frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, scan, openings, units_per_metre)
+        openings += shown
+        openings_3d_info["photo_openings"] = photo_report(shown, units_per_metre)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side
