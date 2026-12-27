@@ -21,6 +21,7 @@ from samcloud.engine.processing_cache import mark_reclassified
 
 STAGING = "alignment_new"
 READY = "ready.json"
+STARTED = "started"
 OLD_SPARSE = "sparse_old"
 # reports that describe one alignment; without a new one the old must not be read any more
 REPORTS = ("control_points_report.json", "apriltag_report.json", "gravity_alignment.json", "capture_sources.json",
@@ -44,6 +45,7 @@ def start(products: Path) -> Path:
         shutil.rmtree(staging)
     for name in ("sparse", "reports"):
         (staging / name).mkdir(parents=True)
+    (staging / STARTED).touch()
     return staging
 
 
@@ -56,11 +58,13 @@ def publish(products: Path) -> None:
         text = report.read_text(encoding="utf-8")
         if old in text:
             report.write_text(text.replace(old, new), encoding="utf-8")
-    plan = {"stamp": f"{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}",
-            "files": [name for name, (source, _target) in _files(products).items() if source.is_file()]}
+    plan = {"stamp": _stamp(), "files": [name for name, (source, _target) in _files(products).items() if source.is_file()]}
     ready = staging / READY
     temporary = ready.with_suffix(".tmp")
-    temporary.write_text(json.dumps(plan), encoding="utf-8")
+    with temporary.open("w", encoding="utf-8") as file:
+        json.dump(plan, file)
+        file.flush()
+        os.fsync(file.fileno())  # on the disk before anything is moved, also when the power fails
     os.replace(temporary, ready)
     try:
         _swap_sparse(products)
@@ -77,7 +81,12 @@ def finish(products: Path) -> bool:
     ready = staging / READY
     if not ready.is_file():
         return False
-    plan = json.loads(ready.read_text(encoding="utf-8"))
+    plan = _read_plan(ready)
+    if plan is None:
+        if (staging / "sparse").is_dir():  # not exchanged yet: the old alignment stays
+            _swap_back(products)
+            return False
+        plan = _plan_from_files(products)
     _swap_sparse(products)
     mark_outdated(products)
     mark_reclassified(products.parent, "realigned_at")  # the processing cache holds the old cloud and cameras
@@ -93,6 +102,27 @@ def finish(products: Path) -> bool:
         _move(source, target)
     shutil.rmtree(staging)
     return True
+
+
+def _stamp() -> str:
+    return f"{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
+
+
+def _read_plan(ready: Path) -> dict | None:
+    """None when the file is empty or damaged."""
+    try:
+        plan = json.loads(ready.read_text(encoding="utf-8"))
+        return {"stamp": str(plan["stamp"]), "files": [str(name) for name in plan["files"]]}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _plan_from_files(products: Path) -> dict:
+    """The plan when ``ready.json`` is damaged: a file in place that is younger than the start of the run is a new one."""
+    started = products / STAGING / STARTED
+    since = started.stat().st_mtime if started.is_file() else float("inf")
+    return {"stamp": _stamp(), "files": [name for name, (source, target) in _files(products).items()
+                                         if source.is_file() or (target.is_file() and target.stat().st_mtime >= since)]}
 
 
 def _files(products: Path) -> dict[str, tuple[Path, Path]]:

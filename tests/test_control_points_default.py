@@ -292,7 +292,7 @@ def test_height_shift_is_only_applied_after_a_failed_gate(
     monkeypatch.setitem(
         sys.modules,
         "samcloud.drone.height_correction",
-        SimpleNamespace(apply_height_shift=lambda _project, shift: applied.append(float(shift["height_offset_m"]))),
+        SimpleNamespace(apply_height_shift=lambda _project, shift, _georeference: applied.append(float(shift["height_offset_m"]))),
     )
     monkeypatch.setattr(pipeline, "camera_intrinsics", lambda _reconstruction: {})
     monkeypatch.setattr(pipeline, "run_gcp_bundle_adjustment", lambda *_args, **_kwargs: {"intrinsics": {}})

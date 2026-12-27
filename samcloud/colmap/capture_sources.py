@@ -204,9 +204,13 @@ def save_report(report_directory: Path, report: Mapping[str, Any]) -> None:
     (report_directory / REPORT_NAME).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def load_report(project_directory: Path) -> dict[str, Any] | None:
+def load_report(project_directory: Path, *, unpublished: bool = False) -> dict[str, Any] | None:
+    """The report of the valid model, or of a new alignment that runs or failed before it replaced that model."""
+    from samcloud.engine.alignment_switch import STAGING
+
+    folder = Path(project_directory) / "products" / STAGING if unpublished else Path(project_directory)
     try:
-        value = json.loads((Path(project_directory) / "reports" / REPORT_NAME).read_text(encoding="utf-8"))
+        value = json.loads((folder / "reports" / REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) and isinstance(value.get("sources"), list) else None

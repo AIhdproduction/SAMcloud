@@ -411,3 +411,20 @@ def test_moge2_provider_loads_checkpoint_itself_with_weights_only(
     assert wrapped_model.strict is False
     assert bare_model.state is bare
     assert {"encoder", "neck", "points_head", "normal_head", "mask_head", "scale_head"} <= set(bare_model.config)
+
+
+def test_new_depth_and_normals_never_write_into_the_cache(tmp_path: Path) -> None:
+    import os
+
+    dense = _dense(tmp_path)
+    linked = {}
+    for folder in ("depth_prior", "depth_normals"):
+        (dense / folder).mkdir()
+        np.save(dense / folder / "a.png.npy", np.zeros((2, 2), np.float16))
+        linked[tmp_path / f"{folder}.npy"] = (dense / folder / "a.png.npy").read_bytes()
+        os.link(dense / folder / "a.png.npy", tmp_path / f"{folder}.npy")
+    dp.compute_depth_priors(dense, [_view()], _settings(normals=True), estimator=_FakeEstimator(),
+                            image_reader=lambda _path: np.zeros((SIZE, SIZE, 3), np.uint8))
+    for folder in ("depth_prior", "depth_normals"):
+        assert np.load(dense / folder / "a.png.npy").shape[:2] == (SIZE, SIZE)
+    assert {path: path.read_bytes() for path in linked} == linked

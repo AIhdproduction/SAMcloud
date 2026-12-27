@@ -428,3 +428,143 @@ def test_the_environment_model_is_made_again_only_when_its_inputs_changed(tmp_pa
     (products / "environment" / "settings.json").write_text('{"dxf": {"labels": {"enabled": false}}}', encoding="utf-8"); pipeline.run_auto_dxf_stage()
     pipeline.run_auto_dxf_stage()
     assert calls == [False, True, False, False, False, True]
+
+
+# ---- damaged journal, second start, height correction of a new alignment ----
+
+
+@pytest.mark.parametrize("content", ["", "{", "[]", "{}"])
+def test_a_damaged_journal_never_blocks_the_project(tmp_path, monkeypatch, content):
+    from samcloud.engine import alignment_switch
+
+    class Crash(BaseException):
+        pass
+
+    move, stop = alignment_switch._move, 0
+    while True:
+        stop += 1
+        project = tmp_path / str(stop); project.mkdir()
+        products, before, count = _prepared(project), _state(project), [0]
+        for path in (products / "georeference.json", project / "reports" / "control_points_report.json"):
+            os.utime(path, (1_000_000_000, 1_000_000_000))  # of an earlier day
+
+        def crashing(source, target):
+            if source.exists():
+                count[0] += 1
+                if count[0] == stop:
+                    raise Crash
+            move(source, target)
+        crashed = False
+        with monkeypatch.context() as patch:
+            patch.setattr(alignment_switch, "_move", crashing)
+            patch.setattr(alignment_switch, "_swap_back", lambda _products: None)
+            try:
+                alignment_switch.publish(products)
+            except Crash:
+                crashed = True
+        if not crashed:
+            break
+        (products / "alignment_new" / "ready.json").write_text(content, encoding="utf-8")
+        exchanged = not (products / "alignment_new" / "sparse").is_dir()
+        assert alignment_switch.finish(products) is exchanged
+        if exchanged:
+            _check_exchanged_files(products)
+        else:
+            assert _state(project) == before
+        assert not alignment_switch.finish(products)
+    assert stop == 9
+
+
+def _check_exchanged_files(products: Path) -> None:
+    assert pipeline._model_point_count(products / "sparse" / "0") == 2_000
+    assert json.loads((products / "georeference.json").read_text(encoding="utf-8")) == {"new": 1}
+    assert (products.parent / "reports" / "gravity_alignment.json").is_file()
+    assert not (products.parent / "reports" / "control_points_report.json").exists()
+    assert [path.read_text(encoding="utf-8") for path in (products.parent / "reports").glob("previous_alignment_*/control_points_report.json")] \
+        == ['{"points": ["old"]}']
+
+
+_HOLD = """
+import sys
+from types import SimpleNamespace
+from pathlib import Path
+from samcloud.engine import pipeline
+args = pipeline._argument_parser().parse_args(["--capture-type", "camera", "--outdir", sys.argv[1]])
+with pipeline._only_complete_run(args):
+    print("locked", flush=True)
+    sys.stdin.read()
+"""
+
+
+def _cli(monkeypatch, products: Path, *extra: str) -> list[str]:
+    done: list[str] = []
+    monkeypatch.setattr(pipeline, "main", lambda: done.append("main"))
+    monkeypatch.setattr(pipeline, "run_auto_dxf_stage", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["pipeline", "--capture-type", "camera", "--outdir", str(products), *extra])
+    pipeline.run_cli()
+    return done
+
+
+def test_a_second_complete_run_of_the_same_project_stops_with_a_message(tmp_path, monkeypatch):
+    import subprocess
+
+    products = tmp_path / "products"
+    first = subprocess.Popen([sys.executable, "-c", _HOLD, str(products)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert first.stdout.readline().strip() == "locked"
+        with pytest.raises(SystemExit) as stopped:
+            _cli(monkeypatch, products)
+        assert "wird bereits verarbeitet" in str(stopped.value) and "already being processed" in str(stopped.value)
+        for resume in ("--resume-dense-stereo", "--resume-classification", "--resume-after-control-points", "--reclassify", "--refine-from-cache"):
+            assert _cli(monkeypatch, products, resume) == ["main"]
+        assert _cli(monkeypatch, tmp_path / "other" / "products") == ["main"]
+    finally:
+        first.kill(); first.wait()
+    assert _cli(monkeypatch, products) == ["main"]  # the killed run left its number behind
+    assert _cli(monkeypatch, products) == ["main"]
+
+
+def test_a_dead_process_blocks_nothing_on_a_drive_without_locks(tmp_path, monkeypatch):
+    from samcloud.assistant import history
+
+    monkeypatch.setattr(history, "_try_lock", lambda _handle: False)
+    lock = tmp_path / "products" / "pipeline_run.lock"; lock.parent.mkdir()
+    lock.write_text(" 999999999 2020-01-01T00:00:00\n", encoding="utf-8")
+    assert _cli(monkeypatch, lock.parent) == ["main"]
+    with pytest.raises(SystemExit, match=str(os.getpid())):  # the number in the file is that of a living run
+        _cli(monkeypatch, lock.parent)
+
+
+def test_the_height_correction_of_a_new_alignment_leaves_the_finished_project(tmp_path, monkeypatch):
+    from samcloud.engine import alignment_switch
+
+    products = _finished(tmp_path)
+    old = (products / "georeference.json").read_bytes()
+    new = alignment_switch.start(products) / "georeference.json"
+    new.write_text("{}", encoding="utf-8")
+    model = new.parent / "sparse" / "0"; model.mkdir()
+    monkeypatch.setitem(sys.modules, "pycolmap", SimpleNamespace(Reconstruction=lambda _path: SimpleNamespace()))
+    for name, value in {"camera_intrinsics": {}, "run_gcp_bundle_adjustment": {"intrinsics": {}}, "quality_gate": (False, [], {}),
+                        "populate_review_projections": None, "save_detections": None,
+                        "build_control_point_report": {"gate": {"passed": False}, "points": []}}.items():
+        monkeypatch.setattr(pipeline, name, lambda *_a, _value=value, **_k: _value)
+    detections = {f"P{index}": {"enabled": True, "triangulated_model_xyz": [float(index), 0.0, 0.0]} for index in range(3)}
+    references = {name: np.asarray(entry["triangulated_model_xyz"]) for name, entry in detections.items()}
+    report = new.parent / "reports" / "control_points_report.json"
+    assert pipeline._finish_control_point_adjustment(
+        model, tmp_path / "control_points", "EPSG:4978", {"max_gate_iterations": 1}, report, detections, {}, references, references,
+        list(detections), rtk=False, use_pose_priors=False, quick_correction={"height_offset_m": 0.04}) is None
+    assert json.loads(new.read_text(encoding="utf-8"))["height_offset_m"] == 0.04
+    assert json.loads(report.read_text(encoding="utf-8"))["quick_correction"]["applied"] is True
+    assert (products / "georeference.json").read_bytes() == old
+
+
+def test_the_size_record_never_writes_into_the_cache(tmp_path, monkeypatch):
+    dense = tmp_path / "products" / "dense"
+    _shared(dense / "stereo" / "max_image_size.txt", tmp_path / "cache" / "max_image_size.txt", b"1520")
+    monkeypatch.setattr(pipeline, "_filter_stereo_workspace", lambda _dense: [])
+    monkeypatch.setattr(pipeline, "_open_stereo_maps", lambda *_a: (_ for _ in ()).throw(SystemExit("recorded")))
+    with pytest.raises(SystemExit, match="recorded"):
+        pipeline._run_dense_stereo("colmap", dense, {}, 0, 3, 1920, SimpleNamespace(settings={}))
+    assert (dense / "stereo" / "max_image_size.txt").read_text(encoding="utf-8").strip() == "1920"
+    assert (tmp_path / "cache" / "max_image_size.txt").read_bytes() == b"1520"

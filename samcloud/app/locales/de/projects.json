@@ -183,6 +183,7 @@
     },
     "report": {
       "title": "Ausgerichtete Aufnahmen",
+      "title_unpublished": "Neue Ausrichtung (nicht fertig oder gescheitert, noch nicht übernommen)",
       "row": "{name}: {registered}/{images}",
       "adopted": "übernommen",
       "not_adopted": "nicht übernommen",

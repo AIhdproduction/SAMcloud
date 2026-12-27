@@ -324,6 +324,29 @@ def test_complete_sources_keep_the_model_and_partial_ones_are_reported(tmp_path:
     assert cs.messages(report) == [("partial", {"name": "photos", "registered": 4, "images": 8})]
 
 
+@pytest.mark.anyio
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+async def test_the_reason_of_a_failed_alignment_is_shown_beside_the_valid_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.app.components import recordings_editor
+    from samcloud.engine import alignment_switch
+
+    names = [f"video_01/v{i}.jpg" for i in range(6)] + [f"photos_02/p{i}.jpg" for i in range(8)]
+    _model(tmp_path / "valid" / "0", names)
+    pipeline._check_recordings_aligned(tmp_path / "valid", tmp_path / "valid" / "0", _manifest(6, 8), tmp_path / "reports")
+    valid = (tmp_path / "reports" / "capture_sources.json").read_bytes()
+    staging = alignment_switch.start(tmp_path / "products")
+    _model(staging / "sparse" / "0", ["video_01/v0.jpg", "photos_02/p0.jpg"])
+    with pytest.raises(SystemExit):
+        pipeline._check_recordings_aligned(staging / "sparse", staging / "sparse" / "0", _manifest(6, 8), staging / "reports")
+    assert (tmp_path / "reports" / "capture_sources.json").read_bytes() == valid
+    async with _page_user("/report", lambda: recordings_editor.render_recordings_report(tmp_path), None, monkeypatch) as user:
+        await user.should_see("New alignment (not finished or failed, not in use yet)")
+        await user.should_see("1/6 (")
+        await user.should_see("does not fit")
+        await user.should_see("Aligned recordings")
+        await user.should_see("6/6 (")
+
+
 def test_the_model_before_a_repair_is_no_other_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from samcloud.engine import pipeline
 

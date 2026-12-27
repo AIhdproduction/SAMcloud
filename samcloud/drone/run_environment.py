@@ -29,6 +29,9 @@ DEPENDENCIES = {"semantics": ("load",), "terrain": ("load",), "vegetation": ("te
                 "qa": ("export",), "report": ("qa",)}
 
 
+RESUMED = "resume: completed checkpoint"  # reason of a step taken over from an earlier run; it stays completed
+
+
 def _dump(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as fh: pickle.dump(value, fh)
@@ -953,6 +956,20 @@ def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False,
     return {key: report.get(key) for key in keys if key in report}
 
 
+def _review_switched_on(project, previous, *, ai_review, cad_only, provider, model) -> bool:
+    """True when the review step completed without a review (AI off or not set up) and the review is active now."""
+    if (previous.get("outputs") or {}).get("status") != "skipped" or (cad_only and ai_review is not True):
+        return False
+    try:
+        from samcloud.dxf.ai_review import check_active, resolve_settings, run_override
+
+        override = run_override(ai_review, project)
+        return check_active(override, resolve_settings(ai_review=override, provider=provider, model=model, project_dir=project))[0]
+    except Exception as exc:  # noqa: BLE001 - the chain never needs the review
+        LOGGER.warning("AI review state unknown: %s", exc)
+        return False
+
+
 def _assistant_scene_plan(project, scene, groups, edited_scene=None):
     """AI-assistant edits of the site (``products/assistant/site/edits.json``) as a ``ScenePlan``; None without edits.
 
@@ -1562,9 +1579,12 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
     for name in STEPS:
         if name not in active: continue
         previous=state["steps"].get(name, {})
-        fresh_review = name == "ai_review" and bool(ai_review_fresh)  # a fresh review reruns even on a resumed run
-        if resume and previous.get("status") == "done" and not steps and not any(d in rebuilt for d in DEPENDENCIES.get(name, ())) and not fresh_review:
-            state["steps"][name]={**previous,"status":"skipped","reason":"resume: completed checkpoint"}; _json(state_path,state); continue
+        completed = previous.get("status") == "done" or (previous.get("status") == "skipped" and previous.get("reason") == RESUMED)
+        # a fresh review reruns even on a resumed run, and so does one that was switched off when its step completed
+        fresh_review = name == "ai_review" and (bool(ai_review_fresh) or (completed and _review_switched_on(
+            project, previous, ai_review=ai_review, cad_only=cad_only, provider=ai_provider, model=ai_model)))
+        if resume and completed and not steps and not any(d in rebuilt for d in DEPENDENCIES.get(name, ())) and not fresh_review:
+            state["steps"][name]={**previous,"status":"skipped","reason":RESUMED}; _json(state_path,state); continue
         failed=[] if name == "report" else [d for d in DEPENDENCIES.get(name, ()) if state["steps"].get(d,{}).get("status") in ("failed","skipped") and not (cache / f"{d}.pkl").exists()]
         if failed:
             state["steps"][name]={"status":"skipped","reason":"dependency unavailable: "+", ".join(failed),"seconds":0}; _json(state_path,state); continue

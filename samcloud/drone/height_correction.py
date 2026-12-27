@@ -86,10 +86,9 @@ def estimate_height_shift(
     }
 
 
-def apply_height_shift(project_dir: Path | str, shift: dict[str, Any] | float) -> Path:
-    """Copy-backup and apply a checkpoint-derived target-height offset."""
-    project = Path(project_dir)
-    georeference_path = project / "products" / "georeference.json"
+def apply_height_shift(project_dir: Path | str, shift: dict[str, Any] | float, georeference_path: Path | None = None) -> Path:
+    """Copy-backup and apply a checkpoint-derived target-height offset (default: to the georeference of the project)."""
+    georeference_path = georeference_path or Path(project_dir) / "products" / "georeference.json"
     if not georeference_path.is_file():
         raise FileNotFoundError(f"Georeference file not found: {georeference_path}")
     try:

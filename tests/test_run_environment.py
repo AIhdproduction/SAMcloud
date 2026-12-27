@@ -291,3 +291,37 @@ def test_a_new_pavement_or_tin_result_rebuilds_the_site_elements() -> None:
 
     assert "site" in active("pavement") and "site" in active("tin")
     assert "site" not in active("buildings") and "site" not in active("vegetation")
+
+
+def test_unchanged_runs_stay_finished_and_a_switched_on_review_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every further unchanged run does nothing; only a review that never ran is made up when it is switched on."""
+    from samcloud.drone import run_environment as module
+    from samcloud.dxf import ai_review
+
+    ran, active, review = [], [False], []
+
+    def step(name, outputs):
+        def run(_project, _out, _cfg, cache, *_args, **_kwargs):
+            ran.append(name)
+            (cache / f"{name}.pkl").write_bytes(b"")
+            return outputs()
+        return run
+
+    monkeypatch.setattr(module, "HANDLERS", {name: step(name, dict) for name in module.STEPS})
+    monkeypatch.setattr(module, "_step_report", step("report", dict))
+    monkeypatch.setattr(module, "_step_ai_review", step("ai_review", lambda: review.append(1) or {"status": "ok" if active[0] else "skipped"}))
+    monkeypatch.setattr(module, "_apply_boundary", lambda *_args: None)
+    monkeypatch.setattr(ai_review, "check_active", lambda *_args, **_kwargs: (active[0], ""))
+
+    def steps(**options) -> int:
+        before = len(ran)
+        module._run_environment(tmp_path, config={}, **options)
+        return len(ran) - before
+
+    assert [steps(resume=False), steps(), steps(), steps()] == [13, 0, 0, 0]
+    active[0] = True
+    assert steps(cad_only=True) == 0
+    assert steps() == 1 and ran[-1] == "ai_review" and len(review) == 2
+    assert [steps(), steps()] == [0, 0]  # reviewed once, the quota is not used again
+    active[0] = False; steps(); active[0] = True
+    assert steps() == 0

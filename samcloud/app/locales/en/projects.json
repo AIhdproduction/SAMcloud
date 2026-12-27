@@ -183,6 +183,7 @@
     },
     "report": {
       "title": "Aligned recordings",
+      "title_unpublished": "New alignment (not finished or failed, not in use yet)",
       "row": "{name}: {registered}/{images}",
       "adopted": "used",
       "not_adopted": "not used",

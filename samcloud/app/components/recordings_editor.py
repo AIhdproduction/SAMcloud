@@ -49,21 +49,29 @@ def report_lines(report: Mapping[str, Any]) -> tuple[list[tuple[bool, str]], lis
 
 
 def render_recordings_report(project_directory: Path) -> None:
-    """Images aligned per recording and every message about them; follows a running calculation."""
+    """Images aligned per recording and every message about them; follows a running calculation.
+
+    A new alignment that is not finished or failed is shown above the report of the valid model."""
     from samcloud.colmap.capture_sources import load_report
 
     box = ui.column().classes("w-full items-center gap-1 q-mt-md").props("role=status aria-live=polite").mark("recordings-report")
     shown: dict[str, Any] = {}
 
     def refresh() -> None:
-        report = load_report(project_directory)
-        if report is None or report == shown.get("report"):
+        reports = {"title_unpublished": load_report(project_directory, unpublished=True), "title": load_report(project_directory)}
+        if reports == shown:
             return
-        shown["report"] = report
-        rows, notes = report_lines(report)
+        shown.update(reports)
         box.clear()
         with box:
-            ui.label(t("projects.recordings.report.title")).classes("text-sm font-medium")
+            for title, report in reports.items():
+                if report is not None:
+                    show(title, report)
+
+    def show(title: str, report: Mapping[str, Any]) -> None:
+        rows, notes = report_lines(report)
+        with ui.column().classes("w-full items-center gap-1"):
+            ui.label(t(f"projects.recordings.report.{title}")).classes("text-sm font-medium")
             for adopted, text in rows:
                 with ui.row().classes("items-center gap-1 no-wrap"):
                     ui.icon("check_circle" if adopted else "cancel").classes(

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Collection, NamedTuple, NoReturn
 
@@ -1964,18 +1965,20 @@ def _quick_height_correction(checkpoint_report: Path) -> dict | None:
     return None
 
 
-def _apply_quick_height_correction(project_dir: Path, correction: dict | None) -> bool:
-    """Apply the checkpoint-derived height shift only after a failed GCP quality gate."""
+def _apply_quick_height_correction(project_dir: Path, correction: dict | None, georeference_path: Path | None = None) -> bool:
+    """Apply the checkpoint-derived height shift only after a failed GCP quality gate.
+
+    ``georeference_path``: the file beside the model; a new alignment never changes the one of the finished project."""
     if not correction or "height_offset_m" not in correction:
         return False
-    georeference_path = project_dir / "products" / "georeference.json"
+    georeference_path = georeference_path or project_dir / "products" / "georeference.json"
     if not georeference_path.is_file():
         print(f"Skipping quick height correction because {georeference_path} does not exist.")
         return False
     try:
         from samcloud.drone.height_correction import apply_height_shift
 
-        apply_height_shift(project_dir, correction)
+        apply_height_shift(project_dir, correction, georeference_path)
         return True
     except Exception as error:  # a failed fallback must leave the pipeline reviewable
         print(f"WARNING: Quick height correction could not be applied: {error}")
@@ -2253,7 +2256,8 @@ def _finish_control_point_adjustment(
         report.update(prior_report)
         report["detection_statistics"] = detection_statistics
         if quick_correction is not None:
-            quick_correction = {**quick_correction, "applied": _apply_quick_height_correction(model_path.parents[2], quick_correction)}
+            quick_correction = {**quick_correction, "applied": _apply_quick_height_correction(
+                alignment_switch.products_of(model_path.parent).parent, quick_correction, model_path.parents[1] / "georeference.json")}
             report["quick_correction"] = quick_correction
             if summary is not None:
                 summary.settings["quick_correction"] = quick_correction
@@ -2315,7 +2319,8 @@ def _finish_control_point_adjustment(
     save_control_point_report(report_path, report)
     if not final_gate[0]:
         if quick_correction is not None:
-            quick_correction = {**quick_correction, "applied": _apply_quick_height_correction(model_path.parents[2], quick_correction)}
+            quick_correction = {**quick_correction, "applied": _apply_quick_height_correction(
+                alignment_switch.products_of(model_path.parent).parent, quick_correction, model_path.parents[1] / "georeference.json")}
             report["quick_correction"] = quick_correction
             if summary is not None:
                 summary.settings["quick_correction"] = quick_correction
@@ -2599,6 +2604,12 @@ def _filter_stereo_workspace(dense_dir: Path, without: Collection[str] = ()) -> 
 STEREO_RETRIES = 3
 STEREO_RETRY_PAUSE_S = 30.0
 STEREO_SIZE_RECORD = "max_image_size.txt"  # beside the maps: the resolution they are computed with
+
+
+def _record_stereo_size(dense_dir: Path, size: int) -> None:
+    path = dense_dir / "stereo" / STEREO_SIZE_RECORD
+    unshare(path)
+    path.write_text(f"{size}\n", encoding="utf-8")
 STEREO_DISK_RESERVE = 1 << 30
 STEREO_MAX_MISSING_SHARE = 0.005  # so few views without a depth map do not cost the run
 # How COLMAP ends after an error it did not catch (Windows, MSVC abort, POSIX); a stopped process ends with another code.
@@ -2741,7 +2752,7 @@ def _run_dense_stereo(
                "--PatchMatchStereo.max_image_size", str(dense_max_image_size),
                *patch_match_arguments(patch_match)]
     if (dense_dir / "stereo").is_dir():
-        (dense_dir / "stereo" / STEREO_SIZE_RECORD).write_text(f"{dense_max_image_size}\n", encoding="utf-8")
+        _record_stereo_size(dense_dir, dense_max_image_size)
     todo, views = _open_stereo_maps(dense_dir, kinds)
     at_start = len(todo)
     for attempt in range(STEREO_RETRIES + 1):
@@ -4932,7 +4943,7 @@ def main():
          "--output_type", "COLMAP",
          "--max_image_size", str(dense_max_image_size)], summary=summary, stage="Preparing dense reconstruction")
     # a record of an earlier run would make --resume-dense-stereo compute the maps at that size
-    (dense_dir / "stereo" / STEREO_SIZE_RECORD).write_text(f"{dense_max_image_size}\n", encoding="utf-8")
+    _record_stereo_size(dense_dir, dense_max_image_size)
     cameras_replaced(outdir)
     # after the undistortion: the dense workspace now belongs to this alignment too
     (sparse_dir / FEATURES_RECORD).write_text(json.dumps(features, indent=2), encoding="utf-8")
@@ -5298,9 +5309,46 @@ def run_auto_dxf_stage() -> None:
         print(f"DXF/IFC export (automatic) could not run: {error}", flush=True)
 
 
+RUN_LOCK = "pipeline_run.lock"  # in products
+
+
+@contextlib.contextmanager
+def _only_complete_run(args):
+    """One complete run per project: a second one would empty the working folder of the first.
+
+    The system releases the lock when its process ends, also by a crash. Continuing a run never asks for it.
+    """
+    if (args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification
+            or args.resume_dense_stereo):
+        yield
+        return
+    from samcloud.assistant.history import _try_lock, _unlock
+    from samcloud.core.processes import pid_reused
+    from samcloud.dxf.job_runner import is_process_alive
+
+    path = Path(args.outdir).resolve() / RUN_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b", buffering=0) as handle:
+        locked = _try_lock(handle)
+        if not locked:  # held by another run, or a drive without locks: then the recorded process decides
+            handle.seek(1)  # Windows does not let others read the locked first byte
+            pid, _, started = handle.read().decode(errors="replace").strip().partition(" ")
+            if pid.isdigit() and is_process_alive(int(pid)) and not pid_reused(int(pid), started):
+                sys.exit(f"Dieses Projekt wird bereits verarbeitet (Prozess {pid}). Bitte warten, bis dieser Lauf fertig ist, oder ihn zuerst abbrechen.\n"
+                         f"This project is already being processed (process {pid}). Please wait until that run is finished, or cancel it first.")
+        try:
+            handle.truncate(0)
+            handle.write(f" {os.getpid()} {datetime.now().isoformat(timespec='seconds')}\n".encode())
+            yield
+        finally:
+            if locked:
+                _unlock(handle)
+
+
 def run_cli() -> None:
-    main()
-    run_auto_dxf_stage()
+    with _only_complete_run(_argument_parser().parse_args()):
+        main()
+        run_auto_dxf_stage()
 
 
 if __name__ == "__main__":
