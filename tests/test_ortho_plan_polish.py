@@ -621,6 +621,30 @@ def test_two_rooms_joined_by_a_slit_at_a_wall_corner_stay_two() -> None:
     assert len(rooms(0.05, room_slit_m=0.24, wall_crack_cell_max_m2=25.0)) == 1  # a small room is left to the rule of the door cracks
 
 
+def test_a_small_room_behind_a_door_does_not_hang_on_the_hall() -> None:
+    from dataclasses import replace
+
+    from samcloud.ortho.vector.plan_polish import PlanPolishSettings, split_rooms_at_walls
+
+    def rooms(depth, door=True, window=False, slit=0.05, **settings):
+        """A hall and beside it a room ``depth`` deep; the wall between them misses the outer wall by ``slit`` and has a gap y 1.0 .. 1.9."""
+        walls = [box(5.0, 0.0, 5.2, 1.0), box(5.0, 1.9, 5.2, 4.0 - slit), box(-0.2, 4.0, 5.4 + depth, 4.2)]
+        slab = [box(5.0, 1.0, 5.2, 1.9)]
+        room = box(0.0, 0.0, 5.2 + depth, 4.0).difference(unary_union(walls))
+        return sorted(split_rooms_at_walls([room], walls, slab if door else [], 1.0, replace(PlanPolishSettings(), **{"room_slit_m": 0.24, **settings}),
+                                           windows=slab if window else []), key=lambda item: item.area)
+
+    outer = 0.05 * 0.2 + 0.9 * 0.2  # the slit and the door reveal go to one of the two
+    bath, hall = rooms(1.5)
+    assert 5.99 <= bath.area <= 6.01 + outer and 19.99 <= hall.area <= 20.01 + outer
+    assert bath.area + hall.area == pytest.approx(26.0 + outer, abs=1e-2)
+    assert len(rooms(1.5, room_slit_m=0.0)) == 1  # photo projects as before
+    assert len(rooms(1.5, door=False)) == 1  # an alcove behind an opening
+    assert len(rooms(1.5, door=False, window=True)) == 1  # the space behind an inner window alone is no proof
+    assert len(rooms(1.5, slit=0.6)) == 1  # one walks around the wall
+    assert len(rooms(0.6)) == 1  # a cupboard
+
+
 def test_a_narrow_slot_between_two_wall_bodies_closes_the_wall_cell() -> None:
     """A 9 cm slot between a closing piece and the measured partition beside it is no way through: the cell is closed.  A 0.6 m
     gap (a doorway width) and a short notch stay open."""

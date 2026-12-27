@@ -1621,7 +1621,8 @@ def _generate_indoor_clean_plan(
                     sorted_rooms = sorted(door_rooms, key=lambda item: (-item.representative_point().y, item.representative_point().x))
                 footprint_metrics.update(door_stats)
                 sorted_rooms = sorted(split_rooms_at_walls(
-                    sorted_rooms, double.closed_polygons, [opening_slab(opening) for opening in openings if str(opening.kind).upper() in {"DOOR", "WINDOW"}], units_per_metre, polish,
+                    sorted_rooms, double.closed_polygons, [opening_slab(opening) for opening in openings if str(opening.kind).upper() == "DOOR"], units_per_metre, polish,
+                    windows=[opening_slab(opening) for opening in openings if str(opening.kind).upper() == "WINDOW"],
                 ), key=lambda item: (-item.representative_point().y, item.representative_point().x))
             if scan is not None and eaves:
                 sorted_rooms = rooms_to_eaves(sorted_rooms, eaves, double.closed_polygons, units_per_metre)
