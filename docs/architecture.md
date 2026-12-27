@@ -69,6 +69,7 @@ in `main.py`.
 | `processing_cache.py` | optional cache of step 6 inputs |
 | `eta.py` | remaining-time estimates learned per capture type |
 | `run_summary.py` | run reports and stage durations |
+| `step_times.py` | the time every result really needed, across crashed and continued runs (`reports/step_times.json`): read by the overview, the protocol and the learned estimate; as a command it completes finished projects |
 
 Scripts such as `classify.py` run as scripts as well as modules, so modules they
 import must not use relative imports.

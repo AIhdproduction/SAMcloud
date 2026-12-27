@@ -19,7 +19,11 @@ products exist and how long every step took. The code is in `samcloud/report/`.
 8. **Classification**: model, class table, instances, SAM confidence.
 9. **Improve and filter**: points removed or added per stage (not needed for a laser scan).
 10. **Products**: files with size and CRS, DXF quality check.
-11. **Runtimes**: seconds per step, hardware.
+11. **Runtimes**: seconds per step, hardware. A step shows the time its result needed: when a run was continued, the time of
+    the run that computed the step stays, stopped attempts count only where the next one went on with their files. The total
+    is the sum of the steps; a step that is still running has no time. The overview shows the same numbers. For a project from before
+    this record, `python -m samcloud.engine.step_times --project <folder> [--dry-run]` adds what its reports and logs prove
+    and keeps a copy of the files it changes in `reports/before_step_times_*`.
 12. **Appendix**: warnings from the run log (including an AI review that ended incomplete, with its scope and reason, read from `reports/ai_review_*.json`), optional camera list per image.
 
 ## Creating the report
