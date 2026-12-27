@@ -150,6 +150,7 @@ class PreflightResult:
     free_drive: str = ""
     status: str = "unknown"  # ok | tight | short | unknown
     advice_interval: float | None = None
+    time_range: tuple[float, float] | None = None  # expected computing time in seconds, shortest and longest
     recordings: tuple[Mapping[str, Any], ...] = ()  # checked list "Aufnahmen" (samcloud.acquisition.recordings)
 
 
@@ -557,6 +558,16 @@ def format_duration(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
+def format_time_range(low: float, high: float) -> tuple[str, str, bool]:
+    """Two rounded numbers and whether they are hours; no more precision than an estimate has."""
+    hours = high >= 5400
+    values = [seconds / (3600 if hours else 60) for seconds in (low, high)]
+    texts = [f"{round(value * 2) / 2:g}" if hours and value < 5 else str(round(value)) for value in values]
+    if float(texts[0]) == 0:
+        texts[0] = "0.5" if hours else "1"
+    return texts[0], texts[1] if float(texts[1]) > 0 else "1", hours
+
+
 def format_interval(value: float) -> str:
     return f"{value:g}"
 
@@ -594,7 +605,8 @@ def estimate_recordings(
         "ready", notes, capture_type,
         panoramas=sum(part.panoramas for part in parts), faces=sum(part.faces for part in parts),
         images=sum(part.images for part in parts), interval=interval,
-        source_bytes=sum(part.source_bytes for part in parts), peak_typical=typical, peak_upper=upper,
+        source_bytes=sum(part.source_bytes for part in parts), dense_size=max((part.dense_size for part in parts), default=0),
+        peak_typical=typical, peak_upper=upper,
         after=sum(part.after for part in parts), free=free_bytes, free_drive=free_drive,
         status=storage_status(free_bytes, typical, upper), recordings=tuple(recordings),
     )

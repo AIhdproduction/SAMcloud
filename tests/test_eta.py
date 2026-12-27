@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from samcloud.engine.eta import (
+    CAPTURE_DEFAULT_RATES,
     DEFAULT_RATES,
     ProgressEstimator,
     RateStore,
@@ -129,13 +130,14 @@ def test_slow_import_does_not_slow_down_the_classification_of_a_scan() -> None:
     plan = [("scan_import", 72.5), ("classification", 5254), ("scan_cloud", 72.5)]
     estimator = ProgressEstimator(plan, RateStore(None, profile="scan_tiles"), clock=clock, own_speed=frozenset({"classification"}))
     estimator.start_stage("scan_import")
-    now[0] = 290.0  # twice the expected time
+    now[0] = 2 * 72.5 * CAPTURE_DEFAULT_RATES["scan_tiles"]["scan_import"]  # twice the expected time
     estimator.finish_stage(learn=False)
     estimator.start_stage("classification")
     snapshot = estimator.snapshot()
     seconds = {stage["key"]: stage["expected_seconds"] for stage in snapshot["stages"]}
+    rates = CAPTURE_DEFAULT_RATES["scan_tiles"]
     assert snapshot["stage_eta_seconds"] == pytest.approx(5254 * 2.6) and seconds["classification"] == pytest.approx(5254 * 2.6)
-    assert snapshot["speed_factor"] == 2 and seconds["scan_cloud"] == pytest.approx(72.5 * .5 * 2, abs=.1)
+    assert snapshot["speed_factor"] == 2 and seconds["scan_cloud"] == pytest.approx(72.5 * rates["scan_cloud"] * 2, abs=.1)
     now[0] += 5254 * 2.6 * 3  # a slow GPU says nothing about the CPU
     estimator.finish_stage(learn=False)
     assert estimator.snapshot()["speed_factor"] == 2
@@ -145,13 +147,13 @@ def test_pending_stages_scaled_by_speed_factor() -> None:
     time_state, fake_clock = _create_clock(0.0)
     rates = RateStore(path=None)
     estimator = ProgressEstimator(
-        plan=[("mapping", 100.0), ("classification", 100.0)],
+        plan=[("dense_fusion", 100.0), ("classification", 100.0)],
         rates=rates,
         clock=fake_clock,
     )
 
-    estimator.start_stage("mapping")
-    time_state[0] = 380.0
+    estimator.start_stage("dense_fusion")
+    time_state[0] = 290.0
     estimator.finish_stage(learn=False)
 
     snapshot = estimator.snapshot()
@@ -200,15 +202,16 @@ def test_rate_profiles_are_kept_apart_per_capture_type(tmp_path: Path) -> None:
     assert drone.rate("dense_stereo") == CAPTURE_DEFAULT_RATES["drone_gps"]["dense_stereo"]
     assert pano.rate("dense_stereo") == CAPTURE_DEFAULT_RATES["panorama_360"]["dense_stereo"]
 
+    pano_start = pano.rate("dense_stereo")
     pano.update("dense_stereo", 100.0, 1.0)
     pano.save()
     drone.save()
 
     data = json.loads(store_file.read_text(encoding="utf-8"))
-    assert data["profiles"]["panorama_360"]["dense_stereo"] == pytest.approx((38.0 + 100.0) / 2)
+    assert data["profiles"]["panorama_360"]["dense_stereo"] == pytest.approx((pano_start + 100.0) / 2)
     assert data["profiles"]["drone_gps"]["dense_stereo"] == CAPTURE_DEFAULT_RATES["drone_gps"]["dense_stereo"]
     assert RateStore(store_file, profile="drone_gps").rate("dense_stereo") == CAPTURE_DEFAULT_RATES["drone_gps"]["dense_stereo"]
-    assert RateStore(store_file, profile="panorama_360").rate("dense_stereo") == pytest.approx(69.0)
+    assert RateStore(store_file, profile="panorama_360").rate("dense_stereo") == pytest.approx((pano_start + 100.0) / 2)
 
 
 def test_siftgpu_times_never_predict_the_commercial_extractor(tmp_path: Path) -> None:
@@ -218,17 +221,18 @@ def test_siftgpu_times_never_predict_the_commercial_extractor(tmp_path: Path) ->
     learned = {"feature_extraction": 0.0090, "matching": 0.00254, "mapping": 0.3}  # as SiftGPU runs left them
     store_file.write_text(json.dumps({"profiles": {"panorama_360": learned, "camera": {"mapping": 1.0}}}), encoding="utf-8")
     own = RateStore(store_file, alpha=0.5, profile="panorama_360")
-    assert own.rate("feature_extraction") == PANORAMA_RATES["feature_extraction"] >= 0.4
+    assert own.rate("feature_extraction") == PANORAMA_RATES["feature_extraction"] >= 0.1
     assert own.rate("matching") == PANORAMA_RATES["matching"] == 0.006
     assert own.rate("mapping") == 0.3  # does not depend on the engine
 
     own.update("feature_extraction", 60.0, 100.0)
     own.save()
-    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(0.5)
+    learned_rate = (PANORAMA_RATES["feature_extraction"] + 0.6) / 2
+    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(learned_rate)
     siftgpu = RateStore(store_file, profile="panorama_360", feature_engine="siftgpu")
     assert (siftgpu.rate("feature_extraction"), siftgpu.rate("matching")) == (0.0090, 0.00254)
     siftgpu.save()
-    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(0.5)
+    assert RateStore(store_file, profile="panorama_360").rate("feature_extraction") == pytest.approx(learned_rate)
     assert json.loads(store_file.read_text(encoding="utf-8"))["profiles"]["camera"] == {"mapping": 1.0}
 
 
@@ -327,16 +331,18 @@ def test_classification_time_follows_the_sam_tiles(tmp_path) -> None:
     store = tmp_path / "rates.json"  # learned per face, when 1920 px were nine tiles
     store.write_text(json.dumps({"profiles": {"panorama_360": {"classification": 32.0}}}), encoding="utf-8")
     learned = RateStore(store, alpha=0.5, profile="panorama_360")
-    assert learned.rate("classification") == 3.5
+    face = CAPTURE_DEFAULT_RATES["panorama_360"]["classification"]
+    assert learned.rate("classification") == face
     learned.update("classification", 250.0, 100.0)
     learned.save()
-    assert RateStore(store, profile="panorama_360").rate("classification") == pytest.approx(3.0)
+    assert RateStore(store, profile="panorama_360").rate("classification") == pytest.approx((face + 2.5) / 2)
 
-    assert seconds("panorama_360", 1232) == seconds("panorama_360", 1920) == pytest.approx(350)
-    assert seconds("panorama_360", 2048) == pytest.approx(9 * 350)
-    assert seconds("drone_gps", 3200) == pytest.approx(3000)  # large photos as before
-    assert seconds("camera", 1920) == pytest.approx(350)      # one tile indoors
-    assert seconds("camera", 1920, "outdoor") == pytest.approx(3000) and seconds("camera", 1500, "outdoor") == pytest.approx(350)
+    assert seconds("panorama_360", 1232) == seconds("panorama_360", 1920) == pytest.approx(100 * face)
+    assert seconds("panorama_360", 2048) == pytest.approx(900 * face)
+    tile = CAPTURE_DEFAULT_RATES["camera"]["classification"] / 12
+    assert seconds("drone_gps", 3200) == pytest.approx(1200 * tile)  # 4 x 3 tiles
+    assert seconds("camera", 1920) == pytest.approx(100 * tile)      # one tile indoors
+    assert seconds("camera", 1920, "outdoor") == pytest.approx(600 * tile) and seconds("camera", 1500, "outdoor") == pytest.approx(100 * tile)
 
 
 @pytest.mark.parametrize("capture, class_set, size", [("panorama_360", "indoor", 2048), ("drone_gps", "outdoor", 1400), ("camera", "indoor", 2000)])

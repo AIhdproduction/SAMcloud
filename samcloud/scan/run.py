@@ -27,7 +27,7 @@ import traceback
 
 
 from samcloud.acquisition.scan import PYE57_MISSING, check_scan, is_scan, pye57_missing
-from samcloud.engine.eta import ProgressEstimator, RateStore
+from samcloud.engine.eta import ProgressEstimator, RateStore, scan_plan
 from samcloud.engine.run_summary import RunSummary
 
 if __name__ == "__main__" and pye57_missing():  # before the imports below fail with a traceback
@@ -213,8 +213,8 @@ class ScanRun:
             entry.pop("error", None)
         points = sum(station["point_count"] for file in inspection["files"] for station in file["stations"]) / 1e6
         images, self.tiles = inspection["precheck"]["images"], inspection["precheck"]["tiles"]
-        self.estimator.replan([("scan_import", points), ("classification", self.tiles), ("scan_cloud", points),
-                               ("scan_images", images), ("scan_full", points)])
+        self.estimator.replan(scan_plan(points, images, self.tiles))
+        self.estimator.export = self._export_plan(images)
 
         from samcloud.dxf.ai_review import announce
 
@@ -268,6 +268,21 @@ class ScanRun:
         self._note_problems()
         with self.progress_lock:
             self.tracker.update(100, "Complete")
+
+    def _export_plan(self, panoramas: int) -> list[tuple[str, float]]:
+        """DXF/IFC and AI review, as far as they are switched on."""
+        from samcloud.dxf.ai_review import check_active, resolve_settings, run_override
+        from samcloud.engine.auto_dxf import auto_dxf_enabled
+
+        if not auto_dxf_enabled(self.config.get("settings")):
+            return []
+        try:
+            override = run_override(None, self.project)
+            active, _ = check_active(override, resolve_settings(ai_review=override, project_dir=self.project))
+        except Exception as error:  # noqa: BLE001 - only an estimate
+            print(f"WARNING: The time of the AI review is not planned: {error}")
+            active = False
+        return [("dxf_ifc", panoramas), *([("ai_review", panoramas)] if active else [])]
 
     def _scanner(self) -> str:
         """Maker and model of the scanners, as far as the files name them (for the report)."""
@@ -473,10 +488,16 @@ class ScanRun:
                                  finished=[name for name, done in parts.items() if done],
                                  failed=[name for name, done in parts.items() if not done])
 
-        self._stage("DXF/IFC", DRAWINGS_VERSION if class_set != "outdoor" else None, [], cad, optional=True)
+        # What an earlier try finished is not done again, and a review of only some storeys is short: neither teaches anything.
+        first = {name for name in ("DXF/IFC", "AI review") if name not in self.state["stages"]}
+        ran = self._stage("DXF/IFC", DRAWINGS_VERSION if class_set != "outdoor" else None, [], cad, optional=True)
         drawn = self.state["stages"]["DXF/IFC"]
+        if ran and drawn["done"] and "DXF/IFC" in first and class_set == "indoor":  # outdoors the AI review is part of it
+            self.estimator.learn_export({"dxf_ifc": drawn["seconds"]})
         if class_set == "indoor" and (drawn["done"] or drawn.get("finished")):  # never review only old drawings
-            self._stage("AI review", [self._workflow().get("ai_review"), written()], [], self._ai_review, optional=True)
+            if self._stage("AI review", [self._workflow().get("ai_review"), written()], [], self._ai_review, optional=True):
+                reviewed = self.state["stages"]["AI review"]
+                self.estimator.learn_export({"ai_review": reviewed["seconds"] if reviewed["done"] and drawn["done"] and "AI review" in first else 0.0})
 
     def _parts(self, report: dict) -> dict[str, bool]:
         """Storeys by name, the outdoor zone and, if it failed, the building IFC of ``scan_cad.json``: finished or not."""

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from dataclasses import replace
 import json
 import logging
 from pathlib import Path
@@ -29,6 +30,7 @@ from samcloud.app.components.recordings_editor import recording_error_text
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.core.configuration import load_export_crs_presets
 from samcloud.core.paths import PROJECT_ROOT
+from samcloud.engine.eta import scan_time_range
 
 LOGGER = logging.getLogger(__name__)
 DEBOUNCE_SECONDS = 0.5
@@ -130,12 +132,14 @@ class ScanForm:
 
     def __init__(self, value: Mapping[str, Any] | None = None, *, inspection: Mapping[str, Any] | None = None,
                  files_enabled: bool = True, on_estimate: Callable[[preflight.PreflightResult | None], None] | None = None,
+                 auto_dxf: Callable[[], bool] = lambda: True,
                  projects_directory: Callable[[], Path | str] | None = None) -> None:
         self._scan = {**SCAN_DEFAULTS, **(value or {})}
         self._files = [str(path) for path in self._scan["files"]] or [""]
         self._overrides: dict[str, str] = dict(self._scan["stations"] or {})
         self._files_enabled = files_enabled
         self._on_estimate = on_estimate
+        self._auto_dxf = auto_dxf
         self._projects_directory = projects_directory
         self._handlers: list[Callable[[Any], None]] = []
         self._inspection: dict[str, Any] | None = dict(inspection) if inspection else None
@@ -508,11 +512,14 @@ class ScanForm:
         if not found or not self._projects_directory:
             return None
         free, drive = self._free
-        return preflight.estimate_scan(
+        estimate = preflight.estimate_scan(
             self._inspection["point_count"], found["images"], found["picture_bytes"], slam=self._inspection["mode"] == "slam",
             grids={name: float(control.value or 0) / 1000 for name, control in self._grids.items()
                    if self._scene.value in ("auto", name)},
             defaults=_GRID_DEFAULTS, free_bytes=free, free_drive=drive)
+        return replace(estimate, time_range=scan_time_range(
+            self._inspection["point_count"], found["images"], PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json",
+            auto_dxf=self._auto_dxf()))
 
     def show_estimate(self) -> None:
         if self._on_estimate:

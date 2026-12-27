@@ -370,6 +370,7 @@ def render() -> None:
                 on_estimate=lambda result: capture_type.value == SCAN
                 and preflight_panel.apply(result or PreflightResult("empty")),
                 projects_directory=lambda: state.projects.projects_directory,
+                auto_dxf=lambda: bool(auto_dxf.value),
             )
             scan_form.set_visibility(False)
             class_set = ui.select(
@@ -848,7 +849,12 @@ def render() -> None:
                 storage_switches=storage_switches,
                 projects_directory=lambda: state.projects.projects_directory,
                 video_path=video_path,
+                run_options=lambda: {"class_set": class_set.value or "auto", "auto_dxf": bool(auto_dxf.value),
+                                     "engine": creation_engine_and_auto_dxf(class_set.value, classification_engine.value)[0],
+                                     "splat": bool(splat_switch.value)},
+                run_controls=(class_set, classification_engine, auto_dxf, splat_switch),
             )
+            auto_dxf.on_value_change(lambda _: scan_form.show_estimate() if capture_type.value == SCAN else None)
             drone_source.on_value_change(lambda _: preflight_panel.schedule())
 
             def update_scan_fields(_: Any = None) -> None:

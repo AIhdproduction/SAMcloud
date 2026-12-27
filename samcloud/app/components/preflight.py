@@ -35,6 +35,27 @@ class PreflightInputs:
     projects_directory: str
     video_path: str = ""
     recordings: tuple[tuple[str, str, str], ...] = ()  # (type, projection, path)
+    class_set: str = "auto"
+    auto_dxf: bool = True
+    engine: str = "sam3"
+    splat: bool = False
+
+
+def with_time(inputs: PreflightInputs, result: preflight.PreflightResult) -> preflight.PreflightResult:
+    """``result`` with the expected computing time; blocking, the first call loads the pipeline (some seconds)."""
+    if result.state != "ready" or not result.dense_size:
+        return result
+    try:
+        from samcloud.engine.pipeline import expected_run_time
+
+        return replace(result, time_range=expected_run_time(
+            inputs.capture_type, result.images, result.dense_size, class_set=inputs.class_set or "auto",
+            splat=inputs.splat, auto_dxf=inputs.auto_dxf, engine=inputs.engine, frame_interval=inputs.interval,
+            images=inputs.image_directory or None, video=inputs.video_path or None,
+            recording=[{"type": kind, "projection": projection, "path": path} for kind, projection, path in inputs.recordings]))
+    except Exception as error:  # noqa: BLE001 - the storage check stays useful without a time
+        print(f"WARNING: No time estimate: {error}")
+        return result
 
 
 def compute(inputs: PreflightInputs, cache: dict) -> preflight.PreflightResult:
@@ -111,6 +132,8 @@ class PreflightPanel:
         storage_switches: dict[str, Any],
         projects_directory: Callable[[], Path | str],
         video_path: Any = None,
+        run_options: Callable[[], dict[str, Any]] = dict,
+        run_controls: tuple[Any, ...] = (),
     ) -> None:
         self._capture_type = capture_type
         self._image_directory = image_directory
@@ -119,11 +142,12 @@ class PreflightPanel:
         self._interval = frame_interval
         self._storage = storage_switches
         self._projects_directory = projects_directory
+        self._run_options = run_options  # class_set, auto_dxf, engine, splat: they change the computing time
         self.version = 0
         self._cache: dict = {}
         self._build()
         for control in (capture_type, image_directory, recordings, frame_interval,
-                        *([video_path] if video_path is not None else []), *storage_switches.values()):
+                        *([video_path] if video_path is not None else []), *storage_switches.values(), *run_controls):
             control.on_value_change(lambda _event: self.schedule())
         self._render_empty()
 
@@ -147,7 +171,7 @@ class PreflightPanel:
             self.detail = ui.label().classes("text-sm sam-muted").style(
                 "font-variant-numeric: tabular-nums").mark("preflight-detail")
             self.rows: dict[str, tuple[Any, Any, Any]] = {}
-            for name in ("peak", "after", "free"):
+            for name in ("time", "peak", "after", "free"):
                 row = ui.row().classes("w-full items-baseline justify-between gap-x-4 text-sm")
                 with row:
                     label = ui.label().classes("sam-muted")
@@ -179,6 +203,7 @@ class PreflightPanel:
             if self._camera_video is not None and self._camera_video.visible else "",
             recordings=tuple((item["type"], item["projection"], item["path"]) for item in self._recordings.value
                              if item["path"]) if self._recordings.visible else (),
+            **self._run_options(),
         )
 
     def schedule(self) -> None:
@@ -202,6 +227,9 @@ class PreflightPanel:
         if version != self.version or self.root.is_deleted:
             return  # a newer input exists or the client left: never overwrite a newer state
         self.apply(result)
+        timed = await run.io_bound(with_time, inputs, result)
+        if timed.time_range and version == self.version and not self.root.is_deleted:
+            self.apply(timed)
 
     # --------------------------------------------------------------------------------------- rendering
 
@@ -288,7 +316,12 @@ class PreflightPanel:
             peak_text = t("projects.preflight.peak_value", typical=typical)
         else:
             peak_text = t("projects.preflight.peak_range", typical=typical, upper=size(r.peak_upper))
+        time_text = ""
+        if r.time_range is not None:
+            low, high, hours = preflight.format_time_range(*r.time_range)
+            time_text = t(f"projects.preflight.time_{'hours' if hours else 'minutes'}", low=low, high=high)
         values = {
+            "time": ("projects.preflight.time", time_text),
             "peak": ("projects.preflight.peak", peak_text),
             "after": ("projects.preflight.after", t("projects.preflight.after_value", size=size(r.after))),
             "free": (
@@ -300,7 +333,7 @@ class PreflightPanel:
             key, text = values[name]
             label.text = t(key, drive=r.free_drive or "?")
             value.text = text
-            row.set_visibility(True)
+            row.set_visibility(bool(text))
         self._render_status(r, size)
         self._render_notes(r.notes)
 
