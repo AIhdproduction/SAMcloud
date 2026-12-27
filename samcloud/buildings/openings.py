@@ -599,6 +599,39 @@ def carry_openings(records: list[dict], openings: list[Opening], surfaces: list)
     return carried, lost
 
 
+PARALLEL_REACH_M = 0.3      # openings on parallel wall pieces closer than this ...
+PARALLEL_SAME_SHARE = 0.3   # ... that share this much of the smaller width and height are one opening, seen on both
+
+
+def _one_per_parallel_walls(openings: list[Opening], surfaces: list, qa: list[QAEntry]) -> list[Opening]:
+    """Of openings that cover each other on parallel wall pieces only the one on the wall with the most window points.  The
+    pieces may face each other: no house and no gap is this thin, the same points were seen from both."""
+    by_index = {int(surface.facade_index): surface for surface in surfaces}
+    wall_points: dict[int, int] = {}
+    for item in openings:
+        wall_points[item.facade_index] = wall_points.get(item.facade_index, 0) + int(item.evidence.points)
+    kept: list[tuple] = []
+    for item in sorted(openings, key=lambda item: (wall_points[item.facade_index], item.evidence.points), reverse=True):
+        surface = by_index[int(item.facade_index)]
+        origin, direction, normal = (np.asarray(value, float) for value in (surface.origin_xy, surface.direction_xy, surface.normal_xy))
+        ends = [origin + direction * u for u in (item.u0, item.u1)]
+        twin = False
+        for other, (start, along, outward) in kept:
+            if other.facade_index == item.facade_index or abs(outward @ normal) < 0.97:  # not parallel (15 deg)
+                continue
+            u0, u1 = sorted(float((end - start) @ along) for end in ends)
+            across = abs(float((ends[0] + ends[1]) / 2 @ outward - start @ outward))
+            twin |= (across < PARALLEL_REACH_M
+                     and _overlap(u0, u1, other.u0, other.u1) > PARALLEL_SAME_SHARE * min(u1 - u0, other.u1 - other.u0)
+                     and _overlap(item.z0, item.z1, other.z0, other.z1) > PARALLEL_SAME_SHARE * min(item.z1 - item.z0, other.z1 - other.z0))
+        if twin:
+            qa.append(_qa(item.building_id, item.facade_index, len(qa) + 1, "same opening on a parallel wall", vars(item)))
+        else:
+            kept.append((item, (origin, direction, normal)))
+    chosen = {id(item) for item, _ in kept}
+    return [item for item in openings if id(item) in chosen]
+
+
 def detect_building_openings(ps: PointSet, model, facades, *, dtm_sampler, config=None, context_points: PointSet | None = None,
                              lines: np.ndarray | None = None, photo: dict | None = None, surfaces=None) -> tuple[list[Opening], list[QAEntry]]:
     """Return plausible outdoor openings and QA entries for every rejected candidate (``surfaces``: walls to search, default those of the model).
@@ -725,4 +758,4 @@ def detect_building_openings(ps: PointSet, model, facades, *, dtm_sampler, confi
                 evidence=evidence, status=candidate["status"], reason=candidate["reason"],
             ))
     openings += carry_openings((getattr(model, "heights", None) or {}).get("first_openings") or [], openings, surfaces)[0]
-    return openings, qa
+    return _one_per_parallel_walls(openings, surfaces, qa), qa
