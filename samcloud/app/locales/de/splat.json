@@ -84,7 +84,7 @@
   },
   "create": {
     "switch": "Gaussian Splat berechnen",
-    "hint": "Zusätzliche, fotoähnliche 3D-Ansicht zum Anschauen, nicht zum Messen. Sie wird direkt nach der dichten Punktwolke berechnet und verlängert die Verarbeitung. Wie lange das dauert, zeigt das Projekt, sobald die Punktwolke fertig ist."
+    "hint": "Zusätzliche, fotoähnliche 3D-Ansicht zum Anschauen, nicht zum Messen. Sie wird nach dem Klassifizieren und Filtern aus der fertigen Punktwolke berechnet, vor DXF/IFC, und verlängert die Verarbeitung. Wie lange das dauert, zeigt das Projekt, sobald die Punktwolke fertig ist."
   },
   "step": {
     "starting": "Wird gestartet",

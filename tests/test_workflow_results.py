@@ -117,7 +117,7 @@ def test_a_drone_run_with_a_compressed_cloud_and_later_reclassified_files(tmp_pa
 
 
 @pytest.mark.parametrize("stage_key, expected", [
-    (None, []), ("prepare_images", []), ("matching", []), ("dense_stereo", ["alignment"]), ("splat", ALL[:2]),
+    (None, []), ("prepare_images", []), ("matching", []), ("dense_stereo", ["alignment"]), ("splat", ALL),
     ("classification", ALL[:2]), ("geometry_refinement", ALL[:2]), ("unknown", [])])
 def test_a_running_or_interrupted_run_keeps_its_open_steps(tmp_path: Path, stage_key, expected) -> None:
     directory, document = _finished(tmp_path)

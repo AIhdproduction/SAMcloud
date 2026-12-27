@@ -84,7 +84,7 @@
   },
   "create": {
     "switch": "Compute a Gaussian splat",
-    "hint": "Additional photo-like 3D view for looking at, not for measuring. It is computed right after the dense cloud and makes the processing longer. The project shows how long it takes once the point cloud is ready."
+    "hint": "Additional photo-like 3D view for looking at, not for measuring. It is computed from the finished point cloud after classifying and filtering, before DXF/IFC, and makes the processing longer. The project shows how long it takes once the point cloud is ready."
   },
   "step": {
     "starting": "Starting",

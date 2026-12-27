@@ -197,8 +197,8 @@ never distort the drone estimate.
 ### Improve & filter (step 6)
 
 The step numbers in this document are those of a project without a Gaussian splat.
-With the splat switched on, it is step 5, and every later step has one number more:
-Improve & filter is step 7. The app itself names the step instead of its number.
+With the splat switched on, it is step 7, right after Improve & filter, and the exports
+have one number more. The app itself names the step instead of its number.
 
 COLMAP's depth maps (and indoors the selected model's depth estimates) are kept until
 this step has finished. The stages run in this order
@@ -937,7 +937,7 @@ The UI is built with NiceGUI and opens at `http://127.0.0.1:8080`.
 | Control points | (not for scan projects) import and mark ground control points in the images; AprilTag print dialog, surveyed tag coordinates (table, CSV import) and the AprilTag report |
 | Targets | printable PDFs: AprilTags (150 mm, `tag36h11`) and numbered 180 mm cross targets; works without an open project |
 | Dense cloud | 3D viewer of the classified cloud in RGB or class mode, with class filters and colours, a height filter, object click and highlight, AprilTag markers, an **IFC** overlay (when the point cloud is hidden, the view orbits around the IFC model), and **Share (QR)** for the point cloud |
-| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow. For looking at, not for measuring. Trained with gsplat (Apache-2.0) by default, or PERF-GS (non-commercial); each splat states whether its parts allow commercial use |
+| Gaussian splat | optional and off by default (switch in the project form or below the dense cloud; not for scan projects): photo-like 3D view with three ways to move, quality choice with estimate, start / cancel / compute again, own step in the workflow after Improve & filter and before DXF/IFC, computed from the finished cloud. For looking at, not for measuring. Trained with gsplat (Apache-2.0) by default, or PERF-GS (non-commercial); each splat states whether its parts allow commercial use |
 | DXF/IFC (views DXF and IFC) | optional CAD export: preview, scale, alignment, levels, side view, DXF review, orthophoto clean plan, export, and the IFC viewer; hidden for FlurSeg projects |
 | Settings | UI language (German/English), coordinate systems, GPU, capture options, control point mode, classification settings, Improve & filter switches, AI assistant (provider, model, review options) |
 
