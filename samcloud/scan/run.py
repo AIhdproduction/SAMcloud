@@ -42,6 +42,8 @@ from .status import STATE, read_json as _read
 # Raise it when the classifier, the rules or the transfer give other results: finished projects are then classified again
 # from the stored SAM evidence, which has its own version in ``classify``.
 RESULTS_VERSION = 1
+# Raise it when the drawings of a scan with storeys get other content: a finished project is then drawn again from its classified cloud.
+DRAWINGS_VERSION = 2  # 2: openings the panoramas show
 BEAT = 30  # seconds between two updates of progress.json while a step has nothing to count
 # Share of the classification at the end of its phases: SAM3 takes hours on the GPU, the rest is CPU time.
 PHASES = {"sam3": .9, "movers": .91, "cells": .92, "visibility and zones": .93, "votes": .975, "rules": .977,
@@ -469,7 +471,7 @@ class ScanRun:
                                  finished=[name for name, done in parts.items() if done],
                                  failed=[name for name, done in parts.items() if not done])
 
-        self._stage("DXF/IFC", None, [], cad, optional=True)
+        self._stage("DXF/IFC", DRAWINGS_VERSION if class_set != "outdoor" else None, [], cad, optional=True)
         drawn = self.state["stages"]["DXF/IFC"]
         if class_set == "indoor" and (drawn["done"] or drawn.get("finished")):  # never review only old drawings
             self._stage("AI review", [self._workflow().get("ai_review"), written()], [], self._ai_review, optional=True)

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from samcloud.core.paths import CONFIG_DIRECTORY
+from samcloud.scan_cad.photo_openings import photo_fingerprint
 from samcloud.scan_cad.project import MANIFEST, SCAN_VIEWS, activate_scan_profile, clouds_dir, file_stamp, is_scan_project, read_manifest
 
 PARALLEL = 3  # storeys at a time, up to 10 GB each
@@ -54,7 +55,7 @@ def plan_frame(project: Path, source: Path) -> Any:
 
 
 def _run_key(project: Path, source: Path) -> str:
-    """Digest of everything a step reads: the cloud, the stations, the code and the configuration."""
+    """Digest of everything a step reads: the cloud, the stations, their stored masks, the code and the configuration."""
     digest = hashlib.sha256(json.dumps([str(source.resolve()), file_stamp(source)]).encode())
     package = CONFIG_DIRECTORY.parent / "samcloud"
     files = [project.joinpath(*SCAN_VIEWS), project / "products" / "scan_origin.json", *sorted(package.rglob("*.py")),
@@ -63,6 +64,7 @@ def _run_key(project: Path, source: Path) -> str:
         if path.is_file():
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
+    digest.update((photo_fingerprint(project) or "").encode())
     return digest.hexdigest()
 
 
