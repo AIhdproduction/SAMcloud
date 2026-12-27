@@ -410,7 +410,9 @@ class Renderer:
         matrix = torch.tensor([[[fx * kx, 0, cx * kx], [0, fy * ky, cy * ky], [0, 0, 1]]], device=DEVICE, dtype=torch.float32)
         xyz, turn, size, alpha, colour = self.splats
         camera = (out_width, out_height, fx * kx, fy * ky, cx * kx, cy * ky)
-        rows = in_browser(in_view(xyz, 3 * size.amax(1), view, camera), xyz, view, camera)
+        rows = in_view(xyz, 3 * size.amax(1), view, camera)
+        if "path" not in photo:  # a free view; exposure and quality compare a photo with all the training drew
+            rows = in_browser(rows, xyz, view, camera)
         if not len(rows):
             return np.zeros((out_height, out_width, 3), np.float32)
         image = rasterization(xyz[rows], turn[rows], size[rows], alpha[rows], colour[rows], view[None], matrix, out_width, out_height,

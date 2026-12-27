@@ -584,3 +584,42 @@ def test_the_first_view_has_the_most_free_sight_of_the_rooms():
     assert views.choose(eyes, distances, np.array([1.0, 0.8, 0.9]), np.zeros(3, bool), 2.0, indoor=True) == [0]
     distances[:] = np.inf  # nothing around anywhere: by the score
     assert views.choose(eyes, distances, np.array([0.8, 1.0, 0.9]), np.ones(3, bool), 2.0, indoor=True)[0] == 1
+
+
+def test_photos_are_drawn_with_every_splat_and_free_views_without_the_veil(gsplat_trainer, monkeypatch):
+    rng = np.random.default_rng(3)
+    xyz = np.r_[rng.uniform(-4, 4, (3000, 3)), [[0.5, 0, 0.02]]].astype(np.float32)
+    splat = {"xyz": xyz, "log_scale": np.full((3001, 3), -2.0), "rotation": np.tile([1.0, 0, 0, 0], (3001, 1)),
+             "opacity": np.full(3001, 0.9), "colour": rng.normal(size=(3001, 4, 3))}
+    drawn = []
+
+    def rasterization(*values, **options):
+        drawn.append((*values, options))
+        return torch.zeros(1, values[8], values[7], 3), None
+
+    monkeypatch.setattr(gsplat_trainer, "load", lambda path: splat)
+    monkeypatch.setattr(gsplat_trainer, "rasterization", rasterization)
+    render = gsplat_trainer.Renderer("any.ply", 320, 200)
+    free = {"camera": [640, 400, 320.0, 320.0, 320.0, 200.0], "pose": np.eye(4)[:3].tolist()}
+    render({**free, "path": "photo.jpg"})
+    render(free)
+    camera = (320, 200, 160.0, 160.0, 160.0, 100.0)
+    rows = gsplat_trainer.in_view(render.splats[0], 3 * render.splats[2].amax(1), torch.eye(4), camera)
+    photo, view = drawn
+    assert all(torch.equal(value, whole[rows]) for value, whole in zip(photo[:5], render.splats))  # bit for bit, same order
+    assert photo[7:] == view[7:] == (320, 200, {"sh_degree": 1}) and 3000 in rows
+    assert len(view[0]) < len(photo[0]) and view[0][:, 2].min() > 0 and not (view[0] == torch.tensor(xyz[3000])).all(1).any()
+
+
+def test_a_cut_off_browser_file_leaves_the_start_views(fake_run, capsys):  # noqa: F811
+    project, _ = fake_run
+    assert run.run_splat(project, "fine") == 0
+    path = project / "products/splat/splat_meta.json"
+    before, web = path.read_bytes(), project / "products/splat/web/fine.spz"
+    whole = web.read_bytes()
+    for broken in (whole[:len(whole) // 2], whole[:5], whole[:40] + bytes(40) + whole[80:], b"not a splat file"):
+        web.write_bytes(broken)
+        assert run.renew_start_views(project) == 1
+        message = capsys.readouterr().err
+        assert "The start views were not changed" in message and "fine.spz is damaged or cut off" in message
+        assert path.read_bytes() == before

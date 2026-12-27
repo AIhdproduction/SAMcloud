@@ -10,6 +10,7 @@ from __future__ import annotations
 import gzip
 import os
 import struct
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -121,7 +122,10 @@ def load(path: Path) -> dict[str, np.ndarray]:
 
 def read_spz(path: Path) -> dict[str, np.ndarray]:
     """What :func:`write_spz` wrote: position, log sizes, rotation wxyz, opacity 0..1 and colour coefficients (n, k, 3)."""
-    data = gzip.decompress(Path(path).read_bytes())
+    try:
+        data = gzip.decompress(Path(path).read_bytes())
+    except (EOFError, zlib.error, gzip.BadGzipFile) as error:
+        raise ValueError(f"{path} is damaged or cut off ({error})") from error
     if len(data) < 16:
         raise ValueError(f"{path} is not a splat file")
     magic, version, count, degree, bits, _, _ = struct.unpack_from("<IIIBBBB", data)
