@@ -1015,9 +1015,13 @@ cannot be pixelated (for example without a free GPU) is left out, never shared
 as it is. Automatic detection can miss a person or a plate: check the shared photos.
 
 **Splat.** A finished Gaussian splat can be part of the project share or be shared
-alone. The dialog offers the splat files with their size: *Compact* is the default,
-*Fine* looks better and loads longer. If a file is larger than the storage takes,
-the smaller one is shared and the dialog says so. The splat shows the rooms
+alone. The dialog lists the splat files of the project (*Compact*, *Fine*, *Per room*)
+with their size; tick the ones to share, *Compact* and *Fine* are ticked at the start. A file larger
+than the storage takes is locked and says why; the others are shared all the same.
+With more than one file the visitor can switch between them and keeps the place. A
+phone always starts with the smallest file and asks before it loads a larger one; a
+computer starts with *Fine*. If a file cannot be loaded, the page says why and
+shows the small one. The splat shows the rooms
 photo-realistically and is **not** pixelated; photos and training data are never included.
 
 All shared pages have the look of the app, a link to this repository and the
