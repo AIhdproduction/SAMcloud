@@ -34,7 +34,9 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -45,7 +47,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from samcloud.assistant.domains.base import HistoryBackend
-from samcloud.assistant.edits import Change, EditError, EditOp, Proposal, diff_plans, resolve_signature
+from samcloud.assistant.edits import LOOSE_OPS, Change, EditError, EditOp, Proposal, diff_plans, find_element, resolve_signature, same_geometry, signature_of
 from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
 from samcloud.assistant.visible_guard import KEY as VISIBLE_KEY
 from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, load_plan_model, save_plan_model
@@ -411,11 +413,29 @@ class History:
                 self._commit(plan)
                 return ReapplyReport(applied, stale, True)
         # the pipeline rewrote plan_model.json: it is the new automatic base
+        if base is not None and self.backend.kind == "indoor":
+            self._remember_outlines(base)
         _atomic_write(self.base_path, self.plan_path.read_text(encoding="utf-8"))
         plan, applied, stale = self._rebuild(self.backend.load(self.base_path), cloud=cloud)
         self._commit(plan)
         LOGGER.info("assistant: re-applied %d edit(s), %d stale, level %s", len(applied), len(stale), self.level_id)
         return ReapplyReport(applied, stale, True)
+
+    def _remember_outlines(self, base: BuildingPlan) -> None:
+        """Give the rooms an older version stored with centre and area alone their outline, while the plan they were taken from
+        is still known: by its floor a room is found again when the new computation drew it a little differently."""
+        plan = base
+        for record in self.active_edits():
+            stored = [(record.get("signatures") or {}).items(), *(((op.get("params") or {}).get("_refs") or {}).items() for op in record.get("ops") or [])]
+            for element_id, signature in (item for items in stored for item in items):
+                if isinstance(signature, dict) and signature.get("kind") == "room" and not signature.get("outline"):
+                    now = signature_of(plan, element_id) or {}
+                    if now.get("outline") and all(now.get(name) == signature.get(name) for name in ("center", "area_m2")):
+                        signature["outline"] = now["outline"]
+            try:
+                plan = reapply_edit(plan, record, backend=self.backend)
+            except EditError:
+                continue
 
     def _mark_edited_sizes(self) -> bool:
         """Give a plan edited before ``PlanOpening.edited_sizes`` existed the marks its active edits set when they are replayed.
@@ -452,15 +472,18 @@ class History:
         keep_review_stamp(self.project, self.level_id, before)
         return True
 
-    def _reapply_measured(self, plan: BuildingPlan, record: dict[str, Any], start: BuildingPlan, cloud: Any | None) -> BuildingPlan:
-        """An automatic edit measured again: only the ops that would take away what the scan shows are left out (stored as
-        ``refused_ops``; ``changes`` then tells what is left, the full list waits in ``all_changes``).  An edit that also makes
-        a new element is refused as a whole: a replacement and its deletion belong together, and a later op may mean its id."""
+    def _reapply_parts(self, plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None, start: BuildingPlan | None) -> BuildingPlan:
+        """``plan`` with the parts of a stored edit that still apply; the others are kept in the record (``refused_ops``, each with
+        its reason; ``changes`` then tells what is left, the full list waits in ``all_changes``).  With ``start`` (automatic edits)
+        an op that would take away what the scan shows is such a part.  Outdoor edits that make a new element apply as a whole."""
         ops = record.get("ops") or []
-        whole = any(str(op.get("op")).startswith("add_") or (op.get("params") or {}).get("_created_ids") for op in ops)
+        visible = None if start is None else (self._visible_cloud, start)
         refused: list[dict[str, Any]] = []
-        proposal, _mapping = _replay_with_mapping(plan, record, cloud=cloud, backend=self.backend,
-                                                  visible=(self._visible_cloud, start), refused=None if whole else refused)
+        if self.backend.kind == "indoor":
+            proposal = _replay_by_parts(plan, record, refused, cloud=cloud, backend=self.backend, visible=visible)
+        else:
+            whole = start is None or any(str(op.get("op")).startswith("add_") or (op.get("params") or {}).get("_created_ids") for op in ops)
+            proposal, _mapping = _replay_with_mapping(plan, record, cloud=cloud, backend=self.backend, visible=visible, refused=None if whole else refused)
         if refused:
             record["refused_ops"] = refused
             record["all_changes"] = record.get("changes") or []
@@ -483,9 +506,9 @@ class History:
                 if "all_changes" in record:
                     record["changes"] = record.pop("all_changes")
                 if user_owned(record):
-                    plan = start = reapply_edit(plan, record, cloud=cloud, backend=self.backend)
+                    plan = start = self._reapply_parts(plan, record, cloud=cloud, start=None)
                 else:
-                    plan = self._reapply_measured(plan, record, start, cloud)
+                    plan = self._reapply_parts(plan, record, cloud=cloud, start=start)
             except EditError as error:
                 record["status"] = "stale"
                 record["stale_reason"] = error.message
@@ -720,7 +743,11 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
     ``EditError`` ``assistant.history.element_gone`` when it matches none.
     """
     backend = backend if backend is not None else indoor_backend()
-    signatures = record.get("signatures") or {}
+    left_out = {item.get("index") for item in record.get("refused_ops") or [] if not item.get("entry")}
+    entries = {(item.get("index"), item["entry"]) for item in record.get("refused_ops") or [] if item.get("entry")}
+    kept = [data for index, data in enumerate(record.get("ops") or []) if index not in left_out]
+    needed = _names_of(kept)
+    signatures = {key: value for key, value in (record.get("signatures") or {}).items() if not left_out or key in needed}
     mapping: dict[str, str] = {}
     already_gone: set[str] = set()
     for old_id, signature in signatures.items():
@@ -728,30 +755,32 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
             new_id = backend.resolve_signature(plan, signature, preferred_id=old_id, strict=True)
         except EditError as error:
             raise HistoryError(error.message, key="assistant.history.ambiguous", params=dict(error.params)) from error
+        targeting = [data for data in kept if isinstance(data, dict) and data.get("target") == old_id]
+        if new_id is not None and backend.kind == "indoor" and any(data.get("op") not in LOOSE_OPS for data in targeting) and not same_geometry(plan, new_id, signature):
+            raise EditError(f"Element {old_id} of this edit has another shape now.", key="assistant.history.element_changed", params={"id": old_id})
         if new_id is None:
-            targeting = [data for data in record.get("ops") or [] if isinstance(data, dict) and data.get("target") == old_id]
             if targeting and all(str(data.get("op") or "").startswith("delete_") for data in targeting):
                 already_gone.add(old_id)  # Deleting an element the recompute no longer has is already done (the
                 continue                 # edit's other ops still apply; an edit with nothing else is stale as before)
             raise EditError(f"Element {old_id} of this edit is no longer in the plan.", key="assistant.history.element_gone", params={"id": old_id})
         mapping[old_id] = new_id
-    ops = [data for data in record.get("ops") or [] if isinstance(data, dict)]
+    ops = [data for data in kept if isinstance(data, dict)]
     if already_gone and all(data.get("target") in already_gone for data in ops):
         gone = sorted(already_gone)[0]  # nothing of this edit is left to do: reported as before (stale, element gone)
         raise EditError(f"Element {gone} of this edit is no longer in the plan.", key="assistant.history.element_gone", params={"id": gone})
     if len(set(mapping.values())) != len(mapping):
         raise HistoryError("Two targets of this edit now match the same element.", key="assistant.history.ambiguous")
     proposal = backend.new_proposal(plan)
+    fresh: set[str] = set()  # made by this edit
     if visible is not None:
         proposal.visible_cloud, proposal.visible_start = visible
-    left_out = {item.get("index") for item in record.get("refused_ops") or []}
     for index, data in enumerate(record.get("ops") or []):
         if index in left_out or isinstance(data, dict) and data.get("target") in already_gone:
             continue
-        op = backend.op_from_dict(copy.deepcopy(data))
+        op = backend.op_from_dict(_without_entries(data, {entry for at, entry in entries if at == index}))
         if op.target is not None:
             op.target = mapping.get(op.target, op.target)
-        op.params = map_ids(op.params, mapping)
+        op.params = _with_new_ids(op.params, mapping, fresh)
         created = list(op.params.pop("_created_ids", []) or [])
         try:
             changes = proposal.apply(op, cloud=cloud, replay=True)
@@ -762,7 +791,198 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
             continue
         for old_id, change in zip(created, [c for c in changes if c.change == "added"]):
             mapping[old_id] = change.element_id
+            fresh.add(old_id)
     return proposal, mapping
+
+
+ELEMENT_ID = re.compile(r"[A-Z]{1,3}\d{2,}")
+
+
+def _ids_in(value: Any) -> set[str]:
+    """The ids of other elements in the parameters of an op (not in the internal ``_`` fields)."""
+    if isinstance(value, dict):
+        return set().union(*(_ids_in(item) for key, item in value.items() if not str(key).startswith("_")))
+    if isinstance(value, list):
+        return set().union(*map(_ids_in, value))
+    return {value} if isinstance(value, str) and ELEMENT_ID.fullmatch(value) else set()
+
+
+def _with_new_ids(params: dict[str, Any], mapping: dict[str, str], fresh: set[str]) -> dict[str, Any]:
+    """The parameters with the ids of the current plan.  An id stored with its own signature (``_refs``) stays: the op finds it by
+    that, and its new id could be the old id of another element of the same op."""
+    refs = params.get("_refs") if isinstance(params.get("_refs"), dict) else {}
+    return map_ids(params, {old: new for old, new in mapping.items() if old in fresh or old not in refs})
+
+
+def _names_of(ops: list[Any]) -> set[str]:
+    """The ids these ops name: targets, elements they refer to, elements they made."""
+    names: set[str] = set()
+    for data in ops:
+        if isinstance(data, dict):
+            params = data.get("params") or {}
+            names |= {str(item) for item in (data.get("target"), *(params.get("_created_ids") or [])) if item} | _ids_in(params)
+    return names
+
+
+def _without_entries(data: dict[str, Any], dropped: set[str]) -> dict[str, Any]:
+    """A stored op without some of the rooms it renames."""
+    data = copy.deepcopy(data)
+    if dropped:
+        data["params"]["names"] = [entry for entry in data["params"]["names"] if str(entry.get("id")) not in dropped]
+    return data
+
+
+REPLACED_SHARE = 0.3  # new elements that cover this much of an element that stays were meant to take its place
+
+
+def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[dict[str, Any]], *, cloud: Any | None,
+                     backend: HistoryBackend, visible: tuple[Any, Any] | None) -> Proposal:
+    """A stored edit replayed op by op: one that no longer applies is left out and noted in ``refused`` with its reason, and with it
+    only what depends on it.  Ops depend on each other when they name the same element or one the other made.  A deletion the scan
+    refutes is left out alone, with the new elements that were to take its place.  Raises the first error when nothing is left."""
+    ops = record.get("ops") or []
+    names = [_names_of([data]) for data in ops]
+    made = [bool(isinstance(data, dict) and (str(data.get("op")).startswith("add_") or (data.get("params") or {}).get("_created_ids"))) for data in ops]
+    deletes = [isinstance(data, dict) and str(data.get("op")).startswith("delete_") for data in ops]
+    signatures = record.get("signatures") or {}
+    first: EditError | None = None
+    stays: list[str] = []  # elements the scan shows, their deletion is left out
+
+    def leave_out(index: int, error: EditError, **more: Any) -> None:
+        nonlocal first
+        first = first or error
+        if not any(item["index"] == index and (not item.get("entry") or item.get("entry") == more.get("entry")) for item in refused):
+            data = ops[index] if isinstance(ops[index], dict) else {}
+            refused.append({"index": index, "op": str(data.get("op")), "target": data.get("target"), "reason": error.message, "code": error.key, **more})
+
+    while True:  # every round leaves out at least one more op or room
+        out = {item["index"] for item in refused if not item.get("entry")}
+        if len(out) == len(ops):
+            assert first is not None
+            raise first
+        entries = {(item["index"], item["entry"]) for item in refused if item.get("entry")}
+        before = len(refused)
+        mapping: dict[str, str] = {}
+        gone: set[str] = set()
+        fresh: set[str] = set()  # made by this edit
+        shapes: list[tuple[int, Any]] = []
+        proposal = backend.new_proposal(plan)
+        if visible is not None:
+            proposal.visible_cloud, proposal.visible_start = visible
+        for old_id in (key for index in range(len(ops)) if index not in out for key in [*signatures] if key in names[index]):
+            if old_id in mapping or old_id in gone:
+                continue
+            try:
+                new_id = backend.resolve_signature(plan, signatures[old_id], preferred_id=old_id, strict=True)
+            except EditError as error:
+                failed: EditError | None = HistoryError(error.message, key="assistant.history.ambiguous", params=dict(error.params))
+            else:
+                failed = None if new_id is not None else EditError(f"Element {old_id} of this edit is no longer in the plan.", key="assistant.history.element_gone", params={"id": old_id})
+                rival = next((key for key, value in mapping.items() if value == new_id), None)
+                if new_id is not None and rival is not None:
+                    failed = HistoryError("Two targets of this edit now match the same element.", key="assistant.history.ambiguous")
+                    for index in range(len(ops)):
+                        if index not in out and rival in names[index]:
+                            leave_out(index, failed)
+            users = [index for index in range(len(ops)) if index not in out and old_id in names[index]]
+            if failed is None:
+                mapping[old_id] = new_id
+                if not same_geometry(plan, new_id, signatures[old_id]):
+                    changed = EditError(f"Element {old_id} of this edit has another shape now.", key="assistant.history.element_changed", params={"id": old_id})
+                    for index in users:
+                        if ops[index].get("op") not in LOOSE_OPS:
+                            leave_out(index, changed)
+            elif failed.key == "assistant.history.element_gone" and all(deletes[index] for index in users):
+                gone.add(old_id)  # deleted already
+                first = first or failed
+            else:
+                for index in users:
+                    if ops[index].get("op") == "rename_rooms_bulk":
+                        continue  # says itself which of its rooms is missing
+                    leave_out(index, failed)
+        if len(refused) > before:
+            continue
+        applied = 0
+        for index, data in enumerate(ops):
+            if index in out or deletes[index] and data.get("target") in gone:
+                continue
+            op = backend.op_from_dict(_without_entries(data, {entry for at, entry in entries if at == index}))
+            if op.target is not None:
+                op.target = mapping.get(op.target, op.target)
+            created = list(op.params.pop("_created_ids", []) or [])
+            unknown = sorted(_ids_in(op.params) - mapping.keys() - (op.params.get("_refs") or {}).keys())
+            op.params = _with_new_ids(op.params, mapping, fresh)
+            try:
+                if unknown:  # stored without anything to find it by: the id may be another element's now
+                    raise EditError(f"Element {unknown[0]} of this edit cannot be found again.", key="assistant.history.element_gone", params={"id": unknown[0]})
+                changes = proposal.apply(op, cloud=cloud, replay=True)
+            except EditError as error:
+                missing = str((error.params or {}).get("id") or "")
+                listed = [str(entry.get("id")) for entry in (data.get("params") or {}).get("names") or []] if data.get("op") == "rename_rooms_bulk" else []
+                if missing in listed and len(listed) - sum(at == index for at, _entry in entries) > 1:
+                    leave_out(index, error, entry=missing)
+                    break
+                leave_out(index, error)
+                if deletes[index] and str(error.key or "").startswith(VISIBLE_KEY):
+                    stays.append(str(op.target))
+                    continue  # the others go on
+                for other in range(len(ops)):  # half of what was done to the shape of one element is not what was decided; its name is
+                    if other != index and other not in out and names[other] & names[index] and (made[index] or ops[other].get("op") not in LOOSE_OPS):
+                        leave_out(other, error)
+                if visible is None and made[index]:  # the user replaced something: nothing measures that the old one must stay
+                    for other in (other for other in range(len(ops)) if deletes[other] and other not in out):
+                        leave_out(other, error)
+                break
+            applied += 1
+            shapes += [(index, _shape_of(proposal.plan, change.element_id)) for change in changes if change.change == "added" or change.kind == "room" and change.change != "removed"]
+            for old_id, change in zip(created, [c for c in changes if c.change == "added"]):
+                mapping[old_id] = change.element_id
+                fresh.add(old_id)
+        else:
+            again = False
+            for element_id in stays:
+                shape = _shape_of(plan, element_id)
+                covering = [(index, other) for index, other in shapes if _covers(other, shape)]
+                area = 0.0 if shape is None else shape[1].area
+                if area > 0.0 and sum(other[1].intersection(shape[1]).area for _index, other in covering) >= REPLACED_SHARE * area:
+                    again = True
+                    because = EditError(f"{element_id} stays because the scan shows it; the new element would stand in its place.", key=VISIBLE_KEY, params={"id": element_id})
+                    for index in {index for index, _other in covering}:
+                        for other in range(len(ops)):
+                            if other not in out and (other == index or names[other] & names[index]):
+                                leave_out(other, because)
+            if not again:
+                if not applied:
+                    assert first is not None
+                    raise first
+                refused.sort(key=lambda item: item["index"])
+                return proposal
+
+
+def _shape_of(plan: BuildingPlan, element_id: str | None) -> tuple[str, Any, float, float] | None:
+    """(kind, footprint in metres, low, high) of an element, None without a usable shape."""
+    from samcloud.assistant.edits import _room_polygon
+    from samcloud.assistant.visible_guard import _indoor_volume, _safe
+    from shapely import affinity
+
+    found = find_element(plan, str(element_id))
+    if found is None:
+        return None
+    kind, element = found
+    if kind == "room":
+        polygon = _room_polygon(element)
+        scale = 1.0 / float(plan.units_per_metre or 1.0)
+        return None if polygon is None else (kind, affinity.scale(polygon, scale, scale, origin=(0, 0)), -math.inf, math.inf)
+    volume = _safe(_indoor_volume, plan, kind, element)
+    return None if volume is None else (kind, *volume)
+
+
+def _covers(new: tuple[str, Any, float, float] | None, kept: tuple[str, Any, float, float] | None) -> bool:
+    """A new element stands in the place of ``kept``; a room only in that of a wall: furniture stands in rooms."""
+    if new is None or kept is None or new[0] == "room" and kept[0] != "wall":
+        return False
+    shared = new[1].intersection(kept[1]).area
+    return min(new[3], kept[3]) - max(new[2], kept[2]) > 0.05 and shared >= (REPLACED_SHARE * kept[1].area if new[0] == "room" else 0.5 * min(new[1].area, kept[1].area))
 
 
 def reapply_edit(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,

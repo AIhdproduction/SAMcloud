@@ -35,6 +35,7 @@ from shapely.ops import unary_union
 
 from samcloud.assistant.visible_guard import BECAUSE as VISIBLE_BECAUSE
 from samcloud.assistant.edits import (
+    LOOSE_OPS,
     MAX_ELEMENT_NAME_LENGTH,
     MAX_FURNITURE_MOVE_M,
     MAX_ROOM_NAME_LENGTH,
@@ -59,6 +60,7 @@ from samcloud.assistant.edits import (
     _wall_axis,
     find_element,
     resolve_signature,
+    same_geometry,
     signature_of,
     snapshot,
     wall_band,
@@ -225,6 +227,9 @@ def _ref(ctx: _Context, op: EditOp, element_id: Any, kind: str) -> tuple[str, An
         resolved = resolve_signature(ctx.plan, stored, preferred_id=element_id, strict=True)
         if resolved is None:
             raise EditError(f"Element {element_id} of this edit is no longer in the plan.", key="assistant.history.element_gone",
+                            params={"id": element_id})
+        if op.op not in LOOSE_OPS and not same_geometry(ctx.plan, resolved, stored):
+            raise EditError(f"Element {element_id} of this edit has another shape now.", key="assistant.history.element_changed",
                             params={"id": element_id})
         current = resolved
     element = _require(ctx.plan, current, kind)

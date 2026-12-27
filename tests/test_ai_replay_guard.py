@@ -133,7 +133,7 @@ def test_the_changes_of_an_edit_name_no_deletion_that_did_not_happen(tmp_path: P
     assert told() == everything and "all_changes" not in _history(domain).edits()[0]
 
 
-def test_an_edit_that_makes_a_new_element_without_an_add_op_is_refused_as_a_whole(tmp_path: Path) -> None:
+def test_a_refused_deletion_does_not_cost_the_new_element_beside_it(tmp_path: Path) -> None:
     domain, plan = _with_ghost(tmp_path)
     wall = copy.deepcopy(next(item for item in plan.walls if item.id == "W005"))
     edit_id = _store(domain, EditOp("convert_wall_to_furniture", wall.id, {"kind": "builtin_wardrobe"}), EditOp("delete_furniture", "F002", {}))
@@ -142,10 +142,108 @@ def test_an_edit_that_makes_a_new_element_without_an_add_op_is_refused_as_a_whol
     _now_scanned(domain.project)
     save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
     report = ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
-    assert [item["id"] for item in report.stale] == [edit_id] and report.applied == []
+    assert report.applied == [edit_id] and report.stale == []
     after = domain.load_base()
-    assert len(after.furniture) == 2 and len(after.walls) == len(plan.walls)
-    assert "refused_ops" not in _history(domain).edits()[0]
+    assert len(after.furniture) == 3 and len(after.walls) == len(plan.walls) - 1
+    [left_out] = _history(domain).edits()[0]["refused_ops"]
+    assert left_out["op"] == "delete_furniture" and left_out["code"] == KEY
+
+
+def test_the_replacement_of_something_that_stays_is_left_out_with_its_deletion(tmp_path: Path) -> None:
+    """Else two tables stand in one place."""
+    domain, plan = _with_ghost(tmp_path)
+    new = {**TABLE, "placement": {"x": 6.6, "y": 3.6}}
+    edit_id = _store(domain, EditOp("delete_furniture", "F002", {}), EditOp("add_custom_element", None, new), EditOp("rename_room", "R001", {"name": "Stube", "name_en": "Parlour"}))
+    _now_scanned(domain.project)
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).applied == [edit_id]
+    after = domain.load_base()
+    assert len(after.furniture) == 2 and "Stube" in {room.name for room in after.rooms}
+    assert [item["op"] for item in _history(domain).edits()[0]["refused_ops"]] == ["delete_furniture", "add_custom_element"]
+
+
+def _recomputed(domain: IndoorDomain, plan: Any) -> tuple[Any, dict[str, Any]]:
+    save_plan_model(plan, domain.plan_path.parent)
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    return domain.load_base(), _history(domain).edits()[0]
+
+
+@pytest.mark.parametrize("source", ["ai_review", None])
+def test_one_missing_element_does_not_cost_the_other_parts_of_an_edit(tmp_path: Path, source: str | None) -> None:
+    from samcloud.dxf.assistant_hooks import stale_edits
+
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("rename_room", "R002", {"name": "Hörsaal", "name_en": "Lecture hall"}), EditOp("set_furniture_class", "F002", {"kind": "desk"}),
+           EditOp("set_wall_thickness", "W001", {"thickness_m": 0.25, "chain": False}), source=source)
+    fresh = renumbered_recompute(plan)
+    fresh.furniture = fresh.furniture[:1]
+    after, record = _recomputed(domain, fresh)
+    assert record["status"] == "active" and "Hörsaal" in {room.name for room in after.rooms}
+    [left_out] = record["refused_ops"]
+    assert (left_out["op"], left_out["code"]) == ("set_furniture_class", "assistant.history.element_gone")
+    assert [item["op"] for item in stale_edits(domain.project, LEVEL_ID)] == ["set_furniture_class"]
+    # the element is back with the next computation: all of it applies
+    after, record = _recomputed(domain, renumbered_recompute(plan, (0.02, 0.0)))
+    assert "refused_ops" not in record and {"R002", "F002", "W001"} <= {item["element_id"] for item in record["changes"]}
+
+
+def test_parts_of_one_element_apply_together_or_not_at_all(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("move_furniture", "F002", {"dx_m": 0.2, "dy_m": 0.0}), EditOp("resize_furniture", "F002", {"width_m": 1.0, "depth_m": 0.6}),
+           EditOp("rename_room", "R001", {"name": "Stube", "name_en": "Parlour"}), source=None)
+    history = _history(domain)
+    history.data["edits"][0]["ops"][1]["params"]["width_m"] = -1.0  # no longer possible
+    history._write()
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    after, record = domain.load_base(), _history(domain).edits()[0]
+    assert [item["index"] for item in record["refused_ops"]] == [0, 1] and "Stube" in {room.name for room in after.rooms}
+    assert min(x for x, _y in after.furniture[1].footprint) == pytest.approx(6.012)
+
+
+def _wider_room(plan: Any, share: float) -> Any:
+    """The next computation gives a part of the second room to the first one."""
+    fresh = renumbered_recompute(plan)
+    for room in fresh.rooms:
+        points = room.polygon["exterior"]
+        if min(x for x, _y in points) > 4.0:
+            room.polygon["exterior"] = [[max(x, 4.1 + 3.75 * (1.0 - share)), y] for x, y in points]
+            room.area_m2 = 3.75 * share * 4.7
+    return fresh
+
+
+@pytest.mark.parametrize("share, named", [(0.95, True), (0.7, True), (0.5, False)])
+def test_a_room_is_found_again_by_its_floor_and_only_as_the_same_room(tmp_path: Path, share: float, named: bool) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("rename_room", "R002", {"name": "Hörsaal", "name_en": "Lecture hall"}), EditOp("set_wall_thickness", "W001", {"thickness_m": 0.25, "chain": False}))
+    history = _history(domain)
+    del history.data["edits"][0]["signatures"]["R002"]["outline"]  # stored by an older version
+    history._write()
+    after, _record = _recomputed(domain, _wider_room(plan, share))
+    assert [room.name for room in after.rooms if room.name != "Wohnen"] == (["Hörsaal"] if named else ["Schlafen"])
+
+
+def test_a_room_with_another_outline_gets_the_name_but_not_the_old_outline(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    outline = [[4.1, 0.15], [7.85, 0.15], [7.85, 4.5], [4.1, 4.5]]
+    _store(domain, EditOp("rename_room", "R002", {"name": "Hörsaal", "name_en": "Lecture hall"}), EditOp("set_room_polygon", "R002", {"outline": outline}))
+    after, record = _recomputed(domain, _wider_room(plan, 0.7))
+    [room] = [room for room in after.rooms if room.name == "Hörsaal"]
+    assert min(x for x, _y in room.polygon["exterior"]) > 5.0
+    assert [(item["op"], item["code"]) for item in record["refused_ops"]] == [("set_room_polygon", "assistant.history.element_changed")]
+
+
+def test_a_list_of_room_names_goes_on_without_the_missing_room_and_never_to_another_one(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    _store(domain, EditOp("rename_room", "R001", {"name": "Stube", "name_en": "Parlour"}), EditOp("rename_rooms_bulk", None, {"names": [
+        {"id": "R001", "name": "Werkstatt", "name_en": "Workshop"}, {"id": "R002", "name": "Hörsaal", "name_en": "Lecture hall"}]}))
+    after, _record = _recomputed(domain, renumbered_recompute(plan))  # the two rooms swap their ids
+    assert {room.name for room in after.rooms if room.label_point[0] < 4.0} == {"Werkstatt"}
+    fresh = renumbered_recompute(plan)
+    fresh.rooms = [room for room in fresh.rooms if room.label_point[0] > 4.0]
+    after, record = _recomputed(domain, fresh)
+    assert [room.name for room in after.rooms] == ["Hörsaal"]
+    assert {item.get("entry") for item in record["refused_ops"]} == {None, "R001"}
 
 
 @pytest.mark.parametrize("source", ["ai_review", None])

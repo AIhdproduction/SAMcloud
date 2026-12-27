@@ -173,6 +173,7 @@
     "empty": "Der Vorschlag enthält keine Änderung.",
     "version": "Der Änderungsverlauf dieses Projekts hat eine unbekannte Version.",
     "element_gone": "Element {id} dieser Änderung gibt es im neu berechneten Plan nicht mehr.",
+    "element_changed": "Element {id} dieser Änderung hat im neu berechneten Plan eine andere Form.",
     "ambiguous": "Diese Änderung passt nicht mehr eindeutig zum neu berechneten Plan."
   },
   "chip": {
