@@ -510,6 +510,7 @@ _DEFAULT_CONFIG: dict = {
             "symmetry_deg": 5.0,
             "fit_tolerance_m": 0.02,
         },
+        "separation": {"enabled": True},
         "roof_choice": {"enabled": True},
         "green_roof": {
             "enabled": True,
