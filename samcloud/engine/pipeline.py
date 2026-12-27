@@ -79,7 +79,7 @@ from samcloud.pointcloud.georeference import (
     fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
     georeference_is_control_point_based, load_georeference, save_georeference,
 )
-from samcloud.engine import alignment_switch
+from samcloud.engine import alignment_switch, step_times
 from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, review_units, stage_units, time_range
 from samcloud.core.project_manager import LOCAL_CRS_GPS_MESSAGE
 
@@ -179,6 +179,9 @@ def run(
     _unshare_outputs(cmd)
     print("\n>>>", " ".join(str(c) for c in cmd))
     started_at = time.perf_counter()
+    times = getattr(summary, "times", None) if stage else None
+    if times is not None:
+        times.begin(stage)
     if (_ACTIVE_PROGRESS is not None or on_line is not None) and not ({"capture_output", "stdout", "stderr"} & set(kwargs)):
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace", bufsize=1, **kwargs)
@@ -189,12 +192,14 @@ def run(
                 _ACTIVE_PROGRESS.feed_line(line)
             if on_line is not None:
                 on_line(line)
+            if times is not None:
+                times.beat()
         sys.stdout.flush()
         result = subprocess.CompletedProcess(cmd, process.wait())
     else:
         result = subprocess.run(cmd, **kwargs)
     if summary and stage:
-        summary.record_stage(stage, time.perf_counter() - started_at)
+        summary.record_stage(stage, time.perf_counter() - started_at, **({"failed": True} if result.returncode else {}))
     if result.returncode != 0 and not allow_failure:
         _command_failed(cmd, result.returncode)
     return result
@@ -245,46 +250,72 @@ def _note_outdated_splat(args) -> None:
         print(f"WARNING: The existing splat could not be checked: {error}")
 
 
-def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None) -> None:
-    """Gaussian splat right after the dense cloud, as a process of its own. Whatever happens there, the run goes on."""
-    _note_outdated_splat(args)
+def _has_current_splat(args) -> bool:
+    """A finished splat that a run on the same dense cloud keeps."""
+    from samcloud.splat.meta import load_splat_meta
+
     try:
-        if not _splat_requested(args):
-            return
+        shown = load_splat_meta(Path(args.outdir).resolve().parent)
+    except (AttributeError, OSError, TypeError):
+        return False
+    return shown is not None and shown["outdated_reason"] != "source"
+
+
+def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, dense_dir: Path | None = None) -> None:
+    """Gaussian splat of the finished cloud, before the exports, as a process of its own. Whatever happens there, the run
+    goes on. A splat that still fits gets only the eye level and start views of the new classes."""
+    if not getattr(args, "outdir", None):
+        return
+    _note_outdated_splat(args)
+    mirrors = Path(dense_dir or "") / "sam_mirror"
+    try:
         from samcloud.splat.meta import made_with_another_trainer
 
-        if made_with_another_trainer(Path(args.outdir).resolve().parent):
+        project = Path(args.outdir).resolve().parent
+        requested = _splat_requested(args)
+        if requested and made_with_another_trainer(project):
             print("The existing splat stays: it was made with another trainer. Compute it again in the app to replace it.")
+            requested = False
+        if not requested:
+            _splat_floor_stage(args, summary)
             return
         if progress:
             progress.begin("splat")
-            progress.update(84, "Creating splat")
-        started = time.perf_counter()
-        result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(Path(args.outdir).resolve().parent)],
+            progress.update(98, "Creating splat")
+        estimator, before = progress.estimator if progress else None, _splat_meta(args).get("created_at")
+        result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(project), "--keep-current",
+                      *(["--mirror-masks", str(mirrors)] if mirrors.is_dir() else [])],
                      summary=summary, stage="Splat", allow_failure=True, cwd=PROJECT_ROOT)
-        ok = result.returncode == 0
-        summary.settings["splat"] = "completed" if ok else "failed"
+        ok, made = result.returncode == 0, _splat_meta(args)
+        kept = ok and made.get("created_at") == before
+        summary.settings["splat"] = "kept" if kept else "completed" if ok else "failed"
         if not ok:
             print("WARNING: The splat was not created; the point cloud is not affected (see products/splat/splat_status.json).")
-            if progress and progress.estimator is not None:
-                progress.estimator.fail_stage()
-        elif progress and progress.estimator is not None and time.perf_counter() - started < .8 * _splat_seconds(args):
-            progress.estimator.set_units("splat", 0)  # finished steps were taken over: this time teaches nothing
+            if estimator is not None:
+                estimator.fail_stage()
+        elif estimator is not None:  # its own time counts the steps an earlier attempt finished; a kept one teaches nothing
+            estimator.finish_stage(learn=not kept, seconds=made.get("total_s"))
     except Exception as error:  # noqa: BLE001 - optional step
         print(f"WARNING: The splat step could not run: {error}")
         if isinstance(getattr(summary, "settings", None), dict):
             summary.settings["splat"] = "failed"
+    finally:  # kept for this step only; those of a processing cache stay with it
+        try:
+            if mirrors.is_dir() and mirrors.resolve().parent.parent == Path(args.outdir).resolve():
+                remove_generated(mirrors, mirrors.parent.parent)
+        except (AttributeError, OSError, TypeError, ValueError) as error:
+            print(f"WARNING: The mirror masks could not be removed: {error}")
 
 
 def _splat_floor_stage(args, summary: RunSummary) -> None:
-    """The splat is made before the classification, which knows the floor: eye level and start views follow it afterwards."""
+    """A splat that is not computed in this run (step off, other trainer): eye level and start views follow the new classes."""
     try:
         project = Path(args.outdir).resolve().parent
         if not (project / "products" / "splat" / "splat_meta.json").is_file():
             return
         from samcloud.splat.meta import load_splat_meta
 
-        if (load_splat_meta(project) or {"outdated_reason": "source"})["outdated_reason"] == "source":
+        if load_splat_meta(project) is None or not _has_current_splat(args):
             return
         result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(project), "--start-views"],
                      summary=summary, stage="Splat floor", allow_failure=True, cwd=PROJECT_ROOT)
@@ -294,13 +325,13 @@ def _splat_floor_stage(args, summary: RunSummary) -> None:
         print(f"WARNING: The eye level of the splat could not be renewed: {error}")
 
 
-def _splat_seconds(args) -> float:
-    """Computing time of the finished splat, 0 when unknown."""
+def _splat_meta(args) -> dict:
+    """What the finished splat says about itself, empty without one."""
     try:
-        path = Path(args.outdir).resolve() / "splat" / "splat_meta.json"
-        return float(json.loads(path.read_text(encoding="utf-8"))["total_s"])
-    except (OSError, ValueError, TypeError, KeyError):
-        return 0.0
+        stored = json.loads((Path(args.outdir).resolve() / "splat" / "splat_meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
 
 
 def _siftgpu_chosen(args, features_config: dict) -> bool:
@@ -420,8 +451,6 @@ def _build_estimator(
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
                                               num_iterations=iterations, geometric_consistency=geometric)),
                  ("dense_fusion", _dense_fusion_units(num_images, size, capture_type))]
-        if _splat_requested(args):
-            plan.append(("splat", num_images))
         flurseg = _classification_engine(args) == "flurseg"
         plan.append(("classification", num_images if flurseg else
                      classification_units(num_images, _photo_size(args, size) if resume else size, capture_type,
@@ -442,6 +471,9 @@ def _build_estimator(
             plan.append(("superpoint_vote", num_images))
         if args.geometry_refinement == "1":
             plan.append(("geometry_refinement", num_images))
+        same_cloud = getattr(args, "resume_classification", False) or getattr(args, "reclassify", False)
+        if _splat_requested(args) and not (same_cloud and _has_current_splat(args)):
+            plan.append(("splat", num_images))
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
                         classifier=_classification_engine(args),
@@ -753,8 +785,8 @@ def _extraction_threads(image_paths: list[Path], max_image_size: int) -> int:
     return threads
 
 
-def _prepare_feature_database(db_path: Path, features: dict) -> None:
-    """Continue an interrupted database only when the same extractor filled it.
+def _prepare_feature_database(db_path: Path, features: dict) -> bool:
+    """Continue an interrupted database only when the same extractor filled it. Returns whether there is one to continue.
 
     COLMAP keeps the features and matches it finds in the database. Features of SiftGPU would otherwise end up in
     a run that is reported as commercially usable.
@@ -771,6 +803,7 @@ def _prepare_feature_database(db_path: Path, features: dict) -> None:
                 print(f"Removing {path.name}: its image features come from another extractor.")
                 path.unlink()
     marker.write_text(json.dumps(wanted, indent=2), encoding="utf-8")
+    return db_path.is_file()
 
 
 def _write_final_model(sparse_dir: Path, model0: Path) -> None:
@@ -1662,6 +1695,8 @@ def _resume_automatic_control_points(
             progress.finish()
         sys.exit("Control-point quality gate did not pass. Review the control points and optimise again.")
     _clear_stereo_cache(dense_dir)  # before the undistortion: an interrupted one must not leave old maps beside new images
+    _with_times(summary, "start_over", "Dense stereo")
+    _with_times(summary, "replaced_from", "dense")
     if progress:
         progress.begin("undistortion")
     run([colmap, "image_undistorter",
@@ -1726,12 +1761,14 @@ def _resume_dense_stereo(
         progress.begin("dense_stereo")
         progress.update(62, "Building dense cloud")
     summary.settings["dense_stereo_resumed"] = True
+    _with_times(summary, "go_on", "Dense stereo")
+    if progress and progress.estimator is not None:
+        _count_earlier_parts(progress, summary, dense_stereo="Dense stereo")
     summary.settings["dense_stereo_excluded_images"] = _run_dense_stereo(
         colmap, dense_dir, dense_config, dense_gpu_index, dense_num_iterations,
         dense_max_image_size, summary, capture_type=getattr(args, "capture_type", None),
     )
     if progress:
-        progress.estimator.set_units("dense_stereo", 0)  # only the missing maps were computed: this time teaches nothing
         progress.begin("dense_fusion")
         progress.update(78, "Fusing dense cloud")
     _fuse_dense(colmap, dense_dir, dense_config, getattr(args, "capture_type", None), summary,
@@ -1855,6 +1892,8 @@ def _resume_after_control_points(
         args.control_points_crs, settings, gps_residuals=gps_residuals,
     )
     _clear_stereo_cache(dense_dir)
+    _with_times(summary, "start_over", "Dense stereo")
+    _with_times(summary, "replaced_from", "dense")
     save_georeference(outdir / "georeference.json", georeference)
     save_control_point_report(report_dir / "control_points_report.json", report)
     transformed_txt = dense_dir / "sparse_txt_gcp"
@@ -2871,7 +2910,22 @@ def _run_dense_stereo(
         excluded = _filter_stereo_workspace(dense_dir, missing)
     elif missing:
         print(f"WARNING: {len(missing)} of {views} views have no depth map.", flush=True)
+    _with_times(summary, "accept", "Dense stereo")
     return excluded
+
+
+def _with_times(summary: RunSummary, action: str, *names: str) -> None:
+    """Tell the record of the real step times what happens to earlier results (see step_times.py)."""
+    times = getattr(summary, "times", None)
+    if times is not None:
+        getattr(times, action)(*names)
+
+
+def _count_earlier_parts(progress: ProgressTracker, summary: RunSummary, **stages: str) -> None:
+    """The estimate learns the whole time of a step that goes on with the finished parts of an earlier run."""
+    times = getattr(summary, "times", None)
+    for stage, name in stages.items():
+        progress.estimator.earlier[stage] = times.open.get(name) if times is not None else None
 
 
 def _plane_fill_settings(args) -> dict | None:
@@ -3539,7 +3593,7 @@ def _refine_after_classification(
         return
     if (dense_dir.parent.parent / "project.samcloud.yml").is_file():
         for generated in (labels_dir, dense_dir / "depth_prior", dense_dir / "depth_normals",
-                          dense_dir / "sam_mirror"):
+                          *(() if _splat_requested(args) else (dense_dir / "sam_mirror",))):  # else _splat_stage removes it
             if generated.exists():
                 remove_generated(generated, dense_dir.parent)
     if _window_filter_settings(args, summary, report_dir) is None:
@@ -3998,6 +4052,8 @@ def _refine_from_cache(
             plan.append(("superpoint_vote", views))
         if geometry_enabled:
             plan.append(("geometry_refinement", views))
+        if _splat_requested(args) and not _has_current_splat(args):
+            plan.append(("splat", views))
         progress.estimator = ProgressEstimator(
             plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json",
                             profile=getattr(args, "capture_type", None),
@@ -4007,6 +4063,7 @@ def _refine_from_cache(
         _ACTIVE_PROGRESS = progress
     _plan_geometry_refinement(progress, _is_georeferenced(outdir))
     summary.settings["refined_from_cache"] = manifest.get("created_at")
+    _with_times(summary, "replaced_from", "refinement")
     print(f"Re-running step 6 from the processing cache of {manifest.get('created_at')}.")
     _refine_after_classification(args, dense_dir, classified_raw, classified_scores, summary, progress,
                                  report_dir=report_dir, keep_caches=True, reuse_priors=True)
@@ -4185,6 +4242,7 @@ def _classify_and_finish(
     *, cache_after_sam: bool = True, keep_caches: bool = False,
 ) -> None:
     """Run the unchanged classification, refinement, and optional export tail."""
+    _with_times(summary, "replaced_from", "classification")
     clear_outdated(outdir, "dense")  # cloud and text cameras are both there now
     _plan_geometry_refinement(progress, georeferenced)
     classify_script = Path(__file__).resolve().parent / "classify.py"
@@ -4194,7 +4252,6 @@ def _classify_and_finish(
     classified_output.parent.mkdir(parents=True, exist_ok=True)
     _ensure_if_compressed(dense_dir / "fused.ply")
     _ensure_if_compressed(dense_dir / "fused.ply.vis")
-    _splat_stage(args, summary, progress)
     if progress:
         progress.begin("classification")
     classify_command = [sys.executable, str(classify_script), "--dense-dir", str(dense_dir),
@@ -4360,7 +4417,7 @@ def _finish_classification(
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
-    _splat_floor_stage(args, summary)
+    _splat_stage(args, summary, progress, dense_dir)
     if args.skip_export:
         if progress:
             progress.finish()
@@ -4620,8 +4677,10 @@ def main():
         else outdir / "classified.ply"
     )
     report_dir = outdir.parent / "reports"
+    exchanged = False
     if alignment_switch.finish(outdir):
         print("The exchange of the alignment that an earlier run began is complete now.")
+        exchanged = True
     overlay_report = write_config_overlay_report(report_dir)
     if overlay_report is not None:
         print(f"Config overlay applied: {os.environ.get(CONFIG_OVERLAY_ENV)} (recorded in {overlay_report})")
@@ -4655,6 +4714,9 @@ def main():
         "classified_output": str(classified_output),
         "classification_summary": str(report_dir / "classification_summary.json"),
     })
+    summary.times = step_times.load(outdir.parent, summary.started_at.isoformat())
+    if exchanged:
+        summary.times.publish()
     if args.refine_from_cache:
         _refine_from_cache(args, outdir, report_dir, summary, progress, classified_output)
         return
@@ -4698,6 +4760,7 @@ def main():
     if progress:
         progress.estimator = _initial_estimator(args, colmap_config, outdir, dense_max_image_size)
         progress.begin("prepare_images")
+    summary.times.start_alignment()
     prepare_started_at = time.perf_counter()
     images_dir, is_panorama, cubemap_face_size = resolve_input_images(
         args, outdir, ap, progress.report_prepare if progress else None,
@@ -4784,7 +4847,10 @@ def main():
         print("WARNING: SiftGPU was chosen. Its licence allows education, research and non-profit use only.")
     features = feature_report(gpu=args.gpu == "1", siftgpu=siftgpu, cuda=cuda_usable())
     summary.settings["alignment_quality"]["features"] = features
-    _prepare_feature_database(db_path, features)
+    continued = _prepare_feature_database(db_path, features)
+    summary.times.continues_database(continued)
+    if continued and progress and progress.estimator is not None:
+        _count_earlier_parts(progress, summary, feature_extraction="Feature extraction", matching="Image matching")
     threads = -1 if siftgpu else _extraction_threads(image_paths, max_image_size)
     camera_model = resolve_camera_model(camera_config.get("camera_model"), is_panorama)
     summary.settings["alignment_quality"]["camera_model"] = camera_model
@@ -5074,6 +5140,7 @@ def main():
 
     tag_georeferenced = tag_gate_failed = False
     if args.apriltags and not georeferenced and not automatic_model_used and args.control_points_mode != "automatic":
+        tags_started_at = time.perf_counter()
         try:
             if progress:
                 progress.update(56, "Searching AprilTags")
@@ -5092,9 +5159,11 @@ def main():
                 print("AprilTag control-point quality gate did not pass. Waiting for control-point review.")
         except Exception as error:
             print(f"WARNING: AprilTag scaling failed, model stays unscaled: {error}")
+        summary.record_stage("AprilTags", time.perf_counter() - tags_started_at)
     # The georeference state is final here; a skipped geometric refinement leaves the ETA now.
     _plan_geometry_refinement(progress, georeferenced)
 
+    levelling_started_at = time.perf_counter()
     _release_sparse_intermediates(sparse_dir, model0)
     gravity_report = None
     if args.capture_type == "panorama_360" and bool(alignment_config.get("gravity_align_panorama", True)) and not tag_georeferenced:
@@ -5118,7 +5187,9 @@ def main():
         has_coordinates=georeferenced or tag_gate_failed or args.control_points_mode != "none",
     )
     _write_final_model(sparse_dir, model0)
+    summary.record_stage("Gravity alignment", time.perf_counter() - levelling_started_at)
     alignment_switch.publish(outdir)
+    summary.times.publish()
     sparse_dir, report_dir = final_sparse_dir, final_report_dir
     model0 = sparse_dir / model0.name
 
@@ -5128,6 +5199,7 @@ def main():
         progress.begin("undistortion")
         progress.update(57, "Preparing dense reconstruction")
     _clear_stereo_cache(dense_dir)
+    summary.times.start_over("Dense stereo")
     run([colmap, "image_undistorter",
          "--image_path", str(images_dir),
          "--image_list_path", str(image_list_path),
@@ -5230,7 +5302,6 @@ def main():
     classified_output.parent.mkdir(parents=True, exist_ok=True)
     _ensure_if_compressed(dense_dir / "fused.ply")
     _ensure_if_compressed(dense_dir / "fused.ply.vis")
-    _splat_stage(args, summary, progress)
     if progress:
         progress.begin("classification")
         progress.update(87, "Classifying point cloud")
@@ -5316,7 +5387,7 @@ def main():
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
-    _splat_floor_stage(args, summary)
+    _splat_stage(args, summary, progress, dense_dir)
     if args.skip_export:
         if progress:
             progress.finish()

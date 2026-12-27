@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Project settings of the splat step: ``settings.splat: {enabled, quality, trainer}`` in project.samcloud.yml."""
+"""Project settings of the splat step: ``settings.splat: {enabled, quality, trainer, start_cloud}`` in project.samcloud.yml."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ QUALITIES = ("fine", "compact", "rooms")
 DEFAULT_QUALITY = "fine"
 TRAINERS = ("gsplat", "perf_gs")  # perf_gs: not for commercial use
 DEFAULT_TRAINER = "gsplat"
+START_CLOUDS = ("finished", "dense")  # finished: the classified, refined and filtered cloud (finished_cloud.py)
 
 
 def _stored(project: Mapping[str, Any] | None) -> Mapping[str, Any]:
@@ -26,6 +27,12 @@ def chosen_trainer(project: Mapping[str, Any] | None) -> str | None:
     """The trainer somebody picked for this project, None while it follows the default."""
     trainer = _stored(project).get("trainer")
     return trainer if trainer in TRAINERS else None
+
+
+def start_cloud(project: Mapping[str, Any] | None) -> str:
+    """Which cloud a splat starts from; ``dense`` only when the project file says so."""
+    chosen = _stored(project).get("start_cloud")
+    return chosen if chosen in START_CLOUDS else START_CLOUDS[0]
 
 
 def splat_settings(project: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -60,6 +67,7 @@ def write_splat_settings(project_dir: Path | str, *, enabled: bool | None = None
     if trainer is not None:
         current["trainer"] = trainer
     # Only a trainer somebody picked is stored: a project from before the choice keeps its finished splat as current.
-    project.setdefault("settings", {})["splat"] = {key: value for key, value in current.items() if key != "trainer" or picked}
+    kept = {"start_cloud": "dense"} if start_cloud(project) == "dense" else {}
+    project.setdefault("settings", {})["splat"] = {**{key: value for key, value in current.items() if key != "trainer" or picked}, **kept}
     manager.save(directory, project)
     return current

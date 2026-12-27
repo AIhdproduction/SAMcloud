@@ -809,6 +809,7 @@ def sec_runtimes(ctx: _Ctx, sec: Any) -> list[Any]:
     steps = [_d(s) for s in _l(data.get("steps"))]
     if steps:
         rows = [[tr.step(s.get("name", "")), ctx.n(_num(s.get("seconds")), 1), fmt_duration(s.get("seconds"))] for s in steps[:MAX_TABLE_ROWS]]
+        rows += [[tr.step(name), "–", tr("run.running")] for name in _l(data.get("running"))]
         story.append(ctx.table([tr("run.step"), tr("run.seconds"), tr("run.duration")], rows, [6, 1.8, 1.8], "lrr"))
     story += [Spacer(1, 4), ctx.kv([(tr("run.total"), ctx.value(data, "total_seconds", ctx.duration), None)])]
     hardware = _d(data.get("hardware"))

@@ -27,14 +27,14 @@ PHASE_STAGES = {
     "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
     "control_points": ("control_points",),
     "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
-    "splat": ("splat",),
     "classification": ("classification",),
     "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
                    "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
+    "splat": ("splat",),
 }
 
 # Order of the processing phases; the live status follows the estimator's running stage.
-PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "splat", "classification", "refinement")
+PHASE_ORDER = ("acquisition", "alignment", "control_points", "dense_cloud", "classification", "refinement", "splat")
 
 _ACTIVE = {"running", "queued", "waiting", "failed"}
 _WAITING = "Waiting for control points"
@@ -147,6 +147,7 @@ def _found(project: Mapping[str, Any], directory: Path) -> set[str]:
     raw = max((_modified(classified.with_name(name)) or 0.0 for name in ("classified_raw.ply", "classified_raw.ply.gz")))
     raw = raw or _modified(classified) or 0.0  # removed to save space: the cloud itself must not be younger either
     reported = metrics.get("status") == "Completed" and raw <= _epoch(metrics.get("finished_at")) + _CLOCK_SECONDS
+    reported = reported or reached == PHASE_ORDER.index("splat")  # the run got to the splat, so the cloud before it is finished
 
     if is_scan(project):
         stages = scan_status.stages(directory)

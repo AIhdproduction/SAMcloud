@@ -124,8 +124,10 @@ def test_changing_the_trainer_makes_a_new_result_and_does_not_mix_files(fake_run
     assert not json.loads((project / "products/splat/splat_meta.json").read_text(encoding="utf-8")).get("outdated")
 
     # a new processing of the project does not replace it on its own
-    monkeypatch.setattr(pipeline, "run", lambda *a, **k: pytest.fail("the splat was computed without being asked for"))
+    calls = []
+    monkeypatch.setattr(pipeline, "run", lambda command, **k: calls.append(command[-1]) or SimpleNamespace(returncode=0))
     pipeline._splat_stage(SimpleNamespace(outdir=str(project / "products")), SimpleNamespace(settings={}), None)
+    assert calls == ["--start-views"]  # only the eye level of the new classes
     assert "another trainer" in capsys.readouterr().out
 
     assert run.run_splat(project, "compact") == 0 and len(state["trained"]) > trained

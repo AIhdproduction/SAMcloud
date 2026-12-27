@@ -259,7 +259,7 @@ async def test_workflow_is_unchanged_without_the_splat_and_numbered_with_it(tmp_
     on, off = _project(tmp_path, "On"), _project(tmp_path, "Off", enabled=False)
     keys = {p.name: [key for _, key in home_page._workflow_steps(app_state.projects.load(p))] for p in (on, off)}
     assert "splat" not in keys["Off"] and [key for key in keys["On"] if key != "splat"] == keys["Off"]
-    assert keys["On"].index("splat") == keys["On"].index("dense_cloud") + 1
+    assert keys["On"].index("splat") == keys["On"].index("refinement") + 1 < keys["On"].index("dxf")
     assert "splat" not in [key for _, key in home_page._workflow_steps(None)]
     async with _page("/workflow", _workflow_route, off, monkeypatch) as user:
         await user.should_not_see(marker="splat-step-item")
@@ -291,14 +291,14 @@ def test_computing_time_and_protocol_count_the_splat_once(tmp_path) -> None:
     summary = home_page._processing_time_summary(project)
     assert summary["groups"]["Gaussian Splat"] == 4500 and summary["total_seconds"] == 4600
     names = [step["name"] for step in _runtimes(_Builder(project, "runtimes", {})).data["steps"]]
-    assert names == ["Sparse reconstruction", "Dense fusion", "Gaussian splat", "SAM3 classification"]
+    assert names == ["Sparse reconstruction", "Dense fusion", "SAM3 classification", "Gaussian splat"]
     write_splat_settings(project, enabled=False)
     assert home_page._processing_time_summary(project)["total_seconds"] == 100
     write_splat_settings(project, enabled=True)
     metrics["stage_seconds"]["Splat"], metrics["total_seconds"] = 30.0, 130.0  # made by the pipeline itself
     save()
-    assert home_page._processing_time_summary(project)["total_seconds"] == 130
-    assert "Gaussian splat" not in [step["name"] for step in _runtimes(_Builder(project, "runtimes", {})).data["steps"]]
+    assert home_page._processing_time_summary(project)["total_seconds"] == 4600  # the run took over finished steps
+    assert [step["name"] for step in _runtimes(_Builder(project, "runtimes", {})).data["steps"]].count("Gaussian splat") == 1
 
 
 # --------------------------------------------------------------------------- creation

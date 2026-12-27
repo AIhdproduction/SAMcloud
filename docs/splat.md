@@ -5,7 +5,8 @@ A Gaussian splat is a picture-like 3D view of a photo project: you can walk thro
 visualisation, not survey data; measure in the point cloud, the DXF or the IFC.
 
 The step is off by default (`settings.splat: {enabled: false, quality: fine, trainer: gsplat}` in `project.samcloud.yml`). Switched on,
-it runs right after the dense cloud (step key `splat`). It can also be started alone at any time:
+it runs after the classification and all filters, before the exports (step key `splat`): the AI review of the DXF looks at it.
+It can also be started alone at any time once the dense cloud is there, from the same start cloud:
 
 ```
 python -m samcloud.splat.run --project <project folder> [--quality fine|compact|rooms]
@@ -14,8 +15,10 @@ python -m samcloud.splat.run --project <project folder> --start-views   # only f
 
 Eye level is 1.6 m above the floor under the capture positions. Indoors that floor is even: beds, tables and carpets do not
 lift it. In a building with stairs the way the camera was carried tells which floor belongs to a capture: always the one
-right below it; storeys and landings are even, stairs are followed. Without a classification it comes from the whole cloud; the pipeline finds it again from the
-classes floor and stairs once the cloud is classified. For a finished splat `--start-views` does the same.
+right below it; storeys and landings are even, stairs are followed. The classes floor and stairs show where it is, without a
+classification the whole cloud. When a finished project is classified or filtered again, the pipeline keeps a splat that
+still belongs to the cameras, the photos and the dense cloud (`--keep-current`) and only finds the floor and the start views
+again; `--start-views` does the same alone. The button in the app computes the splat again from the new cloud.
 
 A failed or missing splat never stops the processing of the project. A stopped run goes on after its last finished
 step. Laser scan projects have no photos and are refused.
@@ -100,7 +103,11 @@ What we read about the other software of this chain (technical check of 2026-12-
 ## What the step does
 
 1. Persons and pets (outdoors also the sky) are found in the photos. Persons and pets are not trained on.
-2. Start points come from the dense cloud, coloured from the photos. Outdoors, sky-coloured fringe points are dropped,
+2. Start points come from the classified and filtered cloud, coloured from the photos. What the filters took away comes back
+   from the dense cloud, and from the depth points if the project has them, only where the photos prove it: the view
+   through a window, thin parts, but no mirror images and no persons. The splat starts from the dense cloud alone, and says so in the log and in `notes`, when there is no
+   classified cloud, when it belongs to an older alignment or cannot be read, or when it holds depth points of a model that
+   forbids commercial use. `settings.splat.start_cloud: dense` in the project file asks for that. Outdoors, sky-coloured fringe points are dropped,
    blank walls without points are filled where photos from three places agree, and the far background gets a shell of
    its own, so that sky does not become fog inside the scene.
 3. A short reference training finds the exposure of every photo; the photos are brought to one common exposure.
@@ -136,7 +143,10 @@ quality that was not made yet repeats the preparation (points, reference trainin
 cancelled run removes nothing, so that it can go on. The storage option `keep_processing_cache` of the project keeps
 everything. Files that the splat step did not write itself, and links, are never touched.
 
-A splat belongs to one dense reconstruction. After a new one `load_splat_meta` and `load_splat_status` return
+The mirror masks of the classification stay in `products/dense/sam_mirror` until the splat step has copied the ones it needs
+to `work/mirrors`; the pipeline removes them after the step, also when it failed.
+
+A splat belongs to one dense reconstruction; new classes or filters do not make it outdated. After a new one `load_splat_meta` and `load_splat_status` return
 `outdated: true`: its coordinates no longer fit the point cloud, so it can still be looked at but is not the current
 result. A replaced photo (for example a person made unrecognisable) is found by the next run, which then trains again
 with the new photo: it compares the content of all photos, never their times, and does not use the undistorted copies of

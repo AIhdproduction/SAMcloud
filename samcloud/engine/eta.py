@@ -357,6 +357,7 @@ class ProgressEstimator:
     _stereo_pass: int = field(init=False, default=0)
     _stereo_last_view: int = field(init=False, default=0)
     _loops: bool = field(init=False, default=False)
+    earlier: dict[str, float | None] = field(init=False, default_factory=dict)  # seconds of parts an earlier run finished; None = unknown
     _classified: tuple[int, int] = field(init=False, default=(1, 0))  # pass and photo
 
     def __post_init__(self) -> None:
@@ -397,13 +398,16 @@ class ProgressEstimator:
         if stage is not None and total > 0:
             stage.done_fraction = max(stage.done_fraction, min(1.0, done / total))
 
-    def finish_stage(self, *, learn: bool = True) -> None:
+    def finish_stage(self, *, learn: bool = True, seconds: float | None = None) -> None:
+        """``seconds``: what the result needed in all, when that is known better than from this run. A step that goes on
+        with parts of unknown time teaches nothing."""
         stage = self.current
         if stage is None:
             return
         stage.status, stage.done_fraction, stage.finished_at = "done", 1.0, self.clock()
-        if learn and stage.started_at is not None:
-            self.rates.update(stage.name, stage.finished_at - stage.started_at, stage.units)
+        earlier = self.earlier.get(stage.name, 0.0)
+        if learn and stage.started_at is not None and earlier is not None:
+            self.rates.update(stage.name, seconds or stage.finished_at - stage.started_at + earlier, stage.units)
 
     def fail_stage(self) -> None:
         """End the running optional stage as failed; its time teaches nothing and the run goes on."""
@@ -491,7 +495,7 @@ class ProgressEstimator:
     def _speed_factor(self) -> float:
         predicted = actual = 0.0
         for stage in self.stages:
-            if stage.name not in self.own_speed | UNSTEADY and stage.status == "done" and stage.started_at is not None and stage.finished_at is not None:
+            if stage.name not in self.own_speed | UNSTEADY | self.earlier.keys() and stage.status == "done" and stage.started_at is not None and stage.finished_at is not None:
                 expected = self._expected(stage)
                 if expected >= 30.0:
                     predicted += expected

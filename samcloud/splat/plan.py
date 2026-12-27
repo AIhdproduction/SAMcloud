@@ -85,6 +85,17 @@ def within_scene(xyz: np.ndarray) -> np.ndarray:
     return ((xyz >= low - pad) & (xyz <= high + pad)).all(axis=1)
 
 
+def checksum(path: Path) -> list[int]:
+    state = path.stat()
+    return _checksum(str(path.resolve()), state.st_mtime_ns, state.st_size)
+
+
+def dense_checksum(project_dir: Path) -> list[int] | None:
+    """Of the dense cloud as fused, packed or not; None when it was removed to save space."""
+    path = source.cloud_file(project_dir)
+    return checksum(path) if path.name.startswith("fused") else None
+
+
 @functools.lru_cache(maxsize=64)
 def _checksum(path: str, modified: int, size: int) -> list[int]:
     """CRC-32 and size of the content; a packed file carries them at its end, so packing a cloud changes nothing."""
@@ -107,8 +118,7 @@ def _signature(project_dir: Path, project: dict[str, Any], own: bool) -> list[An
     clouds = []
     for path in (source.cloud_file(project_dir), source.depth_points_file(project_dir)):
         if path is not None and path.is_file() and not (own and path.name == "depth_points.npz"):
-            state = path.stat()
-            clouds.append(_checksum(str(path.resolve()), state.st_mtime_ns, state.st_size))
+            clouds.append(checksum(path))
     scale = metric_scale_decision(project_dir, with_estimate=True)
     return [*current_source(project_dir), clouds, source.is_indoor(project), scale.metric, scale.units_per_metre,
             *(["own depth", OWN_DEPTH if depth_points.available() is None else 0] if own else [])]

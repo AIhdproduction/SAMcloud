@@ -340,6 +340,7 @@
   "potree": "Web viewer (Potree)"
  },
  "run": {
+  "running": "still running",
   "step": "Step",
   "seconds": "Duration (s)",
   "duration": "Duration",
@@ -395,6 +396,25 @@
   "other_scale": "(own scale)"
  },
  "step": {
+  "sam3_classification_outside": "SAM3 classification (outside)",
+  "class_profiles_after_superpoint": "Class rules",
+  "apriltags": "Search for AprilTags",
+  "gravity_alignment": "Level the model",
+  "other_steps": "Other steps",
+  "ghost_layer_cleanup": "Remove double layers",
+  "indoor_cleanup": "Indoor clean-up",
+  "window_filter": "Remove points behind windows",
+  "class_refinement": "Refine classes",
+  "inside_and_outside": "Join inside and outside",
+  "inside_or_outside": "Inside or outside",
+  "splat_floor": "Eye level of the splat",
+  "las_export": "LAS export",
+  "plane_filling": "Plane filling",
+  "preparing_control_points": "Prepare control points",
+  "preparing_automatic_control_points": "Prepare automatic control points",
+  "applying_control_points": "Apply control points",
+  "preparing_images_for_reclassification": "Prepare images for the new classification",
+  "dxf_ifc_export": "DXF/IFC",
   "3d_lines": "3D lines",
   "dxf_ifc": "DXF/IFC",
   "scan_scenes": "Indoor or outdoor",

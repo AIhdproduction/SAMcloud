@@ -4,7 +4,7 @@
 A run is an own process (``python -m samcloud.splat.run``) that writes ``products/splat/splat_status.json``. The page only
 reads that file, so progress survives a page reload and an app restart. A requested run waits here while a pipeline or a
 DXF/IFC job works; ``create_application`` calls ``tick`` every second. A new project gets its splat from the pipeline itself,
-right after the dense cloud (same process, same status file).
+after the point cloud is classified and filtered (same process, same status file); a run asked for here starts from the same cloud.
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ def step(project_dir: Path | str) -> dict[str, Any]:
         if (meta := load_splat_meta(project_dir)) is not None:
             state = "stale" if meta.get("outdated") else "done"
         elif any(workflow.get(phase) in {"running", "queued"} for phase in ("alignment", "dense_cloud", "classification", "refinement")):
-            state = "waiting"  # its turn comes after the dense cloud
+            state = "waiting"  # its turn comes after the filters
         else:
             state = "ready" if workflow.get("dense_cloud") == "completed" else "not_started"
     elif state == "done" and current.get("outdated"):
