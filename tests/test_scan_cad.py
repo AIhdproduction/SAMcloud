@@ -448,11 +448,14 @@ def test_front_goes_on_behind_what_hides_a_pane_but_not_across_a_way_out():
     from samcloud.scan_cad.glazing import _rows_to_next_wall
     from samcloud.scan_cad.walls import ScanFace, ScanWall
 
-    def reach(parapet=True, gap=1.5, second="glazing", exterior=True, glass=False):
+    def reach(parapet=True, gap=1.5, second="glazing", exterior=True, glass=False, already=None):
         """End of a glazed wall of 3 m; ``gap`` metres on the next one begins, or a wall crosses."""
         line = lambda a, b, facing: ScanFace(np.array(a, float), np.array(b, float), np.array(facing, float), False, np.ones(60, dtype=bool))
         beside = line((3 + gap, 0), (6 + gap, 0), (0, 1)) if second == "glazing" else line((3 + gap, -2), (3 + gap, 1), (-1, 0))
         scan = ScanWalls([line((0, 0), (3, 0), (0, 1)), beside], [ScanWall(0, 0.0, 3.0, 0.1, exterior, "glazing"), ScanWall(1, 0.0, 3.0, 0.1, True, "two-sided")])
+        if already is not None:  # the front itself goes on beside its end, a few centimetres off its line
+            scan.faces.append(line((already, -0.17), (already + 3, -0.17), (0, 1)))
+            scan.walls.append(ScanWall(2, 0.0, 3.0, 0.1, True, "glazing"))
         x, z = (values.ravel() for values in np.meshgrid(np.arange(3, 3 + gap, 0.02), np.arange(0.72, 0.88, 0.02)))
         points = np.column_stack((x, np.full(x.size, -0.05), z, np.full(x.size, 104)))
         if glass:
@@ -462,6 +465,7 @@ def test_front_goes_on_behind_what_hides_a_pane_but_not_across_a_way_out():
         return scan.walls[0].end - scan.walls[0].start
 
     assert reach() == pytest.approx(4.5) and reach(second="crossing") == pytest.approx(4.5, abs=0.06)
+    assert reach(second="crossing", already=2.9) == 3.0
     assert reach(parapet=False) == 3.0  # a passage in the front
     assert reach(glass=True) == 3.0  # the leaf of a glass door
     assert reach(gap=3.0) == 3.0 and reach(exterior=False) == 3.0

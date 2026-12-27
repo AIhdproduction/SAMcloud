@@ -519,7 +519,9 @@ def _rows_to_next_wall(scan: ScanWalls, points: np.ndarray) -> ScanWalls:
                 line = faces[beside.face]
                 ends = np.asarray([line.start + line.direction * at - line.facing * beside.thickness / 2 for at in (beside.start, beside.end)]) - tip
                 along, across = ends @ axis, ends @ normal
-                if np.abs(across).max() <= 0.15:
+                if beside.evidence.startswith("glazing") and np.abs(across).max() <= WALL_DEPTH_M and along.min() <= 0.05 < along.max():
+                    reach = 0.0  # the front already goes on beside the tip
+                elif np.abs(across).max() <= 0.15:
                     reach = float(along.min())
                 elif across.min() <= wall.thickness / 2 + 0.20 and across.max() >= -wall.thickness / 2 - 0.20 and np.ptp(along) <= 0.2 * np.ptp(across):
                     reach = float(along.mean()) - beside.thickness / 2
