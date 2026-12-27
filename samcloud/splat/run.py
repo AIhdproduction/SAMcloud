@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Make the splat of a project: ``python -m samcloud.splat.run --project DIR [--quality fine|compact|rooms]``.
 
+``--start-views`` only chooses the start views of the finished splat again and writes them into ``splat_meta.json``.
+
 Finished steps are kept in ``products/splat/work`` and not repeated, so a stopped run goes on where it was. After a
 successful run the large intermediate files are removed (cleanup.py). Exit code 0 only on success. Everything outside ``products/splat`` is only read.
 """
@@ -294,7 +296,9 @@ def _finished(run: Run, inputs: str, identity: list[str] | None, signature: Any,
     files = {**done["meta"]["files"], **(old["files"] if _joins(old, signature, identity, kind) else {})}
     files = {name: entry for name, entry in files.items()
              if (folder / entry["path"]).is_file() and (folder / entry["path"]).stat().st_size == entry["bytes"]}
-    return {**done["meta"], "files": files} if quality in files else None
+    # new start views of the same result, see renew_start_views
+    looks = old["start_views"] if old and old.get("created_at") == done["meta"].get("created_at") else done["meta"]["start_views"]
+    return {**done["meta"], "files": files, "start_views": looks} if quality in files else None
 
 
 def _finish(run: Run, project: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
@@ -498,7 +502,8 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     def describe() -> dict[str, Any]:
         if not about:
             about.update(views.describe(cameras.centres, np.array([photo.forward for photo in cameras.photos]),
-                                        cloud()[0] if own else source.read_xyz(source.viewer_cloud_file(project_dir)), unit=unit, indoor=indoor))
+                                        cloud()[0] if own else source.read_xyz(source.viewer_cloud_file(project_dir)), unit=unit, indoor=indoor,
+                                        splat=export.load(results[quality])))
         return about
 
     metrics = run.step("evaluate", [], lambda progress: _score(run, photos, results[quality], describe(), quality, progress, kind), part=quality)
@@ -536,6 +541,38 @@ def make_splat(project_dir: Path, quality: str) -> dict[str, Any]:
     run.record[f"done_{quality}"] = {"inputs": inputs, "meta": data}
     meta.write_json(run.work / "steps.json", run.record)
     return _finish(run, project, data)
+
+
+def renew_start_views(project_dir: Path | str) -> int:
+    """Choose the start views of the finished splat again, without a training; changes only them in splat_meta.json."""
+    project_dir = Path(project_dir).resolve()
+    shown = meta.load_splat_meta(project_dir)
+    if shown is None or shown["outdated_reason"] == "source":
+        print(f"No splat that fits the current cameras in {project_dir}", file=sys.stderr)
+        return 1
+    folder = meta.splat_directory(project_dir)
+    lock = folder / "work" / "run.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a+b") as handle:
+        if not _try_lock(handle):
+            print("A splat run of this project is already working.", file=sys.stderr)
+            return 1
+        try:
+            cameras = source.read_cameras(source.dense_model(project_dir))
+            own = source.own_depth(project_dir, meta.trainer_of(shown))
+            cloud = source.read_stereo_points(project_dir, cameras) if own else source.read_xyz(source.viewer_cloud_file(project_dir))
+            about = views.describe(cameras.centres, np.array([photo.forward for photo in cameras.photos]), cloud,
+                                   unit=float(shown.get("units_per_metre") or 1.0), indoor=shown["environment"] == "indoor",
+                                   splat=export.load(folder / shown["files"][shown["default_file"]]["path"]))
+            path = folder / "splat_meta.json"
+            meta.write_json(path, {**(meta.read_json(path) or {}), "start_views": about["start_views"]})
+        except (SplatError, OSError, ValueError) as error:
+            print(f"The start views were not changed: {error}", file=sys.stderr)
+            return 1
+        finally:
+            _unlock(handle)
+    print(f"{len(about['start_views'])} start views chosen (before: {len(shown['start_views'])}): {path}", flush=True)
+    return 0
 
 
 def run_splat(project_dir: Path | str, quality: str | None = None) -> int:
@@ -588,7 +625,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--quality", choices=QUALITIES, help="default: the project setting")
+    parser.add_argument("--start-views", action="store_true", help="only choose the start views of the finished splat again (one to two minutes, no training)")
     args = parser.parse_args()
+    if args.start_views:
+        return renew_start_views(args.project)
     return run_splat(args.project, args.quality)
 
 

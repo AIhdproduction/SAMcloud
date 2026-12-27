@@ -343,6 +343,7 @@ def fake_run(tmp_path, monkeypatch):
         for n, key in enumerate("xyz"):
             data[key] = xyz[:, n]
         data["rot_0"], data["opacity"] = 1, 3
+        data["scale_0"] = data["scale_1"] = data["scale_2"] = -4  # 2 cm
         output = cwd / "outputs" / "train" / name / "output.ply"
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes((f"ply\nformat binary_little_endian 1.0\nelement vertex {len(data)}\n" + "".join(

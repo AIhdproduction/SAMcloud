@@ -9,6 +9,7 @@ it runs right after the dense cloud (step key `splat`). It can also be started a
 
 ```
 python -m samcloud.splat.run --project <project folder> [--quality fine|compact|rooms]
+python -m samcloud.splat.run --project <project folder> --start-views   # only choose the start views again, one to two minutes
 ```
 
 A failed or missing splat never stops the processing of the project. A stopped run goes on after its last finished
