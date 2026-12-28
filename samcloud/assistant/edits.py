@@ -339,8 +339,9 @@ def signature_of(plan: BuildingPlan, element_id: str) -> dict[str, Any] | None:
         if polygon is None:
             return {"kind": kind, "label": element.label, "center": None, "size_m": [0.0, 0.0]}
         long_side, short_side, _angle = _rect_size(polygon)
+        instance = {} if element.instance_id is None else {"instance_id": element.instance_id}
         return {"kind": kind, "label": element.label, "semantic_label": element.semantic_label,
-                "center": [_r(polygon.centroid.x / upm), _r(polygon.centroid.y / upm)], "size_m": [_r(long_side / upm), _r(short_side / upm)]}
+                "center": [_r(polygon.centroid.x / upm), _r(polygon.centroid.y / upm)], "size_m": [_r(long_side / upm), _r(short_side / upm)], **instance}
     if kind == "room":
         polygon = _room_polygon(element)
         centre = polygon.centroid if polygon is not None else Point(element.label_point)
@@ -484,6 +485,10 @@ def resolve_signature(plan: BuildingPlan, sig: dict[str, Any] | None, preferred_
         return str(preferred_id)
     chosen_score, chosen = scored[0]
     rivals = [element_id for score, element_id in scored[1:] if score - chosen_score < SIGNATURE_AMBIGUITY_MARGIN_M]
+    if rivals and sig.get("instance_id") is not None:  # of several that fit, the one made of the same scanned object
+        same = [element_id for _score, element_id in scored if getattr(find_element(plan, element_id)[1], "instance_id", None) == sig["instance_id"]]
+        if len(same) == 1:
+            return same[0]
     if rivals:
         raise EditError(
             f"{kind} {preferred_id or ''} matches {chosen} and {rivals[0]} equally well; it cannot be found again safely.".replace("  ", " "),

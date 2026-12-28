@@ -514,6 +514,10 @@ class History:
                     now = signature_of(plan, element_id) or {}
                     if now.get("outline") and all(now.get(name) == signature.get(name) for name in ("center", "area_m2")):
                         signature["outline"] = now["outline"]
+                if isinstance(signature, dict) and signature.get("kind") == "furniture" and "instance_id" not in signature:
+                    now = signature_of(plan, element_id) or {}
+                    if now.get("instance_id") is not None and all(now.get(name) == signature.get(name) for name in ("center", "size_m")):
+                        signature["instance_id"] = now["instance_id"]
             for data in record.get("ops") or []:  # walls an older version stored by their id alone
                 if data.get("op") == "align_walls_to_line":
                     for element_id in sorted(_ids_in(data.get("params") or {}) - set(record.get("signatures") or {})):

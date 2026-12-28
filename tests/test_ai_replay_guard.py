@@ -612,3 +612,26 @@ def test_the_wall_guard_moves_only_what_keeps_its_points(tmp_path: Path, scan: s
     ops = [{"op": "move_furniture", "target": item.id, "params": {"dx_m": 0.0, "dy_m": 0.1 if scan == "fits" else 0.4}}]
     good, left = _still_backed(plan, ops, None if scan is None else _cloud(points))
     assert bool(good) is moved and [row["id"] for row in left] == ([] if moved else [item.id])
+
+
+def test_of_two_pieces_that_fit_alike_the_one_of_the_same_scanned_object_is_meant() -> None:
+    from samcloud.assistant.edits import EditError, resolve_signature, signature_of
+
+    plan = make_plan()
+    first = plan.furniture[0]
+    first.instance_id = 7
+    signature = signature_of(plan, first.id)
+    assert signature["instance_id"] == 7
+
+    def beside(shift: float, name: str, instance: int):
+        piece = copy.deepcopy(first)
+        piece.id, piece.instance_id, piece.footprint = name, instance, [[x + shift, y] for x, y in first.footprint]
+        return piece
+
+    plan.furniture = [beside(0.05, "F101", 3), beside(-0.05, "F102", 7)]
+    assert resolve_signature(plan, signature, first.id, strict=True) == "F102"
+    plan.furniture[1].instance_id = 9
+    with pytest.raises(EditError):
+        resolve_signature(plan, signature, first.id, strict=True)
+    plan.furniture = [beside(4.0, "F103", 7)]  # the number alone finds nothing
+    assert resolve_signature(plan, signature, first.id, strict=True) is None
