@@ -50,6 +50,8 @@ MIN_COVER = 0.25  # share of the element's cells with unexplained points
 MIN_LOST = 0.1  # a changed element: smaller parts of it may lose their points (a better fit)
 SHIFT_M, SHIFT_SHARE = 0.35, 0.4  # a shift (also at most this share of the depth) is judged by the score and photo checks
 NO_CLOUD_LOST = 0.5  # without a cloud: share of an element that may not disappear
+SETTLED_MORE = 0.1  # an accepted step measured again on the same object: this much more may be unexplained
+SAME_PLACE_M, SAME_SIZE = 0.05, 0.05  # ... the same object
 CONTAINED = 0.8  # a new shape with this share in space that was modelled before invents nothing
 MIN_EXTENT = 0.7  # own evidence: the points reach over this share of the size
 HIDDEN_DEPTH_M = 1.0  # a body may be seen from the front only, when it is not deeper than this
@@ -330,9 +332,10 @@ def _backed(scan: _Scan, kind: str, volume: tuple[Any, float, float], known: lis
 
 
 def _lost(scan: _Scan, start: State, now: State, element_id: str, *, trusted: Callable[[Any], bool],
-          partners: set[str] | None = None, alone: bool = False) -> dict[str, Any] | None:
+          partners: set[str] | None = None, alone: bool = False, measured: dict[str, float] | None = None) -> dict[str, Any] | None:
     """What the model ``now`` no longer explains of an element of ``start``; None when nothing worth keeping is lost.
-    ``partners`` receives the new / changed elements that explain a part of it; ``alone``: without those."""
+    ``partners`` receives the new / changed elements that explain a part of it; ``alone``: without those; ``measured`` the
+    unexplained share of its points (``left``) and cells (``cover``), also when that is little enough."""
     kind, _element, volume = start[element_id]
     low, high = scan.clip(kind, volume)
     if high <= low or (element_id in now and _shifted(volume, now[element_id][2])):
@@ -365,6 +368,7 @@ def _lost(scan: _Scan, start: State, now: State, element_id: str, *, trusted: Ca
         return {"kind": kind, "points": np.zeros((0, 3)), "tags": None, "cover": share} if share >= NO_CLOUD_LOST else None
     points, tags = scan.pick(volume[0].buffer(scan.margin(kind), join_style=2), low, high)
     free = _unexplained(points, explained, MARGIN_M)
+    left = float(free.mean()) if len(free) else 0.0
     points, tags = points[free], tags[free]
     if len(points) < MIN_POINTS:
         return None
@@ -374,6 +378,8 @@ def _lost(scan: _Scan, start: State, now: State, element_id: str, *, trusted: Ca
         if element_id in now:
             share = len(seen & lost) / max(1, len(lost)) if len(seen & lost) >= MIN_LOST * len(every) else 0.0
         cover = max(cover, min(1.0, share))
+    if measured is not None:
+        measured.update(left=left, cover=cover)
     return {"kind": kind, "points": points, "tags": tags, "cover": cover} if cover >= MIN_COVER else None
 
 
@@ -396,14 +402,34 @@ def _refuse(kind: str, element_id: str, count: int, cover: float, because: str, 
         key=KEY_HOLE if hole else KEY, params={"id": element_id, "points": count, "cover": round(100 * cover)})
 
 
+def _place_of(volume: tuple[Any, float, float]) -> dict[str, Any]:
+    centre = volume[0].centroid
+    return {"center": [round(centre.x, 3), round(centre.y, 3)], "area_m2": round(volume[0].area, 3), "z": [round(volume[1], 3), round(volume[2], 3)]}
+
+
+def _settled(entries: Iterable[dict[str, Any]], kind: str, volume: tuple[Any, float, float], now: dict[str, float]) -> dict[str, Any] | None:
+    """The earlier measurement of the same step on the same object, when no more of it is lost now than was accepted then.  A share
+    beside the limit must not turn a decision round because the model beside it was drawn a little differently."""
+    here = _place_of(volume)
+    for entry in entries:
+        if (entry.get("kind") == kind and math.dist(entry["center"], here["center"]) <= SAME_PLACE_M
+                and abs(entry["area_m2"] - here["area_m2"]) <= SAME_SIZE * max(entry["area_m2"], here["area_m2"])
+                and all(abs(a - b) <= SAME_PLACE_M for a, b in zip(entry["z"], here["z"]))
+                and all(now[name] <= entry[name] + SETTLED_MORE for name in ("left", "cover"))):
+            return entry
+    return None
+
+
 def _changed(old: State, new: State) -> list[str]:
     return [key for key, row in old.items() if key not in new or not _same(row[2], new[key][2])]
 
 
 def _check(scan: _Scan, start: State, before: State, after: State, params: dict[str, Any], *, trusted: Callable[[Any], bool],
-           skip: Callable[[str], bool] = lambda _key: False, mirror: Callable[[np.ndarray], bool] | None = None) -> set[str]:
+           skip: Callable[[str], bool] = lambda _key: False, mirror: Callable[[np.ndarray], bool] | None = None,
+           settled: Iterable[dict[str, Any]] = (), passed: list[dict[str, Any]] | None = None) -> set[str]:
     """Refuse the step from ``before`` to ``after`` when it takes the points of an element of ``start`` away.  Returns the
-    elements it was only allowed for (a replacement and what it replaces)."""
+    elements it was only allowed for (a replacement and what it replaces).  ``passed`` receives what was measured and accepted,
+    ``settled`` is that of the same step when it was accepted (:func:`_settled`)."""
     links: set[str] = set()
     touched = _changed(before, after)
     if not touched:
@@ -414,7 +440,15 @@ def _check(scan: _Scan, start: State, before: State, after: State, params: dict[
         if skip(element_id) or not any(_meets(start[element_id][2], box, 0.5) for box in boxes):
             continue
         partners: set[str] = set()
-        found = _lost(scan, start, after, element_id, trusted=trusted, partners=partners)
+        measured: dict[str, float] = {}
+        found = _lost(scan, start, after, element_id, trusted=trusted, partners=partners, measured=measured)
+        kind, _element, volume = start[element_id]
+        before_now = _settled(settled, kind, volume, measured) if found is not None and measured else None
+        if before_now is not None:
+            found = None
+        if found is None and passed is not None and measured:
+            # the first measurement is kept: small changes never add up
+            passed.append(before_now or {"kind": kind, **_place_of(volume), **{name: round(value, 3) for name, value in measured.items()}})
         if found is None:
             if partners and element_id in touched and _lost(scan, start, after, element_id, trusted=trusted, alone=True) is not None:
                 links |= {element_id, *partners}
@@ -446,7 +480,8 @@ def _from_pipeline(element: Any) -> bool:
     return getattr(element, "evidence", None) != "assistant"
 
 
-def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, Any], cloud: Any, start: Any = None) -> set[str]:
+def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, Any], cloud: Any, start: Any = None, *,
+                 settled: Iterable[dict[str, Any]] = (), passed: list[dict[str, Any]] | None = None) -> set[str]:
     """Raise :class:`EditError` when ``changes`` take an element away that the cloud still shows (``start``: the model the
     run started from).  Returns the elements the edit depends on (:func:`_check`)."""
     if not any(change.change != "added" and change.kind != "room" for change in changes):
@@ -464,7 +499,7 @@ def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, 
 
         return _is_reflection(points, faces, near)
 
-    links = _check(scan, old, last, new, params, trusted=_from_pipeline, mirror=mirror)
+    links = _check(scan, old, last, new, params, trusted=_from_pipeline, mirror=mirror, settled=settled, passed=passed)
     openings = {change.element_id for change in changes if change.kind == "opening" and change.change != "added"}
     for opening in start.openings:
         if opening.id not in openings:

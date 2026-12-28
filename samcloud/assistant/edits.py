@@ -1697,6 +1697,10 @@ class Proposal:
         self.created: list[str] = []  # ids this proposal added
         self.visible_cloud: Any = None  # automatic edits: () -> cloud, taking scanned elements away is refused (visible_guard)
         self.visible_start: Any = None  # ... measured against the model the automatic run started from
+        self.visible_passed: dict[int, list[dict[str, Any]]] = {}  # op index -> what the check measured and accepted
+        self.visible_settled: list[dict[str, Any]] = []  # ... when the next op was accepted (a stored edit applied again)
+        self.visible_wait = False  # the next op is followed by another one on the same element: its end is judged, not the way
+        self._visible_since: dict[str, BuildingPlan] = {}  # ... element -> the plan before the first of them
         self.visible_links: dict[int, set[str]] = {}  # op index -> the elements that op was only allowed for
         self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []  # why needs_confirmation() is True beyond removals / count
@@ -1732,11 +1736,16 @@ class Proposal:
             if recut:
                 _recut_rooms_after_wall_edit(ctx, self.plan, changes)
                 ctx.resolved["_recut_rooms"] = True
-        if self.visible_cloud is not None:  # also for ops applied again: without their replacement they may take too much
+        waits = self.visible_wait and replay and bool(op.target) and not any(change.change == "removed" for change in changes)
+        if self.visible_cloud is not None and waits:
+            self._visible_since.setdefault(str(op.target), self.plan)
+        elif self.visible_cloud is not None:  # also for ops applied again: without their replacement they may take too much
             from samcloud.assistant.visible_guard import check_indoor
 
-            self.visible_links[len(self.ops)] = check_indoor(self.plan, work, changes, op.params, self.visible_cloud(),
-                                                             self.visible_start or self.base)
+            passed: list[dict[str, Any]] = []
+            self.visible_links[len(self.ops)] = check_indoor(self._visible_since.pop(str(op.target), self.plan), work, changes, op.params, self.visible_cloud(),
+                                                             self.visible_start or self.base, settled=self.visible_settled, passed=passed)
+            self.visible_passed[len(self.ops)] = passed
         if not replay and op.op in OPENING_PLACE_OPS:  # a stored edit replays as it was accepted
             _check_new_opening_conflicts(self.plan, work, changes)
         if replay and op.op == "set_furniture_class":
