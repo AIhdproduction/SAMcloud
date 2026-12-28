@@ -529,6 +529,12 @@ def build_double_walls(
             stats["double_wall_exterior_thickness_m"] = round(exterior_value / upm, 3)
             stats["double_wall_exterior_source"] = "window-reveal"
     _assign_thickness(runs, faces, samples, groups, interior_clusters, exterior_value, upm, settings, None if learn_stats.get("double_wall_thickness_prior") else pairs)
+    for run in runs:
+        body = next((face.entity.get("_lintel_body") for face in faces if face.index == run.face), None)
+        if body and run.thickness > 0.0:
+            face = next(face for face in faces if face.index == run.face)
+            if float(np.dot(face.solid_normal, body[1:])) > 0.9:
+                run.thickness = float(body[0])
     if reveal_value is not None:
         for run in runs:
             if run.evidence == "exterior":
@@ -581,6 +587,7 @@ def build_double_walls(
     if close_stats:
         stats["double_wall_spans_closed"] = close_stats
     if settings.refined_openings:
+        stats["double_wall_swallowed_runs"] = _drop_swallowed_runs(runs, faces, openings)
         stats["double_wall_window_walls"] = _own_walls_of_windows(runs, faces, openings, exterior_value, roomish, grid, upm)
     if evidence is not None and settings.door_detect and not settings.refined_openings:
         openings, rejected = _reject_solid_doors(openings, runs, faces, evidence, grid, upm)
@@ -4055,6 +4062,28 @@ def _assign_thickness(runs: list[WallRun], faces: list[_Face], samples: list[_Sa
 def _axis_of(opening: Any) -> np.ndarray:
     angle = float(getattr(opening, "axis_angle", 0.0))
     return np.asarray((math.cos(angle), math.sin(angle)))
+
+
+def _drop_swallowed_runs(runs: list[WallRun], faces: list[_Face], openings: list[Any]) -> int:
+    """A wall piece that lies for the most part inside a longer one of the same direction is that wall seen twice.
+
+    One that holds an opening stays."""
+    face_of = {face.index: face for face in faces}
+    bands = [(run, _band(face_of[run.face], run.start, run.end, run.thickness)) for run in runs if run.thickness > 0.0 and run.end > run.start]
+    centres = [Point(tuple(np.asarray(opening.center, dtype=float)[:2])) for opening in openings]
+    dropped = 0
+    for run, band in sorted(bands, key=lambda item: item[0].end - item[0].start):
+        if any(band.distance(centre) <= 0.02 for centre in centres):
+            continue
+        for other, whole in bands:
+            if (other is run or other not in runs or other.end - other.start <= run.end - run.start
+                    or not _parallel(face_of[other.face].direction, face_of[run.face].direction, 5.0)):
+                continue
+            if band.intersection(whole).area >= 0.6 * band.area:
+                runs.remove(run)
+                dropped += 1
+                break
+    return dropped
 
 
 def _same_edge(face: _Face, other: _Face, upm: float) -> bool:

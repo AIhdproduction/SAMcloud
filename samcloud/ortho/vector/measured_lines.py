@@ -430,14 +430,23 @@ def _put_in(faces: list[WallFace], straight: list[WallFace], chosen: list[tuple[
 
 
 def mark_foot_entities(entities: list[dict[str, Any]], report: list[dict[str, Any]], upm: float) -> None:
-    """``_seen_at_foot`` on the wall lines that lie on a line read off the foot: what stands in front of them is furniture."""
+    """``_seen_at_foot`` on the wall lines that lie on a line read off the foot: what stands in front of them is furniture.
+    ``_lintel_body`` (thickness, direction into the wall) on the sides of a lintel: both were measured."""
     lines = [LineString(np.asarray(item["line"], dtype=float) * upm) for item in report if item["seen_at"] == "foot"]
+    lintels = [(np.asarray(item["line"], dtype=float) * upm, np.asarray(item["facing"], dtype=float)) for item in report if item["seen_at"] == "lintel"]
     for entity in entities:
         points = entity.get("points") or []
         if entity.get("type") == "polyline" and not entity.get("closed") and len(points) == 2:
             wall = LineString([point[:2] for point in points])
             if wall.length > 1e-9 and any(wall.intersection(line.buffer(0.05 * upm)).length >= 0.6 * wall.length for line in lines):
                 entity["_seen_at_foot"] = True
+            for line, facing in lintels:
+                if wall.length <= 1e-9 or wall.intersection(LineString(line).buffer(0.05 * upm)).length < 0.6 * wall.length:
+                    continue
+                depths = [float((line.mean(axis=0) - other.mean(axis=0)) @ facing) for other, back in lintels if float(back @ facing) < -0.9]
+                depths = [depth for depth in depths if 0.05 * upm < depth <= 0.5 * upm]
+                if depths:
+                    entity["_lintel_body"] = [min(depths), -float(facing[0]), -float(facing[1])]
 
 
 def windows_across_lines(openings: list[Any], report: list[dict[str, Any]], upm: float, max_width_m: float = 0.60) -> list[int]:

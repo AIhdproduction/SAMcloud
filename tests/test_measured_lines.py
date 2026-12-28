@@ -172,3 +172,22 @@ def test_wall_lines_seen_at_the_foot_are_marked_so_no_cabinet_rule_cuts_them() -
     entities = [{"type": "polyline", "points": [[0.5, 0.01], [2.5, 0.0]]}, {"type": "polyline", "points": [[0.5, 0.4], [2.5, 0.4]]}]
     mark_foot_entities(entities, [{"line": [[0.0, 0.0], [3.0, 0.0]], "facing": [0.0, 1.0], "seen_at": "foot"}], 1.0)
     assert [entity.get("_seen_at_foot") for entity in entities] == [True, None]
+
+
+def test_the_two_sides_of_a_lintel_give_the_thickness_of_its_wall() -> None:
+    entities = [{"type": "polyline", "points": [[0.0, 0.3], [3.0, 0.3]]}]
+    sides = [{"line": [[0.0, 0.0], [3.0, 0.0]], "facing": [0.0, -1.0], "seen_at": "lintel"}, {"line": [[0.0, 0.3], [3.0, 0.3]], "facing": [0.0, 1.0], "seen_at": "lintel"}]
+    mark_foot_entities(entities, sides, 1.0)
+    assert np.allclose(entities[0]["_lintel_body"], [0.3, 0.0, -1.0])
+
+
+def test_a_piece_inside_a_longer_wall_is_built_once_unless_it_holds_an_opening() -> None:
+    from samcloud.ortho.vector import double_walls
+    from samcloud.ortho.vector.indoor import Opening
+
+    faces = [double_walls._Face(0, np.array([0.0, 0.0]), np.array([4.0, 0.0]), {}, side=1), double_walls._Face(1, np.array([1.0, 0.05]), np.array([2.0, 0.07]), {}, side=1),
+             double_walls._Face(2, np.array([1.0, 0.0]), np.array([1.0, 2.0]), {}, side=1)]
+    for openings, left in (([], [0, 2]), ([Opening("WINDOW", (1.5, 0.1), 0.8, 0.0, 0.3)], [0, 1, 2])):
+        runs = [double_walls.WallRun(face.index, 0.0, face.length, 0.3, "interior", "learned") for face in faces]
+        assert double_walls._drop_swallowed_runs(runs, faces, openings) == 3 - len(left)
+        assert [run.face for run in runs] == left
