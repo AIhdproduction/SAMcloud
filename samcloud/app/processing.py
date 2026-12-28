@@ -49,6 +49,13 @@ def _project_control_points_mode(project: dict[str, Any]) -> str:
     return mode
 
 
+def _enough_control_points(project_directory: Path) -> bool:
+    """Whether an automatic run uses the coordinate file: with fewer than three points it goes on without it."""
+    from samcloud.engine.pipeline import _resolve_control_points_mode
+
+    return _resolve_control_points_mode("auto", project_directory / "control_points") == "automatic"
+
+
 def _require_no_job(project_directory: Path) -> None:
     """Called before every job that changes the cloud or its cameras: nothing else may read or write them meanwhile."""
     splat_jobs.require_no_run(project_directory)
@@ -706,7 +713,7 @@ class ProcessingManager:
             if mode == "after_alignment":
                 workflow["control_points"] = "waiting"
             elif mode == "automatic" or (
-                    mode == "auto" and (project_directory / "control_points" / "control_points.csv").is_file()):
+                    mode == "auto" and _enough_control_points(project_directory)):
                 report_path = project_directory / "reports" / "control_points_report.json"
                 try:
                     passed = bool(json.loads(report_path.read_text(encoding="utf-8")).get("gate", {}).get("passed"))

@@ -15,7 +15,7 @@ from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
 from samcloud.assistant import limit_wait
 from samcloud.app.continue_run import next_step
-from samcloud.app.gcp_review import marks_text
+from samcloud.app.gcp_review import marks_text, too_few_points_text
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.components.protocol_panel import render_protocol_panel
@@ -304,6 +304,19 @@ def _render_no_position(project_directory: Path) -> None:
             ui.label(t("home.no_position")).classes("text-sm text-amber-4")
 
 
+def _render_control_point_notices(project_directory: Path) -> None:
+    """A file with too few points."""
+    few = too_few_points_text(project_directory)
+    lines = [few] if few else []
+    if not lines:
+        return
+    with ui.column().classes("items-center gap-1 q-mt-sm").style("max-width: 80%").mark("control-point-notice"):
+        for line in lines:
+            ui.label(line).classes("text-sm text-amber-4")
+        ui.button(t("home.workspace.review_control_points"), icon="my_location", on_click=lambda: ui.navigate.to("/control-points")).props(
+            "outline dense no-caps").classes("sam-button-secondary").mark("control-point-notice-open")
+
+
 def _render_wrong_places(project_directory: Path) -> None:
     """Warn that a part of a 360 degree video may stand at the wrong place in the model."""
     count = unsolved_places(project_directory)
@@ -374,6 +387,7 @@ def _render_project_workspace(project: dict | None) -> None:
             _render_depth_model_failure(state.active_project_directory)
             _render_wrong_places(state.active_project_directory)
             _render_no_position(state.active_project_directory)
+            _render_control_point_notices(state.active_project_directory)
         workflow = _live_workflow(project)
         with ui.row().classes("q-mt-xl gap-3"):
             ui.button(t("home.workspace.review_settings"), icon="tune", on_click=lambda: ui.navigate.to("/settings")).classes("sam-button-primary")

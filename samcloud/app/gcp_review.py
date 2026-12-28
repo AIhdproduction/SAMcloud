@@ -159,6 +159,15 @@ def marker_payload(project_directory: Path) -> dict[str, object]:
     return _json_safe(payload)
 
 
+def too_few_points_text(project_directory: Path) -> str:
+    """A coordinate file with fewer than three points places no model; the run goes on without it."""
+    try:
+        count = len(read_control_points(Path(project_directory) / "control_points" / "control_points.csv"))
+    except (OSError, ValueError):
+        return ""  # no file, or one with its own message
+    return t("gcp_review.result.too_few", count=count) if count < MIN_MARKED_POINTS else ""
+
+
 MARKS_LOCK = RLock()  # every click reads and writes detections.json
 
 

@@ -1,5 +1,8 @@
 {
   "title": "Control and check point review",
+  "result": {
+    "too_few": "Points in the control point file: {count}. At least 3 control points are needed. With this file the project is computed without control points."
+  },
   "marks": {
     "search_stopped": "The search for the control points was stopped. Click “Continue processing” and SAMcloud searches again. Or mark at least 3 control points yourself in 2 photos each.",
     "found": "The photos have no usable GPS. SAMcloud found {matched} of {total} control points in the photos itself. Mean difference to the control point file: {metres} m.",

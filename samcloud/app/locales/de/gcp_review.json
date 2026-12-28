@@ -1,5 +1,8 @@
 {
   "title": "Passpunkt- und Kontrollpunktprüfung",
+  "result": {
+    "too_few": "Punkte in der Passpunkt-Datei: {count}. Es braucht mindestens 3 Passpunkte. Mit dieser Datei wird das Projekt ohne Passpunkte berechnet."
+  },
   "marks": {
     "search_stopped": "Die Suche nach den Passpunkten wurde gestoppt. Klicke auf „Verarbeitung fortsetzen“, dann sucht SAMcloud weiter. Oder markiere mindestens 3 Passpunkte selbst in je 2 Bildern.",
     "found": "Die Bilder haben kein brauchbares GPS. SAMcloud hat {matched} von {total} Passpunkten selbst in den Bildern gefunden. Mittlere Abweichung zur Passpunkt-Datei: {metres} m.",
