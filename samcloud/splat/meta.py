@@ -213,17 +213,9 @@ def cancel_run(project_dir: Path | str) -> bool:
     process = run_process(status)
     if process is None:
         return False
-    import psutil
+    from samcloud.core.processes import kill_tree
 
-    try:
-        family = [process, *process.children(recursive=True)]  # the runner first: it must not start another child
-    except psutil.Error:
-        family = [process]
-    for member in family:
-        try:
-            member.kill()
-        except psutil.NoSuchProcess:
-            pass
-    psutil.wait_procs(family, timeout=10)
+    if not kill_tree(process):
+        return False
     write_json(path, {**ended(project_dir, status, "cancelled", "splat.status.cancelled"), "updated_at": now()})
     return True

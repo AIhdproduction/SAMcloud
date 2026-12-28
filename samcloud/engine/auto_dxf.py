@@ -403,6 +403,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and "
                              "ignore the review stamp; open = continue the last reviews with the elements they left open")
     args = parser.parse_args(argv)
+    from samcloud.core.processes import record_run
+
+    record_run(args.project / "products", "splat")
     result = run_auto_dxf(args.project, ai_review=None if args.ai_review is None else args.ai_review == "1",
                           ai_provider=args.ai_provider, ai_model=args.ai_model, ai_review_fresh="open" if args.ai_review_fresh == "open" else args.ai_review_fresh == "1")
     print(json.dumps(result, indent=2))

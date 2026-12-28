@@ -20,6 +20,12 @@
     }
   },
   "title_empty": "Ready for your next reconstruction?",
+  "stop": {
+    "button": "Stop",
+    "confirm": "Stop the run and discard unfinished work while keeping completed results?",
+    "stopped": "Stopped by you",
+    "error": "The run could not be stopped. Check the project log."
+  },
   "workspace": {
     "continue_hint_earlier": "The classified and filtered point cloud of an earlier run is still complete. That run can be continued. Still to do: {steps}.",
     "continue_settings_changed": "Settings or classes changed since this point cloud was computed. They only apply after a new classification. Continuing keeps the present point cloud.",

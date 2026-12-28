@@ -20,6 +20,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from samcloud.bim.jobs import ifc_export_status, run_ifc_export
+from samcloud.core.processes import process_started
 from samcloud.dxf.alignment import estimate_alignment
 from samcloud.dxf.assistant_hooks import apply_to_result_safely, edits_newer_than, ensure_applied_safely, level_key_of, levels_with_edits, reported_errors
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback
@@ -148,6 +149,8 @@ def write_job_status(
         "finished": finished,
         "pid": pid if pid is not None else os.getpid(),
     }
+    if state == "running":
+        data["pid_started_at"] = process_started(data["pid"])
     payload = json.dumps(data, indent=2).encode("utf-8")
     descriptor, temp_path = tempfile.mkstemp(prefix=".status.", suffix=".tmp", dir=status_file.parent)
     try:

@@ -223,6 +223,8 @@ def tick() -> None:
             _check_thread.start()
         return
     with _lock:
+        if not _waiting:
+            return
         project_dir = _waiting.pop(0)
         try:
             _processes[project_dir] = _launch(project_dir)
@@ -239,6 +241,13 @@ def _launch(project_dir: Path) -> subprocess.Popen:
     with log.open("w", encoding="utf-8") as output:
         return subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=output, stderr=subprocess.STDOUT,
                                 creationflags=_WINDOWS_NO_CONSOLE if sys.platform == "win32" else 0)
+
+
+def drop_waiting(project_dir: Path) -> None:
+    """Forget only this project's pending splat when its source run is stopped."""
+    with _lock:
+        if project_dir in _waiting:
+            _waiting.remove(project_dir)
 
 
 def cancel(project_dir: Path | str) -> None:

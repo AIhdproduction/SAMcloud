@@ -828,7 +828,7 @@ def _prepare_feature_database(db_path: Path, features: dict) -> bool:
     except (OSError, ValueError):
         found = None
     if found != wanted:
-        for path in (db_path, *(db_path.with_name(db_path.name + suffix) for suffix in ("-wal", "-shm"))):
+        for path in (db_path, *(db_path.with_name(db_path.name + suffix) for suffix in ("-wal", "-shm", "-journal"))):
             if path.is_file():
                 print(f"Removing {path.name}: its image features come from another extractor.")
                 path.unlink()
