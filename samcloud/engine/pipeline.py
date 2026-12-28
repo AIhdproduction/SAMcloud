@@ -848,7 +848,7 @@ def _write_final_model(sparse_dir: Path, model0: Path) -> None:
     (sparse_dir / "final_model.txt").write_text(model0.name + "\n", encoding="utf-8")
 
 
-LOCAL_TAGS_FRAME = "local_tags"
+LOCAL_TAGS_FRAME = LOCAL_SURVEY_FRAME
 
 
 def _is_local_crs(crs: str | None) -> bool:
@@ -2195,12 +2195,12 @@ def _reject_unusable_gps(gps_ref_path: Path) -> dict | None:
 
 def _automatic_control_points(
     model_path: Path, model_txt: Path, images_dir: Path, control_points_dir: Path, control_points_crs: str,
-    gps_ref_path: Path, settings: dict, report_path: Path, *, rtk: bool, summary: RunSummary | None = None,
+    gps_ref_path: Path, settings: dict, report_path: Path, *, rtk: bool, summary: RunSummary | None = None, search: bool = True,
 ) -> Path | None:
     """Detect, adjust and transform GPS projects into the GCP-local ENU frame; without GPS from points marked by hand."""
     if not gps_ref_path.is_file():
         return _marked_control_points(
-            model_path, images_dir, control_points_dir, control_points_crs, settings, report_path, summary=summary,
+            model_path, images_dir, control_points_dir, control_points_crs, settings, report_path, summary=summary, search=search,
         )
     import pycolmap
 
@@ -2439,15 +2439,24 @@ def _whole_photo_datum(
 MARKED_PREDICTION_STD_M = 0.5
 
 
+def _search_is_open(report_dir: Path) -> bool:
+    try:
+        report = json.loads((report_dir / "control_points_report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool((report.get("manual_marks") or {}).get("search_open"))
+
+
 def _marked_control_points(
     model_path: Path, images_dir: Path, control_points_dir: Path, crs: str, settings: dict, report_path: Path,
-    *, summary: RunSummary | None = None,
+    *, summary: RunSummary | None = None, search: bool = True,
 ) -> Path | None:
     """Photos without usable GPS: SAMcloud looks for the control points itself and shows what it found.
 
     After the user has confirmed the proposal or marked points by hand, these place the model and the usual search and
     adjustment follow. Until then every point waits in ``detections.json`` and the report says what is missing
-    (``manual_marks``).
+    (``manual_marks``). Without ``search`` the report only notes that the search is still open (``search_open``): the full
+    run does it once the alignment is in its place, so that a stop during the search costs no new alignment.
     """
     import pycolmap
 
@@ -2467,7 +2476,12 @@ def _marked_control_points(
             raise MarksNeeded("unconfirmed")
         seed = seed_from_marks(reconstruction, points, detections, crs, local=local)
     except MarksNeeded as needed:
-        if needed.reason == "few" and proposals is None:
+        if needed.reason == "few" and proposals is None and not search:
+            marks["search_open"] = True
+        elif needed.reason == "few" and proposals is None:
+            save_detections(detections_path, detections)  # valid files, should the search be stopped
+            save_control_point_report(report_path, {"gate": {"passed": False, "reasons": ["manual seeds needed"]}, "points": [],
+                                                    "manual_marks": {**marks, "reason": "few", "search_open": True}})
             try:
                 proposals = propose(reconstruction, points, crs, local=local, image_paths=_image_path_map(images_dir))
             except Exception as error:  # noqa: BLE001 - the search is a help; marking by hand still works
@@ -2486,6 +2500,8 @@ def _marked_control_points(
         marks.update(reason=needed.reason, names=needed.names)
         save_control_point_report(report_path, {
             "gate": {"passed": False, "reasons": ["manual seeds needed"]}, "points": [], "manual_marks": marks})
+        if marks.get("search_open"):
+            return None
         print("The photos have no usable GPS; the control points found in the photos wait for confirmation."
               if needed.reason == "unconfirmed" else
               f"The photos have no usable GPS; control points have to be marked by hand ({needed}).")
@@ -5518,7 +5534,7 @@ def main():
             automatic_model = _automatic_control_points(
                 pristine_distorted, pristine_text, images_dir, control_points_dir, args.control_points_crs,
                 gps_ref_path, dict(load_global_config("defaults.yml").get("control_points", {})),
-                report_dir / "control_points_report.json", rtk=effective_rtk, summary=summary,
+                report_dir / "control_points_report.json", rtk=effective_rtk, summary=summary, search=False,
             )
         if automatic_model is None:
             args.stop_after_alignment = True
@@ -5605,6 +5621,16 @@ def main():
     cameras_replaced(outdir)
     # after the undistortion: the dense workspace now belongs to this alignment too
     (sparse_dir / FEATURES_RECORD).write_text(json.dumps(features, indent=2), encoding="utf-8")
+    if args.control_points_mode == "automatic" and not automatic_model_used and _search_is_open(report_dir):
+        if progress:
+            progress.update(57, "Applying control points")
+        searched_at = time.perf_counter()
+        _automatic_control_points(
+            sparse_dir / "pre_gcp", sparse_dir / "pre_gcp_txt", images_dir, control_points_dir, args.control_points_crs,
+            gps_ref_path, dict(load_global_config("defaults.yml").get("control_points", {})),
+            report_dir / "control_points_report.json", rtk=False, summary=summary,
+        )
+        summary.record_stage("Preparing automatic control points", time.perf_counter() - searched_at)
     if args.control_points_mode == "automatic":
         detections_path = control_points_dir / "detections.json"
         if detections_path.exists():

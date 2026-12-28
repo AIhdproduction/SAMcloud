@@ -22,7 +22,7 @@ from samcloud.control_points.apriltags import load_tag_detections
 from samcloud.control_points.manual_marks import (
     MIN_MARKED_PHOTOS, MIN_MARKED_POINTS, MarksNeeded, predict_from_marks, seed_from_marks, settle_corrections, usable_marks,
 )
-from samcloud.control_points.repository import load_detections, read_control_points, save_detections
+from samcloud.control_points.repository import load_detections, read_control_points, save_detections, write_text_at_once
 from samcloud.control_points.target_proposal import active_solution, apply_solution, load_proposals, save_proposals
 from samcloud.core.images import read_stored
 
@@ -179,6 +179,12 @@ def _marks_state(project_directory: Path) -> tuple[dict[str, Any], dict[str, int
     return report["manual_marks"], usable_marks(load_detections(project_directory / "control_points" / "detections.json"))
 
 
+def search_open(project_directory: Path) -> bool:
+    """Whether the search for the control points was stopped: a continued run repeats it unless enough points are marked."""
+    marks, counts = _marks_state(Path(project_directory))
+    return bool(marks.get("search_open")) and sum(count >= MIN_MARKED_PHOTOS for count in counts.values()) < MIN_MARKED_POINTS
+
+
 def marks_ready(project_directory: Path) -> bool:
     """Whether the points marked so far place the model."""
     marks, counts = _marks_state(Path(project_directory))
@@ -263,6 +269,8 @@ def marks_text(project_directory: Path) -> str:
     if proposal := proposal_state(project_directory):
         return _proposal_text(proposal, marks)
     ready = sum(count >= MIN_MARKED_PHOTOS for count in counts.values())
+    if search_open(project_directory):
+        return t("gcp_review.marks.search_stopped")
     lines = [t("gcp_review.marks.intro")]
     proposals = load_proposals(Path(project_directory) / "control_points")
     if proposals is not None and not proposals.get("confirmed") and ready < MIN_MARKED_POINTS:
@@ -317,7 +325,7 @@ def refresh_marks(project_directory: Path) -> None:
                 predict_from_marks(reconstruction, seed, detections)
         save_detections(detections_path, detections)
         report["manual_marks"].update(reason=reason, names=names)
-        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        write_text_at_once(report_path, json.dumps(report, indent=2))
 
 
 def apriltag_marker_payload(project_directory: Path) -> list[dict[str, Any]]:

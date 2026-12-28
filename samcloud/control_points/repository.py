@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
+import time
 
 import numpy as np
 import pandas as pd
@@ -242,8 +244,22 @@ def load_detections(path: Path) -> dict[str, dict[str, object]]:
 def save_detections(path: Path, detections: dict[str, dict[str, object]]) -> None:
     """Persist validated original-image detections for review and re-runs."""
     validated = validate_detections(detections)
+    write_text_at_once(path, json.dumps(validated, indent=2) + "\n")
+
+
+def write_text_at_once(path: Path, text: str) -> None:
+    """Write beside the file and exchange it: a run stopped at this moment leaves the old content, never a part."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(validated, indent=2) + "\n", encoding="utf-8")
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    for attempt in range(20):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:  # Windows: somebody reads it at this moment
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
 
 
 def validate_detections(data: object) -> dict[str, dict[str, object]]:

@@ -14,6 +14,7 @@ from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
 from samcloud.assistant import limit_wait
+from samcloud.app.continue_run import next_step
 from samcloud.app.gcp_review import marks_text
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.limit_wait import limit_wait_notice
@@ -46,8 +47,8 @@ from samcloud.app.workflow_results import (
     stopped_after_cloud,
 )
 from samcloud.colmap.loops import unsolved_places
-from samcloud.core.licence_status import depth_model_failure
 from samcloud.core.georeferenced import is_georeferenced
+from samcloud.core.licence_status import depth_model_failure
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.engine import step_times
 from samcloud.engine.step_times import DXF
@@ -402,7 +403,10 @@ def _render_project_workspace(project: dict | None) -> None:
             _render_processing_progress(project)
         elif note is not None and not note.get("superseded"):
             _render_continue(project, state.active_project_directory, note)
-        elif workflow.get("control_points") == "waiting":
+        elif workflow.get("control_points") == "waiting" or next_step(project, state.active_project_directory) is not None:
+            if isinstance((project.get("processing") or {}).get("continue_at"), dict):
+                ui.label(t(f"home.continue_at.{next_step(project, state.active_project_directory)}")).classes(
+                    "sam-muted text-sm q-mt-md").style("max-width: 80%").mark("continue-at")
             if missing := marks_text(state.active_project_directory):
                 ui.label(missing).classes("text-amber-4 q-mt-md").style("max-width: 80%").mark("marks-needed")
             ui.button(

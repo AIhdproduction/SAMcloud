@@ -17,6 +17,7 @@ from samcloud.acquisition.recordings import is_combined, recording_argument
 from samcloud.acquisition.scan import is_scan, pye57_missing
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app import splat_jobs
+from samcloud.app.continue_run import ADJUSTMENT, CLASSIFICATION, next_step
 from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import catalogue, t
 from samcloud.app.workflow_results import job_alive, shown_workflow, steps_of_finished_cloud, stopped_after_cloud
@@ -129,7 +130,8 @@ class ProcessingManager:
         if not (project_directory / "control_points" / "detections.json").is_file():
             raise ValueError(t("processing.error.detections_missing"))
         project.setdefault("workflow", {})["control_points"] = "running"
-        project.setdefault("processing", {}).update({
+        project.setdefault("processing", {}).pop("continue_at", None)  # the cameras move: the cloud has to follow
+        project["processing"].update({
             "last_error": "",
             "started_at": datetime.now(timezone.utc).isoformat(),
             "progress": {"percent": 56, "stage": "Optimizing control points", "detail": ""},
@@ -216,7 +218,8 @@ class ProcessingManager:
         workflow["refinement"] = "queued"
         workflow["export"] = "not_started"
         project.setdefault("acquisition", {})["locked"] = True
-        project.setdefault("processing", {}).update({
+        project["processing"].pop("continue_at", None)
+        project["processing"].update({
             "last_error": "",
             "started_at": datetime.now(timezone.utc).isoformat(),
             "completed_at": "",
@@ -418,19 +421,47 @@ class ProcessingManager:
         self._track(project_directory, "reclassify", process)
 
     def continue_after_control_points(self, project_directory: Path) -> None:
-        """Start Phase B after validating that enough GCP clicks are available."""
+        """Go on after the alignment: at the control points once enough are marked, or where the user stopped the run."""
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
         _require_no_job(project_directory)
         splat_jobs.require_idle()
         project = self._state.projects.load(project_directory)
-        if project.get("workflow", {}).get("control_points") != "waiting":
+        step = next_step(project, project_directory)
+        if step is None:
             raise ValueError(t("processing.error.control_points_not_waiting"))
-        from samcloud.app.gcp_review import marks_ready, marks_text, refresh_marks
+        searches = step == ADJUSTMENT and not self._require_usable_control_points(project_directory, project)
+        workflow = project.setdefault("workflow", {})
+        percent, stage = {ADJUSTMENT: (57, "Applying control points"), CLASSIFICATION: (87, "Reclassifying")}.get(step, (62, "Building dense cloud"))
+        workflow.update({"control_points": "running" if step == ADJUSTMENT else "completed",
+                         "dense_cloud": "completed" if step == CLASSIFICATION else "running",
+                         "classification": "running" if step == CLASSIFICATION else "queued", "refinement": "queued"})
+        project.setdefault("processing", {}).pop("continue_at", None)
+        project["processing"].update({"search_repeated": searches, "last_error": "", "started_at": datetime.now(timezone.utc).isoformat(), "completed_at": "", "progress": {"percent": percent, "stage": stage, "detail": ""}})
+        self._state.projects.save(project_directory, project)
+        supersede_finished_cloud(project_directory / "products")
+        command = self._pipeline_command(project_directory, project, "none", resume_after_control_points=step == ADJUSTMENT)
+        if step != ADJUSTMENT:
+            command.append("--resume-classification" if step == CLASSIFICATION else "--resume-dense-stereo")
+        try:
+            process = self._launch(command, project_directory / "reports" / "pipeline.log", append=step != ADJUSTMENT)
+        except OSError as error:
+            workflow["control_points" if step == ADJUSTMENT else step] = "failed"
+            project["processing"]["last_error"] = str(error)
+            self._state.projects.save(project_directory, project)
+            raise
+        self._track(project_directory, "resume", process)
+
+    @staticmethod
+    def _require_usable_control_points(project_directory: Path, project: dict[str, Any]) -> bool:
+        """Raise when points are missing; False when the run has to look for them itself first."""
+        from samcloud.app.gcp_review import marks_ready, marks_text, refresh_marks, search_open
         from samcloud.control_points.repository import load_detections, load_observations, read_control_points
 
         refresh_marks(project_directory)
+        if search_open(project_directory):
+            return False
         if (missing := marks_text(project_directory)) and not marks_ready(project_directory):
             raise ValueError(missing)
         settings = project.get("settings", {}).get("control_points", {})
@@ -450,20 +481,7 @@ class ProcessingManager:
         )
         if usable < minimum_points:
             raise ValueError(t("processing.error.control_points_insufficient", points=minimum_points, observations=minimum_observations))
-        workflow = project.setdefault("workflow", {})
-        workflow.update({"control_points": "running", "dense_cloud": "running", "classification": "queued", "refinement": "queued"})
-        project.setdefault("processing", {}).update({"last_error": "", "started_at": datetime.now(timezone.utc).isoformat(), "completed_at": "", "progress": {"percent": 57, "stage": "Applying control points", "detail": ""}})
-        self._state.projects.save(project_directory, project)
-        supersede_finished_cloud(project_directory / "products")
-        command = self._pipeline_command(project_directory, project, "none", resume_after_control_points=True)
-        try:
-            process = self._launch(command, project_directory / "reports" / "pipeline.log")
-        except OSError as error:
-            workflow["control_points"] = "failed"
-            project["processing"]["last_error"] = str(error)
-            self._state.projects.save(project_directory, project)
-            raise
-        self._track(project_directory, "resume", process)
+        return True
 
     @staticmethod
     def _ensure_georeference(project_directory: Path) -> Path | None:
@@ -652,6 +670,7 @@ class ProcessingManager:
             pass
         project = self._state.projects.load(project_directory)
         workflow = project.setdefault("workflow", {})
+        searched = project.setdefault("processing", {}).pop("search_repeated", False)
         if mode == "control_points":
             workflow["control_points"] = "waiting"
             stage = "Control-point optimization failed" if return_code else "Control points optimized"
@@ -717,7 +736,9 @@ class ProcessingManager:
         elif mode == "resume" and self._control_points_failed(project_directory, launched_at):
             workflow["control_points"] = "waiting"  # the marked points are kept and can be corrected
             project.setdefault("processing", {}).update({
-                "completed_at": datetime.now(timezone.utc).isoformat(), "last_error": CONTROL_POINTS_FAILED,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                # after an interrupted search was repeated the question to the user is no error
+                "last_error": "" if searched else CONTROL_POINTS_FAILED,
                 "progress": {"percent": 57, "stage": "Waiting for control points", "detail": ""},
             })
         else:

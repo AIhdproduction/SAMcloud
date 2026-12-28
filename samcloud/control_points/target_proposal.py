@@ -16,6 +16,7 @@ import numpy as np
 
 from samcloud.control_points.georeference import coordinates_to_ecef, enu_rotation_at_ecef
 from samcloud.control_points.manual_marks import marks_of
+from samcloud.control_points.repository import write_text_at_once
 from samcloud.control_points.target_match import WEAK_LOG_CHANCE, Prior, Solution, match_points
 from samcloud.control_points.target_search import TargetCandidate, merge_finds, photo_views, search_photos, visible_photos
 
@@ -111,8 +112,7 @@ def load_proposals(directory: Path) -> dict[str, Any] | None:
 
 
 def save_proposals(directory: Path, proposals: dict[str, Any]) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / PROPOSALS_NAME).write_text(json.dumps(proposals, indent=1) + "\n", encoding="utf-8")
+    write_text_at_once(directory / PROPOSALS_NAME, json.dumps(proposals, indent=1) + "\n")
 
 
 def active_solution(proposals: dict[str, Any] | None) -> dict[str, Any] | None:

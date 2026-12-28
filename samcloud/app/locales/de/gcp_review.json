@@ -1,6 +1,7 @@
 {
   "title": "Passpunkt- und Kontrollpunktprüfung",
   "marks": {
+    "search_stopped": "Die Suche nach den Passpunkten wurde gestoppt. Klicke auf „Verarbeitung fortsetzen“, dann sucht SAMcloud weiter. Oder markiere mindestens 3 Passpunkte selbst in je 2 Bildern.",
     "found": "Die Bilder haben kein brauchbares GPS. SAMcloud hat {matched} von {total} Passpunkten selbst in den Bildern gefunden. Mittlere Abweichung zur Passpunkt-Datei: {metres} m.",
     "sure": "Die Anordnung passt eindeutig.",
     "unsure": "Das ist unsicher. Prüfe bitte genau, ob bei jedem Punkt die richtige Marke gezeigt wird.",

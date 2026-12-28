@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 from samcloud.app import export_queue, splat_jobs
+from samcloud.app.continue_run import ADJUSTMENT, CLASSIFICATION, stopped_at, waits_for_control_points
 from samcloud.app.workflow_results import _found, locked_run, steps_of_finished_cloud, stopped_after_cloud
 from samcloud.assistant import limit_wait
 from samcloud.core.outdated import is_outdated
@@ -191,12 +192,25 @@ def stop_run(manager, projects, directory: Path, expected: tuple) -> bool:
     full_run = full_run or workflow.get("alignment") == "running"
     scan_run = workflow.get("alignment") == "skipped" and (
         workflow.get("classification") == "running" or (record or {}).get("phase") == "acquisition")
+    paused = (full_run or (record or {}).get("phase") == "dense_cloud") and waits_for_control_points(directory, started)
+    continued = not full_run and not scan_run and (record or {}).get("phase") == "dense_cloud"
+    if paused:  # the alignment is finished and in place: only the search for the control points was stopped
+        full_run = False
     if full_run:
         # The existing extractor check rebuilds the database, including SQLite sidecars, on the next full start.
         marker = products / "database_features.json"
         if marker.is_file():
             marker.write_text("{}", encoding="utf-8")
     _restore_workflow(directory, project, started)
+    processing.pop("continue_at", None)
+    if (paused or continued) and stopped_after_cloud(directory) is None:
+        processing["continue_at"] = note = stopped_at(project, directory, started)
+        step = ADJUSTMENT if paused else note["step"]
+        note["step"] = step
+        project["workflow"].update(
+            alignment="completed", control_points="waiting" if step == ADJUSTMENT else "completed",
+            dense_cloud="completed" if step == CLASSIFICATION else "not_started",
+            classification="not_started", refinement="not_started", export="not_started")
     progress = {"percent": 0, "stage": "Stopped by you", "detail": "", "restart": full_run or scan_run}
     if not progress["restart"]:
         if environment.get("pid") in stopped:
