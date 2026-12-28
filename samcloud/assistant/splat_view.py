@@ -229,15 +229,22 @@ def _private(project: Path, path: Path) -> np.ndarray | None:
     return None if pixels is None else privacy_image(project, path, pixels[..., ::-1].copy())
 
 
-def _drawing_folder() -> Path:
-    """A new folder outside the project for the drawing before its mask, named after this process.  What a killed run left
-    behind (its process is gone) is removed here."""
-    import psutil
+def remove_left_drawings() -> None:
+    """Remove leftover temporary drawing folders whose owning process has exited. Never raises."""
+    try:
+        import psutil
 
-    for left in Path(tempfile.gettempdir()).glob(f"{TEMP_PREFIX}*"):
-        owner = left.name[len(TEMP_PREFIX):].split("_")[0]
-        if owner.isdigit() and left.is_dir() and not left.is_symlink() and not psutil.pid_exists(int(owner)):
-            shutil.rmtree(left, ignore_errors=True)
+        for left in Path(tempfile.gettempdir()).glob(f"{TEMP_PREFIX}*"):
+            owner = left.name[len(TEMP_PREFIX):].split("_")[0]
+            if owner.isascii() and owner.isdigit() and left.is_dir() and not left.is_symlink() and not psutil.pid_exists(int(owner)):
+                shutil.rmtree(left, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _drawing_folder() -> Path:
+    """A new folder outside the project for the drawing before its mask, named after this process."""
+    remove_left_drawings()
     return Path(tempfile.mkdtemp(prefix=f"{TEMP_PREFIX}{os.getpid()}_"))
 
 
@@ -322,4 +329,4 @@ def tool() -> Any:
     return ExtraTool(ToolSpec(TOOL, DESCRIPTION, SCHEMA), handler)
 
 
-__all__ = ["TOOL", "camera_for", "camera_points", "handler", "tool", "unavailable"]
+__all__ = ["TOOL", "camera_for", "camera_points", "handler", "remove_left_drawings", "tool", "unavailable"]

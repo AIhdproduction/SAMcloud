@@ -840,7 +840,19 @@ class ScoreGuard:
             return vetoes
         upm = float(getattr(after, "units_per_metre", 1.0) or 1.0)
         if before is not None and hasattr(before, "openings"):
-            losses = window_losses(before, after, self._cloud)
+            before_wall_ids = {wall.id for wall in getattr(before, "walls", ())}
+            after_wall_ids = {wall.id for wall in getattr(after, "walls", ())}
+            after_opening_ids = {item.id for item in getattr(after, "openings", ())}
+            only_openings = {
+                item.id
+                for item in before.openings
+                if not (
+                    item.host_wall_id in before_wall_ids
+                    and item.host_wall_id not in after_wall_ids
+                    and item.id not in after_opening_ids
+                )
+            }
+            losses = window_losses(before, after, self._cloud, only=only_openings)
             lost = sum(losses.values())
             if lost > WINDOW_COVERAGE_TOLERANCE_M:
                 walls = {item.host_wall_id for item in before.openings if item.id in losses}

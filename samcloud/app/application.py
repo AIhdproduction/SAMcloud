@@ -557,6 +557,12 @@ def _required_text(payload: dict[str, object], key: str) -> str:
 
 def create_application() -> None:
     """Register every page before the NiceGUI server starts."""
+    try:
+        from samcloud.assistant.splat_view import remove_left_drawings
+
+        remove_left_drawings()
+    except Exception:
+        pass
     app.add_static_files("/assets-static", ASSETS_DIRECTORY)
     app.add_static_files("/splat-viewer", Path(__file__).resolve().parents[1] / "viewer" / "splat_viewer")
     ui.page("/")(home.render)

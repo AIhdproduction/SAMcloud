@@ -54,6 +54,7 @@ MAX_NEIGHBOURS = 60
 TEXT_CHARS = 320
 SPLAT_SINGLE_TIMEOUT_S = 120.0
 SPLAT_BATCH_SIZE = 40
+SPLAT_MAX_TRIES = 2
 
 
 def _r(value: float, digits: int = 3) -> float:
@@ -140,7 +141,8 @@ def _without_photos(data: dict[str, Any]) -> dict[str, Any]:
     stripped = {
         key: value
         for key, value in data.items()
-        if key not in ("splats", "splat_pending", "splat_deferred", "nearest_views", "facade_note", "photo_coverage")
+        if key not in ("splats", "splat_pending", "splat_deferred", "splat_tries",
+                       "nearest_views", "facade_note", "photo_coverage")
     }
     stripped["photos"] = []
     stripped["photo_note"] = (
@@ -358,8 +360,8 @@ class DossierBuilder:
         self._reference: float | None | bool = False
         self._linework: Any = False
         self._batch_splat: Any = False
-        self._splat_failed = False
-        self._splat_retries = 0
+        self._splat_empty_batches = 0
+        self._splat_aborted = False
         self._splat_warned = False
         self.stats = {
             "built": 0,
@@ -465,17 +467,17 @@ class DossierBuilder:
             if hit is not None:
                 self.stats["cached"] += 1
                 if use_photos and hit.get("splat_pending"):
-                    self._queue_splat(item, hit, pending, was_pending=True)
+                    self._queue_splat(item, hit, pending)
                 elif (
                     use_photos
                     and not auto_splat
                     and hit.get("splat_deferred")
-                    and self._splat_retries < 1
                     and self._splat_stamp()
                 ):
                     hit.pop("splat_deferred", None)
                     hit["splat_pending"] = True
-                    self._queue_splat(item, hit, pending, was_pending=False)
+                    self._save_dossier(item, hit)
+                    self._queue_splat(item, hit, pending)
                 return hit
         started = time.monotonic()
         adapter = self.adapter
@@ -573,10 +575,10 @@ class DossierBuilder:
         dossier["images"] = images
         dossier["problems"] = problems_of(dossier)
         dossier["text"] = text_form(dossier)
-        if use_photos and self._splat_retries < 1 and self._splat_stamp():
+        if use_photos and self._splat_stamp():
             if self._wants_splat(item, dossier, auto_only=auto_splat):
                 dossier["splat_pending"] = True
-                self._queue_splat(item, dossier, pending, was_pending=False)
+                self._queue_splat(item, dossier, pending)
             elif auto_splat and self._wants_splat(item, dossier, auto_only=False):
                 dossier["splat_deferred"] = True
         dossier["built_s"] = _r(time.monotonic() - started, 2)
@@ -593,20 +595,7 @@ class DossierBuilder:
         self.stats["bytes"] += size
         return dossier
 
-    def _queue_splat(self, item: Item, dossier: dict[str, Any], pending: list[Any] | None, *,
-                     was_pending: bool = False) -> None:
-        if self._splat_retries >= 1:
-            if was_pending or "splat_pending" in dossier:
-                self._clear_splat_pending(item, dossier)
-            return
-        if pending is None:
-            self._add_splats([(item, dossier, was_pending)], time.monotonic() + SPLAT_SINGLE_TIMEOUT_S)
-        else:
-            pending.append((item, dossier, was_pending))
-
-    def _clear_splat_pending(self, item: Item, dossier: dict[str, Any]) -> None:
-        if dossier.pop("splat_pending", None) is None:
-            return
+    def _save_dossier(self, item: Item, dossier: dict[str, Any]) -> None:
         folder = self.root / _safe_name(item.id)
         try:
             (folder / "dossier.json").write_text(
@@ -614,42 +603,54 @@ class DossierBuilder:
                 encoding="utf-8",
             )
         except OSError as error:
-            LOGGER.info("dossier splat_pending cleanup failed for %s (%s)", item.id, type(error).__name__)
+            LOGGER.info("dossier save failed for %s (%s)", item.id, type(error).__name__)
+
+    def _queue_splat(self, item: Item, dossier: dict[str, Any], pending: list[Any] | None) -> None:
+        if pending is None:
+            if int(dossier.get("splat_tries") or 0) >= SPLAT_MAX_TRIES:
+                return
+            self._add_splats([(item, dossier)], time.monotonic() + SPLAT_SINGLE_TIMEOUT_S, count_empty=False)
+        else:
+            pending.append((item, dossier))
 
     def _warn_splat_once(self) -> None:
         if not self._splat_warned:
             self._splat_warned = True
-            LOGGER.warning("splat rendering failed or timed out after retry; skipping further splat retries")
+            LOGGER.warning("splat rendering failed or timed out in two consecutive batches; skipping remaining batches in this run")
 
-    def _add_splats(self, pending: list[Any], deadline: float | None) -> None:
-        if not pending:
+    def _add_splats(self, pending: list[Any], deadline: float | None, *, count_empty: bool = True) -> None:
+        if not pending or self._splat_aborted:
             return
-        entries = [(row[0], row[1], bool(row[2])) if len(row) == 3 else (row[0], row[1], False) for row in pending]
-        if self._splat_retries >= 1:
-            for item, dossier, was_pending in entries:
-                if was_pending or "splat_pending" in dossier:
-                    self._clear_splat_pending(item, dossier)
-            return
-        if self._splat_failed or any(was_pending for _, _, was_pending in entries):
-            self._splat_retries += 1
-
+        entries = [(row[0], row[1]) for row in pending]
+        sentinel = object()
         drawn = self._safe(
-            lambda: splats.draw(self.adapter, [item for item, _, _ in entries], deadline, _encode_splat),
-            {},
+            lambda: splats.draw(self.adapter, [item for item, _ in entries], deadline, _encode_splat),
+            sentinel,
             level=logging.WARNING,
         )
-        failed_any = False
-        for item, dossier, was_pending in entries:
-            if item.id not in drawn:
-                failed_any = True
-                if was_pending or self._splat_retries >= 1:
-                    self._clear_splat_pending(item, dossier)
+        if drawn is None:
+            return
+        if drawn is sentinel:
+            drawn = {}
+        has_entries = isinstance(drawn, dict) and bool(drawn)
+        if not has_entries:
+            if count_empty:
+                self._splat_empty_batches += 1
+                if self._splat_empty_batches >= 2:
+                    self._splat_aborted = True
                     self._warn_splat_once()
+        else:
+            self._splat_empty_batches = 0
+
+        for item, dossier in entries:
+            if not isinstance(drawn, dict) or item.id not in drawn:
+                dossier["splat_tries"] = int(dossier.get("splat_tries") or 0) + 1
+                dossier["splat_pending"] = True
+                self._save_dossier(item, dossier)
                 continue
+            views = {label: data for label, data in (drawn[item.id] or {}).items() if data}
             folder = self.root / _safe_name(item.id)
-            for label, data in drawn[item.id].items():
-                if not data:
-                    continue
+            for label, data in views.items():
                 name = f"splat_{label}.jpg"
                 (folder / name).write_bytes(data)
                 if name not in dossier["images"]:
@@ -659,10 +660,8 @@ class DossierBuilder:
                     splat_entries.append({"file": name, "view": label})
                 self.stats["bytes"] += len(data)
             dossier.pop("splat_pending", None)
-            (folder / "dossier.json").write_text(json.dumps(dossier, ensure_ascii=False, indent=1, default=_json_default),
-                                                 encoding="utf-8")
-        if failed_any:
-            self._splat_failed = True
+            dossier.pop("splat_tries", None)
+            self._save_dossier(item, dossier)
 
     @staticmethod
     def _safe(function: Callable[[], Any], default: Any, *, level: int = logging.INFO) -> Any:
@@ -711,6 +710,9 @@ class DossierBuilder:
         missing: list[str] = []
         queue = [*items, *cluster_items]
         pending: list[tuple[Item, dict[str, Any]]] = []
+        self._splat_empty_batches = 0
+        self._splat_aborted = False
+        self._splat_warned = False
         if (
             self.photos
             and self.adapter.kind == "indoor"
@@ -731,9 +733,9 @@ class DossierBuilder:
             dossiers[item.id] = self.build(item, photos=photos, pending=pending, auto_splat=review)
         self._batch_splat = False
         for start in range(0, len(pending), SPLAT_BATCH_SIZE):
-            if deadline is not None and time.monotonic() >= deadline:
+            if self._splat_aborted or (deadline is not None and time.monotonic() >= deadline):
                 break
-            self._add_splats(pending[start : start + SPLAT_BATCH_SIZE], deadline)
+            self._add_splats(pending[start : start + SPLAT_BATCH_SIZE], deadline, count_empty=True)
         self.stats["seconds"] = _r(time.monotonic() - started, 1)
         self.stats["missing"] = len(missing)
         index = {

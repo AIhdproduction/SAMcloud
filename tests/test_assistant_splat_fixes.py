@@ -21,6 +21,7 @@ from samcloud.assistant import prompts_review, review, splat_view
 from samcloud.assistant.domains.base import ToolDef
 from samcloud.assistant.domains.indoor import IndoorDomain
 from samcloud.assistant.dossier import DossierBuilder, IndoorAdapter, dossier_dir, load_dossier, render, splats
+from samcloud.assistant.dossier.build import SPLAT_MAX_TRIES
 from samcloud.assistant.review_tools_dossier import object_dossier
 from samcloud.bim.plan_model import PlanOpening
 from samcloud.splat import render_views
@@ -99,7 +100,7 @@ def test_dossier_splat_retry_limit_single_timeout_and_batch_packets(scene, monke
     DossierBuilder(scene.adapter).build(scene.adapter.item("O002"))
     assert 0 < scene.calls[0][1] <= 120.0
 
-    # After render error or timeout: at most 1 retry per builder, then splat_pending is cleared and warned once.
+    # After render error or timeout: splat_pending stays; single build() renders at most SPLAT_MAX_TRIES times per object, without warning.
     draw_calls = 0
 
     def always_timeout(*_args, **_kwargs):
@@ -110,30 +111,36 @@ def test_dossier_splat_retry_limit_single_timeout_and_batch_packets(scene, monke
     monkeypatch.setattr(splats, "draw", always_timeout)
     builder = DossierBuilder(scene.adapter)
     with caplog.at_level(logging.WARNING):
-        first = builder.build(scene.adapter.item("O001"))
-        assert first.get("splat_pending") is True and draw_calls == 1
-        second = builder.build(scene.adapter.item("O001"))
-        assert "splat_pending" not in second and draw_calls == 2
-        third = builder.build(scene.adapter.item("O001"))
-        assert "splat_pending" not in third and draw_calls == 2
-        fourth = builder.build(scene.adapter.item("F001"))
-        assert "splat_pending" not in fourth and draw_calls == 2
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "skipping further splat retries" in r.message]
-    assert len(warnings) == 1
+        for tries in range(1, SPLAT_MAX_TRIES + 1):
+            dossier = builder.build(scene.adapter.item("O001"))
+            assert dossier.get("splat_pending") is True and dossier.get("splat_tries") == tries and draw_calls == tries
+        stopped = builder.build(scene.adapter.item("O001"))
+        assert stopped.get("splat_pending") is True and stopped.get("splat_tries") == SPLAT_MAX_TRIES
+        assert draw_calls == SPLAT_MAX_TRIES
+        other = builder.build(scene.adapter.item("F001"))
+        assert other.get("splat_pending") is True and other.get("splat_tries") == 1
+        assert draw_calls == SPLAT_MAX_TRIES + 1
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING and "skipping remaining batches" in r.message]
 
-    # Across object_dossier calls: pending from an earlier build retries once, clears splat_pending, then stops re-rendering.
+    # Across object_dossier calls: pending from an earlier build retries up to SPLAT_MAX_TRIES, keeps splat_pending, then stops;
+    # a subsequent batch run still tries once more.
     draw_calls = 0
     monkeypatch.setattr(splats, "draw", always_timeout)
     DossierBuilder(scene.adapter).build(scene.adapter.item("O001"), force=True)
     assert draw_calls == 1 and load_dossier(scene.project, LEVEL_ID, "O001").get("splat_pending") is True
     ctx = IndoorDomain(scene.project, LEVEL_ID).tool_context(scene.adapter.model, tier="full", images_allowed=True)
+    for tries in range(2, SPLAT_MAX_TRIES + 1):
+        object_dossier(ctx, "O001")
+        assert draw_calls == tries and load_dossier(scene.project, LEVEL_ID, "O001").get("splat_pending") is True
     object_dossier(ctx, "O001")
-    assert draw_calls == 2 and "splat_pending" not in load_dossier(scene.project, LEVEL_ID, "O001")
-    object_dossier(ctx, "O001")
-    assert draw_calls == 2
+    assert draw_calls == SPLAT_MAX_TRIES and load_dossier(scene.project, LEVEL_ID, "O001").get("splat_pending") is True
+    DossierBuilder(scene.adapter).build_all(ids=["O001"], clusters=False)
+    assert draw_calls == SPLAT_MAX_TRIES + 1
+    assert load_dossier(scene.project, LEVEL_ID, "O001").get("splat_pending") is True
 
     # Batch rendering splits into packets of at most 40 objects; timeout on packet 2 keeps packet 1.
     plan = make_plan()
+    plan.furniture = []
     plan.openings = [
         PlanOpening(
             f"O{i:03d}",
@@ -158,9 +165,41 @@ def test_dossier_splat_retry_limit_single_timeout_and_batch_packets(scene, monke
         return {}
 
     monkeypatch.setattr(splats, "draw", packet_draw)
-    res = DossierBuilder(adapter).build_all(clusters=False)["dossiers"]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        res = DossierBuilder(adapter).build_all(clusters=False)["dossiers"]
     assert packets == [40, 10]
     assert res["O001"].get("splats") and "splats" not in res["O045"]
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING and "skipping remaining batches" in r.message]
+
+    # Batch run warns once after two consecutive empty packets and skips remaining batches.
+    plan.openings = [
+        PlanOpening(
+            f"O{i:03d}",
+            "window",
+            [1.0 + (i % 10) * 0.5, 0.0],
+            0.6,
+            0.0,
+            0.30,
+            host_wall_id="W001",
+            sill_m=0.9,
+            head_m=2.1,
+        )
+        for i in range(101, 186)
+    ]
+    empty_packets = []
+
+    def empty_draw(adp, items, deadline, encode):
+        empty_packets.append(len(items))
+        return {}
+
+    monkeypatch.setattr(splats, "draw", empty_draw)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        DossierBuilder(IndoorAdapter(scene.project, LEVEL_ID, plan)).build_all(clusters=False)
+    assert empty_packets == [40, 40]
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "skipping remaining batches" in r.message]
+    assert len(warnings) == 1
 
 
 def test_combine_views_stitches_side_by_side_at_equal_height():

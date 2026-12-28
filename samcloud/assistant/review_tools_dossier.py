@@ -27,7 +27,7 @@ LOGGER = logging.getLogger(__name__)
 
 _ID = {"type": "string", "description": "Element id / label (W003, F007, G3 ...), unmodelled cluster (U001), or enabled canopy candidate id."}
 _IMAGES = {"type": "integer", "minimum": 0, "maximum": 6,
-           "description": "Images returned: top view, section, then photos (default 3; 0 = text only)."}
+           "description": "Images returned: top view, section, then photos (plus combined splat view when available). Default 3, or 4 with a splat view; 0 = text only."}
 DOSSIER_SCHEMA = {"type": "object", "properties": {"element_id": _ID, "max_images": _IMAGES}, "required": ["element_id"],
                   "additionalProperties": False}
 CLUSTERS_SCHEMA = {"type": "object", "properties": {
@@ -47,7 +47,7 @@ PHOTOS_SCHEMA = {"type": "object", "properties": {"element_id": _ID, "max_images
 DOSSIER_DESCRIPTION = ("The object dossier of one element, unmodelled cluster (U###), or enabled canopy candidate: IFC attributes, how the DXF draws it "
                        "(outline_match), fit numbers, shape (straight / round / oblique / staircase), overlaps, 3D lines near "
                        "it, photo views and 'problems'; images: top view (points, model magenta, DXF blue, 3D lines orange), "
-                       "section across it, photos from different directions. Work the batch dossier by dossier.")
+                       "section across it, photos from different directions (plus a combined splat render when available). Work the batch dossier by dossier.")
 CLUSTERS_DESCRIPTION = ("Point clusters no model element explains and, when enabled, unproven canopy candidates (missing furniture / walls, "
                         "unmodelled structures, fence pieces, vehicles standing in a hole of the road), largest first, with a ready edit call or a warning "
                         "(outside every room = reflection?). Model each one or say why not.")
@@ -109,14 +109,15 @@ def _count_images(ctx: Any, images: list[bytes]) -> None:
         stats["images"] = stats.get("images", 0) + len(images)
 
 
-def object_dossier(ctx: Any, element_id: str, max_images: int = 3) -> tuple[dict[str, Any], list[bytes]]:
+def object_dossier(ctx: Any, element_id: str, max_images: int | None = None) -> tuple[dict[str, Any], list[bytes]]:
     from samcloud.assistant.dossier import DossierBuilder, dossier_dir, splats
 
     adapter = _adapter(ctx)
     item = _item(adapter, element_id)
     if item is None:
         return {"id": element_id, "found": False}, []
-    want_images = bool(getattr(ctx, "images_allowed", False)) and max_images > 0
+    limit = 3 if max_images is None else int(max_images)
+    want_images = bool(getattr(ctx, "images_allowed", False)) and limit > 0
     builder = DossierBuilder(adapter, photos=want_images)
     dossier = builder.build(item)
     folder = dossier_dir(adapter.project, adapter.scope, item.id)
@@ -150,17 +151,23 @@ def object_dossier(ctx: Any, element_id: str, max_images: int = 3) -> tuple[dict
             combined = splats.combine_views(splat_views)
             if combined:
                 splat_entry.append((f"splat_{'+'.join(view for view, _ in splat_views)}.jpg", combined))
+        if max_images is None and splat_entry:
+            limit = 4
         if getattr(item, "kind", "") == "opening" and splat_entry:
             ordered = [*plan_views, *splat_entry, *photos]
         else:
             ordered = [*plan_views, *photos[:1], *splat_entry, *photos[1:]]
-        for name, raw in ordered[: int(max_images)]:
+        for name, raw in ordered[:limit]:
             sent_names.append(name)
             images.append(raw)
-    payload = {key: value for key, value in dossier.items() if key not in ("key", "version", "built_s", "splat_deferred")}
+    payload = {
+        key: value
+        for key, value in dossier.items()
+        if key not in ("key", "version", "built_s", "splat_deferred", "splat_pending", "splat_tries")
+    }
     if images:
         payload["images_sent"] = sent_names
-    _add_realism(ctx, item.id, payload, images, want_images, int(max_images))
+    _add_realism(ctx, item.id, payload, images, want_images, limit)
     return payload, images
 
 
@@ -209,11 +216,15 @@ def _add_realism(ctx: Any, element_id: str, payload: dict[str, Any], images: lis
 def _dossier_handler(ctx: Any, call: Any, arguments: dict[str, Any]) -> Any:
     from samcloud.assistant.tools import ToolResult, to_json
 
-    try:
-        max_images = int(arguments.get("max_images", 3) if arguments.get("max_images") is not None else 3)
-    except (TypeError, ValueError):
-        max_images = 3
-    payload, images = object_dossier(ctx, str(arguments.get("element_id") or ""), max(0, min(6, max_images)))
+    raw_max = arguments.get("max_images")
+    if raw_max is None:
+        max_images: int | None = None
+    else:
+        try:
+            max_images = max(0, min(6, int(raw_max)))
+        except (TypeError, ValueError):
+            max_images = None
+    payload, images = object_dossier(ctx, str(arguments.get("element_id") or ""), max_images)
     _count_images(ctx, images)
     return ToolResult(to_json(payload), images)
 

@@ -470,3 +470,224 @@ def test_close_fence_gap_raises_a_buried_bottom_and_fill_pavement_explains_a_ref
     with pytest.raises(EditError, match="Do not add a second surface"):
         domain.new_proposal(scene).apply({"op": "fill_pavement_under", "target": None,
                                           "params": {"point": dict(zip(("e", "n"), lv95(20.31, 2.07))), "radius_m": 1.0}})
+
+
+# --------------------------------------------------------------------------------------------- splats & cleanup
+
+def _tiny_jpg(color: int = 120) -> bytes:
+    import cv2
+
+    ok, buf = cv2.imencode(".jpg", np.full((32, 32, 3), color, dtype=np.uint8))
+    assert ok
+    return bytes(buf)
+
+
+def test_splats_draw_returns_none_when_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant import splat_view
+    from samcloud.assistant.dossier import splats
+
+    _project, _plan, adapter = _indoor(tmp_path)
+    items = [adapter.item("F001")]
+
+    assert splat_view.RENDER_LOCK.acquire(blocking=False)
+    try:
+        assert splats.draw(adapter, items, None, lambda img: b"x") is None
+    finally:
+        splat_view.RENDER_LOCK.release()
+
+    monkeypatch.setattr(splat_view, "_gpu_busy", lambda: True)
+    assert splats.draw(adapter, items, None, lambda img: b"x") is None
+    assert splat_view.RENDER_LOCK.acquire(blocking=False)
+    splat_view.RENDER_LOCK.release()
+
+
+def test_splat_busy_batches_keep_pending_and_do_not_abort_later_batches(tmp_path: Path,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant.dossier import build as build_mod, splats
+
+    project, _plan, adapter = _indoor(tmp_path)
+    jpg = _tiny_jpg()
+    monkeypatch.setattr(splats, "stamp", lambda _p: "stub-stamp")
+    monkeypatch.setattr(build_mod, "SPLAT_BATCH_SIZE", 1)
+
+    batch_calls: list[list[str]] = []
+
+    def fake_draw(_adapter: Any, items: list[Item], _deadline: float | None, _encode: Any) -> dict[str, dict[str, bytes]] | None:
+        batch_calls.append([item.id for item in items])
+        if len(batch_calls) == 1:
+            return None
+        return {item.id: {"front": jpg} for item in items}
+
+    monkeypatch.setattr(splats, "draw", fake_draw)
+    result = DossierBuilder(adapter, photos=True).build_all(clusters=False)
+
+    assert len(batch_calls) == 3
+    first_id, *rest_ids = [batch[0] for batch in batch_calls]
+    assert result["dossiers"][first_id].get("splat_pending") is True
+    assert "splat_tries" not in result["dossiers"][first_id]
+    for item_id in rest_ids:
+        folder = project / "reports" / "ai_dossiers" / LEVEL_ID / item_id
+        assert (folder / "splat_front.jpg").is_file()
+        saved = json.loads((folder / "dossier.json").read_text(encoding="utf-8"))
+        assert "splat_pending" not in saved and "splat_tries" not in saved
+
+
+def test_splat_busy_runs_succeed_on_third_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant.dossier import splats
+
+    project, _plan, adapter = _indoor(tmp_path)
+    jpg = _tiny_jpg()
+    monkeypatch.setattr(splats, "stamp", lambda _p: "stub-stamp")
+
+    run_count = 0
+
+    def fake_draw(_adapter: Any, items: list[Item], _deadline: float | None, _encode: Any) -> dict[str, dict[str, bytes]] | None:
+        nonlocal run_count
+        run_count += 1
+        if run_count <= 2:
+            return None
+        return {item.id: {"front": jpg} for item in items}
+
+    monkeypatch.setattr(splats, "draw", fake_draw)
+    DossierBuilder(adapter, photos=True).build_all(ids=["F001"], clusters=False)
+    DossierBuilder(adapter, photos=True).build_all(ids=["F001"], clusters=False)
+
+    folder = project / "reports" / "ai_dossiers" / LEVEL_ID / "F001"
+    mid = json.loads((folder / "dossier.json").read_text(encoding="utf-8"))
+    assert mid.get("splat_pending") is True and "splat_tries" not in mid
+    assert not (folder / "splat_front.jpg").is_file()
+
+    DossierBuilder(adapter, photos=True).build_all(ids=["F001"], clusters=False)
+    done = json.loads((folder / "dossier.json").read_text(encoding="utf-8"))
+    assert (folder / "splat_front.jpg").is_file()
+    assert done.get("splats") and "splat_pending" not in done and "splat_tries" not in done
+
+
+def test_splat_failure_caps_object_dossier_at_two_and_retries_once_per_build_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from samcloud.assistant.domains.indoor import IndoorDomain
+    from samcloud.assistant.dossier import build as build_mod, splats
+    from samcloud.assistant.review_tools_dossier import object_dossier
+
+    project, _plan, adapter = _indoor(tmp_path)
+    jpg = _tiny_jpg()
+    monkeypatch.setattr(splats, "stamp", lambda _p: "stub-stamp")
+
+    draw_calls = 0
+    should_succeed = False
+
+    def fake_draw(_adapter: Any, items: list[Item], _deadline: float | None, _encode: Any) -> dict[str, dict[str, bytes]]:
+        nonlocal draw_calls
+        draw_calls += 1
+        if should_succeed:
+            return {item.id: {"front": jpg} for item in items}
+        return {}
+
+    monkeypatch.setattr(splats, "draw", fake_draw)
+    domain = IndoorDomain(project, LEVEL_ID)
+    ctx = domain.tool_context(domain.load_base(), tier="full", images_allowed=True)
+
+    for _ in range(4):
+        payload, _imgs = object_dossier(ctx, "F001")
+        assert "splat_pending" not in payload and "splat_tries" not in payload
+
+    assert draw_calls == 2
+    folder = project / "reports" / "ai_dossiers" / LEVEL_ID / "F001"
+    saved = json.loads((folder / "dossier.json").read_text(encoding="utf-8"))
+    assert saved.get("splat_pending") is True and saved.get("splat_tries") == 2
+
+    DossierBuilder(adapter, photos=True).build_all(ids=["F001"], clusters=False)
+    assert draw_calls == 3
+
+    should_succeed = True
+    DossierBuilder(adapter, photos=True).build_all(ids=["F001"], clusters=False)
+    assert draw_calls == 4
+    done = json.loads((folder / "dossier.json").read_text(encoding="utf-8"))
+    assert (folder / "splat_front.jpg").is_file()
+    assert "splat_pending" not in done and "splat_tries" not in done
+
+    # two consecutive empty non-busy batches abort only this build_all run and warn once
+    monkeypatch.setattr(build_mod, "SPLAT_BATCH_SIZE", 1)
+    project2 = make_project(tmp_path / "p2", with_cloud=True)
+    plan2 = IndoorDomain(project2, LEVEL_ID).load_base()
+    adapter2 = IndoorAdapter(project2, LEVEL_ID, plan2)
+    empty_batches = 0
+
+    def always_empty(_adapter: Any, items: list[Item], _deadline: float | None, _encode: Any) -> dict[str, dict[str, bytes]]:
+        nonlocal empty_batches
+        empty_batches += 1
+        return {}
+
+    monkeypatch.setattr(splats, "draw", always_empty)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=build_mod.__name__):
+        DossierBuilder(adapter2, photos=True).build_all(clusters=False)
+    assert empty_batches == 2
+    assert len([r for r in caplog.records if "skipping remaining batches" in r.message]) == 1
+
+
+def test_object_dossier_furniture_default_max_images_includes_splat(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.assistant.domains.indoor import IndoorDomain
+    from samcloud.assistant.dossier import splats
+    from samcloud.assistant.review_tools_dossier import dossier_read_tools, object_dossier
+
+    project = make_project(tmp_path, with_cloud=True)
+    jpg1, jpg2, jpg_splat = _tiny_jpg(40), _tiny_jpg(80), _tiny_jpg(160)
+    monkeypatch.setattr(IndoorAdapter, "photos", lambda self, item, max_n=2: {
+        "images": [jpg1, jpg2][:max_n],
+        "views": [{"view": "cam1"}, {"view": "cam2"}][:max_n],
+        "coverage": 1.0,
+    })
+    monkeypatch.setattr(splats, "stamp", lambda _p: "stub-stamp")
+    monkeypatch.setattr(splats, "draw", lambda _a, items, _d, _e: {item.id: {"front": jpg_splat} for item in items})
+
+    domain = IndoorDomain(project, LEVEL_ID)
+    ctx = domain.tool_context(domain.load_base(), tier="full", images_allowed=True)
+    tools = {tool.name: tool for tool in dossier_read_tools("indoor")}
+
+    res_default = tools["object_dossier"].handler(ctx, None, {"element_id": "F001"})
+    data_default = json.loads(res_default.content)
+    assert len(res_default.images) == 4
+    assert data_default["images_sent"] == ["top.png", "side.png", "photo_1.jpg", "splat_front.jpg"]
+
+    payload_3, imgs_3 = object_dossier(ctx, "F001", max_images=3)
+    assert len(imgs_3) == 3
+    assert payload_3["images_sent"] == ["top.png", "side.png", "photo_1.jpg"]
+
+    payload_5, imgs_5 = object_dossier(ctx, "F001", max_images=5)
+    assert len(imgs_5) == 5
+    assert payload_5["images_sent"] == ["top.png", "side.png", "photo_1.jpg", "splat_front.jpg", "photo_2.jpg"]
+
+    # without splat, default remains 3
+    project_no_splat = make_project(tmp_path / "nosplat", with_cloud=True)
+    monkeypatch.setattr(splats, "stamp", lambda _p: None)
+    domain_ns = IndoorDomain(project_no_splat, LEVEL_ID)
+    ctx_ns = domain_ns.tool_context(domain_ns.load_base(), tier="full", images_allowed=True)
+    res_ns = tools["object_dossier"].handler(ctx_ns, None, {"element_id": "F001"})
+    assert len(res_ns.images) == 3
+
+
+def test_remove_left_drawings_cleans_dead_pid_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import tempfile
+    from samcloud.assistant import splat_view
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    dead_dir = tmp_path / f"{splat_view.TEMP_PREFIX}99999999_dead"
+    alive_dir = tmp_path / f"{splat_view.TEMP_PREFIX}{os.getpid()}_alive"
+    legacy_dir = tmp_path / f"{splat_view.TEMP_PREFIX}legacy_old"
+    for folder in (dead_dir, alive_dir, legacy_dir):
+        folder.mkdir()
+
+    import psutil
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid == os.getpid())
+
+    splat_view.remove_left_drawings()
+    assert not dead_dir.exists()
+    assert alive_dir.exists()
+    assert legacy_dir.exists()
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: (_ for _ in ()).throw(OSError("boom")))
+    splat_view.remove_left_drawings()  # never raises

@@ -69,19 +69,21 @@ def _cameras(adapter: Adapter, item: Item, rooms: list[Any]):
 
 
 def draw(adapter: Adapter, items: list[Item], deadline: float | None,
-         encode: Callable[[np.ndarray], bytes]) -> dict[str, dict[str, bytes]]:
-    """One worker for the whole batch. Missing entries (busy, timed out or unmasked) can be retried."""
+         encode: Callable[[np.ndarray], bytes]) -> dict[str, dict[str, bytes]] | None:
+    """One worker for the whole batch. Returns None when the renderer is busy; empty dict on timeout/failure."""
     from samcloud.assistant.review_tools_rooms import _room_polygon_m
 
     def remaining() -> float:
         return 1800 if deadline is None else deadline - time.monotonic()
 
     results: dict[str, dict[str, bytes]] = {}
-    if remaining() < 1 or not splat_view.RENDER_LOCK.acquire(blocking=False):
+    if remaining() < 1:
         return results
+    if not splat_view.RENDER_LOCK.acquire(blocking=False):
+        return None
     try:
         if splat_view._gpu_busy():
-            return results
+            return None
         rooms = [room for obj in adapter.model.rooms if (room := _room_polygon_m(adapter.model, obj)) is not None]
         requests = []
         expected: dict[str, int] = {}

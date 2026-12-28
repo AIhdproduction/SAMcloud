@@ -7,6 +7,7 @@ off restores the old behaviour.  Fake providers and fake quality packages only, 
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -503,3 +504,23 @@ def test_regressions_ignore_export_checks_and_small_noise() -> None:
     found = score_guard.regressions(before, after, turn=2, label="turn 2")
     assert [item.check_id for item in found] == ["indoor.room_names"]
     assert score_guard.guard_score(after) == pytest.approx(100 * (0.997 + 0.9) / 2)
+
+
+def test_hard_vetoes_ignore_window_deleted_with_host_wall_but_veto_standalone_window_loss(tmp_path: Path) -> None:
+    project = make_project(tmp_path, with_cloud=False)
+    domain = IndoorDomain(project, LEVEL_ID)
+    before = make_plan()
+    guard = score_guard.ScoreGuard(
+        project=project, scope=LEVEL_ID, kind="indoor", domain=domain,
+        score=lambda _model: None, log=lambda _line: None,
+    )
+
+    with_wall = copy.deepcopy(before)
+    with_wall.walls = [wall for wall in with_wall.walls if wall.id != "W001"]
+    with_wall.openings = [opening for opening in with_wall.openings if opening.id != "O002"]
+    assert guard._hard_vetoes({"W001", "O002"}, before, with_wall) == {}
+
+    window_only = copy.deepcopy(before)
+    window_only.openings = [opening for opening in window_only.openings if opening.id != "O002"]
+    vetoes = guard._hard_vetoes({"O002"}, before, window_only)
+    assert "O002" in vetoes and "window coverage fell" in vetoes["O002"]

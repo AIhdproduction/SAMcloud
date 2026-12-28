@@ -268,7 +268,7 @@ def test_prepare_dossiers_builds_privacy_masks_before_photos(
 
     monkeypatch.setattr(IndoorAdapter, "photos", fake_photos)
 
-    def fake_build_all(self: Any, deadline: Any = None) -> dict[str, Any]:  # noqa: ANN001 - test double
+    def fake_build_all(self: Any, deadline: Any = None, review: bool = False) -> dict[str, Any]:  # noqa: ANN001 - test double
         calls.append("build")
         items = self.adapter.items()
         if items:
@@ -327,7 +327,7 @@ def test_prepare_dossiers_skips_privacy_masks_without_photos(
     monkeypatch.setattr(
         DossierBuilder,
         "build_all",
-        lambda self, deadline=None: {
+        lambda self, deadline=None, review=False: {
             "dossiers": {},
             "clusters": [],
             "stats": {"built": 0, "cached": 0, "bytes": 0, "seconds": 0.0},

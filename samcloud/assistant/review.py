@@ -2387,6 +2387,12 @@ def _review(
             except Exception:  # noqa: BLE001 - progress is cosmetic
                 pass
 
+    try:
+        from samcloud.assistant.splat_view import remove_left_drawings
+
+        remove_left_drawings()
+    except Exception:
+        pass
     active, reason = review_settings_active(settings, creds)
     settings, creds = _load(settings, creds)
     report.provider = str(getattr(settings, "provider", "") or "")
