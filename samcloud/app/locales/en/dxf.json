@@ -87,6 +87,7 @@
     "run_all_for": "Compute everything for {level}",
     "detect_storeys": "Detect storeys",
     "detect_again": "Detect storeys again",
+    "files_in_use": "These files are open in another program: {files}. Please close them there and start again. Nothing was changed.",
     "storeys_kept": "The storeys were detected again. The previous list of storeys and the files of storeys that are gone are kept in {folder}.",
     "select_storey": "Select a storey to see the workflow steps.",
     "step_ortho": "Orthophoto",

@@ -87,6 +87,7 @@
     "run_all_for": "Alles berechnen für {level}",
     "detect_storeys": "Geschosse erkennen",
     "detect_again": "Geschosse erneut erkennen",
+    "files_in_use": "Diese Dateien sind in einem anderen Programm geöffnet: {files}. Bitte dort schliessen und erneut starten. Es wurde nichts geändert.",
     "storeys_kept": "Die Geschosse wurden neu erkannt. Die bisherige Geschossliste und die Dateien weggefallener Geschosse sind in {folder} aufbewahrt.",
     "select_storey": "Ein Geschoss wählen, um die Arbeitsschritte zu sehen.",
     "step_ortho": "Orthofoto",

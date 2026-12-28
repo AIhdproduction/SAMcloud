@@ -942,7 +942,7 @@ def test_an_interrupted_deletion_is_finished_at_the_next_start(service: Assistan
     assert load_state(service.project).levels_aside == [] and service.model().to_dict() == automatic
 
 
-@pytest.mark.parametrize(("floors", "kept"), [([0.4], True), ([2.9], False), ([], False), ([-2.8, 0.0], False)])
+@pytest.mark.parametrize(("floors", "kept"), [([0.4], True), ([2.9], False), ([], False), ([-2.8, 0.0], True)])
 def test_detecting_storeys_again_keeps_edits_only_on_the_same_floor(service: AssistantService, monkeypatch: pytest.MonkeyPatch,
                                                                     floors: list[float], kept: bool) -> None:
     import logging
@@ -966,12 +966,14 @@ def test_detecting_storeys_again_keeps_edits_only_on_the_same_floor(service: Ass
     monkeypatch.setattr(jobs, "_detect_state_levels", lambda *_a, **_k: found)
     jobs.run_levels(service.project, service.project / "cloud.las", lambda *_a: None, None, logging.getLogger("test"))
     state = load_state(service.project)
+    if len(floors) == 2:  # the same floor keeps its id, the new one below gets another
+        found = [{**found[0], "id": "level_2"}, {**found[1], "id": LEVEL_ID}]
     assert state.levels == found
     assert (assistant_dir(service.project, LEVEL_ID) / "edits.json").is_file() == kept
     assert len(_put_aside(service)) == (0 if kept else 1)
     assert old.exists() == (len(floors) < 2)
     assert (state.levels_meta.get("set_aside") or {}) == {
-        **({} if kept else {LEVEL_ID: "EG"}), **({"level_2": "2"} if len(floors) == 2 else {})}  # what the page tells the user
+        **({} if kept else {LEVEL_ID: "EG"}), **({"level_2": "1"} if len(floors) == 2 else {})}  # what the page tells the user
     folder, = (service.project / "products" / "outdated_storeys").iterdir()
     assert json.loads((folder / "storeys.json").read_text(encoding="utf-8"))["levels"] == storeys_before
     aside = folder / service.plan_path.relative_to(service.project)

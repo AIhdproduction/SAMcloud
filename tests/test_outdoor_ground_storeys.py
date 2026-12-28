@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -109,15 +111,25 @@ def _levels(*floor_z: float) -> list[dict[str, Any]]:
     return [{"id": f"level_{n}", "name": str(n), "floor_z": z, "ceiling_z": z + 2.5, "checked": True} for n, z in enumerate(floor_z, 1)]
 
 
-def test_a_storey_keeps_its_id_when_one_below_it_is_dropped() -> None:
+def test_a_storey_keeps_its_id_at_its_place() -> None:
     from samcloud.dxf.storey_files import keep_storey_ids
 
     before = _levels(0.0, 3.0, 6.0)
     kept = keep_storey_ids(before, _levels(3.01, 6.0))
     assert [(level["id"], level["name"], level["floor_z"]) for level in kept] == [("level_2", "1", 3.0), ("level_3", "2", 6.0)]
-    assert keep_storey_ids(before, _levels(0.0, 3.0, 6.0)) is None  # nothing dropped
-    assert keep_storey_ids(before, _levels(3.3, 6.0)) is None  # another height: the plan has to be made again
-    assert keep_storey_ids(before, _levels(3.0, 9.0)) is None  # a new one
+    assert keep_storey_ids(kept, _levels(3.01, 6.0)) == kept  # and so it stays at every later detection
+    assert keep_storey_ids(kept[:1], _levels(3.0)) == kept[:1]
+    assert keep_storey_ids(before, _levels(0.0, 3.0, 6.0)) == before
+
+    def places(found: list[dict[str, Any]], stored: list[dict[str, Any]] = before) -> list[tuple[str, float]]:
+        return [(level["id"], level["floor_z"]) for level in keep_storey_ids(stored, found)]
+
+    assert places(_levels(3.3, 6.0)) == [("level_2", 3.3), ("level_3", 6.0)]  # new height: the plan is made again, the edits stay
+    assert places(_levels(3.0, 9.0)) == [("level_2", 3.0), ("level_4", 9.0)]  # not the one of the storey that is gone
+    assert places(_levels(0.0, 3.0), kept[:1]) == [("level_1", 0.0), ("level_2", 3.0)]
+    assert places(_levels(-3.0, 0.0), _levels(0.0)) == [("level_2", -3.0), ("level_1", 0.0)]  # never the id of a kept one
+    unchecked = [{**before[0], "checked": False}]
+    assert keep_storey_ids(unchecked, _levels(0.0)) == unchecked
 
 
 def _project(root: Path) -> Path:
@@ -315,3 +327,184 @@ def test_the_command_puts_the_project_back_after_an_error_and_refuses_a_running_
     save_state(project, state)
     with pytest.raises(NotPossible, match="by hand"):
         drop_storeys(project)
+
+
+@pytest.mark.parametrize("floors", [(3.0,), (3.0, 6.0)])
+def test_the_next_detection_leaves_the_kept_storeys_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, floors: tuple[float, ...]) -> None:
+    from samcloud.dxf import jobs
+    from samcloud.dxf.cancel import CancelToken
+    from samcloud.dxf.state import load_state
+
+    project = _project(tmp_path)
+    state = load_state(project)
+    state.levels = [{**level, "id": f"level_{number}"} for number, level in enumerate(_levels(*floors), 2)]  # level_1 was dropped before
+    jobs.save_state(project, state)
+    monkeypatch.setattr(jobs, "_load_points_for_analysis", lambda *_args, **_kwargs: (np.zeros((1, 3)), np.zeros(1)))
+    monkeypatch.setattr(jobs, "_detect_state_levels", lambda *_args, **_kwargs: _levels(*floors))
+    before = {name: data for name, data in _content(project).items() if name != "products/dxf/state.json"}
+    jobs.run_levels(project, project / "products/classified/classified.ply", lambda *_: None, CancelToken(), logging.getLogger("test"))
+    assert load_state(project).levels == state.levels
+    assert {name: data for name, data in _content(project).items() if name != "products/dxf/state.json"} == before
+    assert not (project / "products" / "outdated_storeys").exists()
+
+
+windows = pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to move open files")
+
+
+@windows
+@pytest.mark.parametrize("name", ["reports/protocol_1.pdf", "products/ortho/level_1/own.json", "products/ortho/level_2/own.json", "products/dxf/export/flat_2_clean.dxf",
+                                  "products/dxf/state.json"])
+def test_the_command_refuses_open_files_and_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    from samcloud.dxf.storey_files import NotPossible, drop_storeys
+
+    project = _finished_project(tmp_path, monkeypatch)
+    before = _content(project)
+    with open(project / name, "rb"), pytest.raises(NotPossible) as refused:
+        drop_storeys(project)
+    assert name in str(refused.value) and _content(project) == before and not (project / "products" / "outdated_storeys").exists()
+    assert drop_storeys(project)["status"] == "done"
+
+
+@windows
+def test_putting_back_goes_on_beside_an_open_file_and_names_the_backup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from samcloud.dxf import jobs
+    from samcloud.dxf.storey_files import drop_storeys, main
+
+    project, opened = _finished_project(tmp_path, monkeypatch), []
+    before, export_ifc = _content(project), jobs.run_export_ifc
+
+    def opens_and_fails(*args: Any, **kwargs: Any) -> None:
+        export_ifc(*args, **kwargs)
+        opened.append(open(project / "products/bim/building/building.json", "rb"))  # the new model, while the command runs
+        opened.append(open(project / "products/ortho/level_2/own.json", "rb"))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(jobs, "run_export_ifc", opens_and_fails)
+    assert main(["--project", str(project)]) == 1
+    told = json.loads(capsys.readouterr().out)
+    backup, = (project / "products" / "outdated_storeys").iterdir()
+    assert str(backup) in told["reason"] and "building.json" in told["reason"] and "own.json" not in told["reason"]
+    now = _content(project)
+    assert {name for name in {*before, *now} if before.get(name) != now.get(name)} == {"products/bim/building/building.json"}  # all others are back
+    for file in opened:
+        file.close()
+    monkeypatch.setattr(jobs, "run_export_ifc", export_ifc)
+    result = drop_storeys(project)  # puts the last file back first
+    assert result["status"] == "done" and result["repaired"] == [str(backup)]
+    assert main(["--project", str(project), "--undo", result["backup"]]) == 0 and _content(project) == before
+
+
+@windows
+@pytest.mark.parametrize("name", ["products/bim/level_1/own.json", "products/dxf/export/flat_1_clean.dxf"])
+def test_a_new_detection_refuses_open_files_and_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    from samcloud.dxf import jobs
+    from samcloud.dxf.cancel import CancelToken
+    from samcloud.dxf.state import load_state
+    from samcloud.dxf.storey_files import FilesInUse
+
+    project = _project(tmp_path)
+    monkeypatch.setattr(jobs, "_load_points_for_analysis", lambda *_args, **_kwargs: (np.zeros((1, 3)), np.zeros(1)))
+    monkeypatch.setattr(jobs, "_detect_state_levels", lambda *_args, **_kwargs: _levels(3.0))
+    before = _content(project)
+
+    def detect() -> None:
+        jobs.run_levels(project, project / "products/classified/classified.ply", lambda *_: None, CancelToken(), logging.getLogger("test"))
+
+    with open(project / name, "rb"), pytest.raises(FilesInUse, match=Path(name).name):
+        detect()
+    assert _content(project) == before
+    detect()
+    assert [level["id"] for level in load_state(project).levels] == ["level_2"] and not (project / name).exists()
+
+
+class _Killed(BaseException):
+    """Ends the process: nothing after it runs, no putting back either."""
+
+
+@pytest.mark.parametrize("step", ["save_storeys", "run_export", "run_export_ifc"])
+@pytest.mark.parametrize("by", ["command", "job"])
+def test_a_command_that_was_killed_is_put_in_order_by_the_next_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, by: str) -> None:
+    from samcloud.dxf import jobs, storey_files
+
+    project = _finished_project(tmp_path, monkeypatch)
+    before = _content(project)
+
+    def killed(*_args: Any, **_kwargs: Any) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as patched:
+        patched.setattr("samcloud.assistant.storeys.save_storeys" if step == "save_storeys" else f"samcloud.dxf.jobs.{step}", killed)
+        patched.setattr(storey_files, "undo", lambda *_args, **_kwargs: None)
+        with pytest.raises(_Killed):
+            storey_files.drop_storeys(project)
+    half = _content(project)
+    assert half != before and storey_files.drop_storeys(project, dry_run=True)["status"] == "unfinished" and _content(project) == half
+    if by == "command":
+        result = storey_files.drop_storeys(project)
+        assert result["status"] == "done" and len(result["repaired"]) == 1
+        assert storey_files.drop_storeys(project)["status"] == "nothing to do"
+        storey_files.undo(project, result["backup"])
+        assert _content(project) == before
+        return
+    seen = []
+    monkeypatch.setattr(jobs, "run_align", lambda *_args, **_kwargs: seen.append(_content(project)))
+    monkeypatch.setattr("samcloud.engine.scene_zones.refresh_zones", lambda _project: False)
+    monkeypatch.setattr("sys.argv", ["jobs", "align", "--project", str(project), "--las", str(project / "products/classified/classified.ply")])
+    jobs.main()
+    own = {"products/dxf/job.log", "products/dxf/job_status.json"}
+    assert {name: data for name, data in seen[0].items() if name not in own} == before
+
+
+def test_a_command_at_work_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.dxf import storey_files
+
+    project = _finished_project(tmp_path, monkeypatch)
+    folder = project / "products" / "outdated_storeys" / "1"
+    folder.mkdir(parents=True)
+    (folder / "journal.json").write_text(json.dumps({**storey_files._started(), "copied": [], "pid": os.getppid()}), encoding="utf-8")
+    monkeypatch.setattr("samcloud.dxf.job_runner.is_process_alive", lambda _pid: True)
+    before = _content(project)
+    for call in (storey_files.drop_storeys, storey_files.repair_storeys):
+        with pytest.raises(storey_files.NotPossible, match="another process"):
+            call(project)
+    assert _content(project) == before
+
+
+@pytest.mark.parametrize("stop", ["before the state", "after the state"])
+def test_a_detection_that_was_killed_is_put_in_order_by_the_next_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str) -> None:
+    from samcloud.dxf import jobs, storey_files
+    from samcloud.dxf.cancel import CancelToken
+
+    project = _project(tmp_path)
+    monkeypatch.setattr(jobs, "_load_points_for_analysis", lambda *_args, **_kwargs: (np.zeros((1, 3)), np.zeros(1)))
+    monkeypatch.setattr(jobs, "_detect_state_levels", lambda *_args, **_kwargs: _levels(3.0))
+    before = _content(project)
+
+    def killed(*_args: Any, **_kwargs: Any) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as patched:
+        patched.setattr("samcloud.assistant.storeys.save_storeys" if stop == "before the state" else "samcloud.dxf.storey_files.set_storeys_aside", killed)
+        with pytest.raises(_Killed):
+            jobs.run_levels(project, project / "products/classified/classified.ply", lambda *_: None, CancelToken(), logging.getLogger("test"))
+    folder, = storey_files.repair_storeys(project)
+    assert storey_files.repair_storeys(project) == []
+    if stop == "before the state":
+        assert _content(project) == before
+        return
+    assert not (project / "products/dxf/level_1").exists() and (Path(folder) / "products/dxf/level_1/ortho/own.json").is_file()
+    assert (project / "products/dxf/level_2/ortho/own.json").is_file()
+
+
+def test_the_photo_agreement_of_a_storey_goes_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.dxf.storey_files import drop_storeys, undo
+
+    project = _finished_project(tmp_path, monkeypatch)
+    for level in ("level_1", "level_2", "level_10"):
+        (project / "reports" / f"photo_agreement_{level}.json").write_text(json.dumps({"scope": level}), encoding="utf-8")
+    before = _content(project)
+    backup = Path(drop_storeys(project)["backup"])
+    assert sorted(path.name for path in (project / "reports").glob("photo_*")) == ["photo_agreement_level_10.json", "photo_agreement_level_2.json"]
+    assert (backup / "reports" / "photo_agreement_level_1.json").is_file() and (backup / "before/reports/photo_agreement_level_2.json").is_file()
+    undo(project, backup)
+    assert _content(project) == before
