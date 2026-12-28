@@ -226,3 +226,17 @@ def test_a_measured_thick_wall_with_a_window_behind_a_glazed_loggia_is_a_facade(
     faces[0].entity["_lintel_body"] = [thickness, 0.0, 1.0]
     assert module._glazed_facades(runs, faces, [Opening(kind, (2.0, 0.1), 1.2, 0.0, thickness)], 1.0) == int(facade)
     assert runs[0].kind == ("exterior" if facade else "interior")
+
+
+def test_the_two_sides_of_a_lintel_lie_where_the_points_show_them() -> None:
+    from types import SimpleNamespace
+
+    module, faces, runs = _runs(([0.0, 0.0], [3.0, 0.0]), thickness=0.32)
+    into = float(faces[0].solid_normal[1])
+    rng = np.random.default_rng(3)
+    x, z = rng.uniform(0.0, 3.0, 6000), rng.uniform(2.2, 2.4, 6000)
+    side = np.where(rng.random(6000) < 0.5, 0.06, 0.31) + rng.normal(0.0, 0.005, 6000)
+    seen = SimpleNamespace(wall_points=np.column_stack((x, into * side, z)), storey_height=2.5)
+    assert np.allclose(module._lintel_sides(runs[0], faces[0], 0.32, seen, 1.0), (0.06, 0.31), atol=0.01)
+    seen.wall_points = seen.wall_points[(side > 0.2) | (x < 1.0)]  # one side shows on a third of the length: nothing is known better
+    assert module._lintel_sides(runs[0], faces[0], 0.32, seen, 1.0) == (0.0, 0.32)

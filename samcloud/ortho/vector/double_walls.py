@@ -534,7 +534,12 @@ def build_double_walls(
         if body and run.thickness > 0.0:
             face = next(face for face in faces if face.index == run.face)
             if float(np.dot(face.solid_normal, body[1:])) > 0.9:
-                run.thickness = float(body[0])
+                near, far = _lintel_sides(run, face, float(body[0]), evidence, upm)
+                if sum(other.face == face.index for other in runs) == 1:
+                    face.start, face.end = face.start + near * face.solid_normal, face.end + near * face.solid_normal
+                    run.thickness = far - near
+                else:
+                    run.thickness = far
     if reveal_value is not None:
         for run in runs:
             if run.evidence == "exterior":
@@ -4116,6 +4121,38 @@ def _align_short_pieces(runs: list[WallRun], faces: list[_Face], upm: float, len
         run.start, run.end = 0.0, face.length
         turned += 1
     return turned
+
+
+def _lintel_sides(run: WallRun, face: _Face, thickness: float, evidence: WallEvidence | None, upm: float, reach_m: float = 0.10, share: float = 0.6) -> tuple[float, float]:
+    """Where the points show the two sides of a lintel: depth of the near and of the far side below ``face``.
+
+    The face and ``thickness`` come from two lines on the raster, each up to a few cells outside the points.  They stay unless at
+    least ``share`` of the 10 cm stations show both sides."""
+    as_drawn = (0.0, thickness)
+    points = None if evidence is None else evidence.wall_points
+    if points is None or not len(points) or run.end - run.start < 0.5 * upm or thickness < 2.0 * reach_m * upm:
+        return as_drawn
+    height = evidence.storey_height
+    points = np.asarray(points, dtype=float)
+    points = points[(points[:, 2] >= 0.85 * height) & (points[:, 2] <= 0.97 * height)][:, :2] - face.start
+    along, depth = points @ face.direction, points @ face.solid_normal
+    inside = (along >= run.start) & (along < run.end)
+    sides = []
+    for side in as_drawn:
+        near = inside & (np.abs(depth - side) <= reach_m * upm)
+        stations = ((along[near] - run.start) / (0.10 * upm)).astype(int)
+        found = []
+        for station in np.unique(stations):
+            values = depth[near][stations == station]
+            if len(values) < 5:
+                continue
+            counts, edges = np.histogram(values, bins=side + np.linspace(-reach_m, reach_m, 11) * upm)
+            peak = (edges[counts.argmax()] + edges[counts.argmax() + 1]) / 2.0
+            found.append(float(np.median(values[np.abs(values - peak) <= 0.03 * upm])))
+        if len(found) < share * (run.end - run.start) / (0.10 * upm):
+            return as_drawn
+        sides.append(float(np.median(found)))
+    return (sides[0], sides[1]) if sides[1] - sides[0] > 0.05 * upm else as_drawn
 
 
 def _drop_swallowed_runs(runs: list[WallRun], faces: list[_Face], openings: list[Any]) -> int:
