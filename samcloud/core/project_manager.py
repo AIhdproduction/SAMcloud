@@ -21,7 +21,9 @@ from samcloud.acquisition.scan import SCAN, ScanError, check_scan, export_crs
 from samcloud.classification.custom import PROJECT_CLASSES_RELATIVE, is_customized, normalize_customization, write_project_classes
 from samcloud.core.configuration import load_global_config, load_yaml
 from samcloud.core.paths import PROJECTS_DIRECTORY, ensure_workspace_directories
-from samcloud.control_points.repository import APRILTAG_CSV_NAME, read_apriltag_coordinates, write_apriltag_coordinates
+from samcloud.control_points.repository import (
+    APRILTAG_CSV_NAME, read_apriltag_coordinates, read_control_points, write_apriltag_coordinates, write_control_points,
+)
 from samcloud.core.storage import DEFAULT_STORAGE
 
 LOGGER = logging.getLogger(__name__)
@@ -48,6 +50,10 @@ def project_class_set(scene: str, capture_type: str) -> str:
     return scene if scene in ("indoor", "outdoor") else "outdoor" if scene == "auto" and capture_type == "drone_gps" else "indoor"
 
 
+class CoordinateSystemMismatch(ValueError):
+    """Surveyed tags and ground control points share a single project CRS."""
+
+
 class ProjectManager:
     """Create, find, load, and save reusable local projects."""
 
@@ -69,6 +75,8 @@ class ProjectManager:
         frame_interval_seconds: float | None = None,
         rtk_enabled: bool = False,
         control_points_mode: str = "auto",
+        control_points_csv: str | Path | bytes | None = None,
+        control_points_crs: str | None = None,
         storage: dict | None = None,
         apriltags_enabled: bool | None = None,
         apriltag_coordinates_csv: str | Path | None = None,
@@ -80,6 +88,7 @@ class ProjectManager:
     ) -> Path:
         """Create a self-contained project folder without copying source images.
 
+        ``control_points_csv`` accepts a file path or the original bytes from the upload preview.
         ``recordings`` (camera and 360 degree projects) is the list of videos and photo folders that are aligned
         together; it replaces the single source arguments. ``scan`` (type ``scan``) is the block ``acquisition.scan``,
         ``scan_inspection`` the check of its files that is stored as ``scan_inspection.json``.
@@ -104,6 +113,11 @@ class ProjectManager:
                 raise ScanError("not_importable", "The scan cannot be imported")
             # Alignment, dense stereo, control points and tags do not exist for a scan; FlurSeg needs photo projects.
             classification_engine, control_points_mode, apriltags_enabled = "sam3", "none", False
+        points = None
+        if control_points_csv is not None and control_points_mode != "none":
+            points = read_control_points(control_points_csv)
+            if apriltag_coordinates_csv and apriltag_crs and control_points_crs and apriltag_crs != control_points_crs:
+                raise CoordinateSystemMismatch("Ground control points and AprilTags must use the same coordinate system")
         tag_points = None
         if apriltag_coordinates_csv and str(apriltag_crs or "").upper() == "LOCAL" and capture_type == "drone_gps":
             raise ValueError(LOCAL_CRS_GPS_MESSAGE)
@@ -149,6 +163,11 @@ class ProjectManager:
             write_inspection(project_directory, scan_inspection)
         write_project_classes(project_directory, project_class_set(class_set, capture_type),
                               project["settings"]["classification"].get("custom_classes"))
+        # Both save paths below publish the project. Write the surveyed points first.
+        if points is not None:
+            write_control_points(points, project_directory / "control_points" / "control_points.csv")
+            if control_points_crs:
+                project["settings"]["control_points"]["crs"] = control_points_crs
         if tag_points is not None:
             set_apriltag_coordinates(project_directory, project, tag_points, apriltag_crs)
         else:

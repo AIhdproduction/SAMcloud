@@ -41,6 +41,7 @@
     "review_control_points": "Passpunkte prüfen",
     "start_after_alignment": "Ausrichtung starten und auf Passpunkte warten",
     "start_automatic": "Automatische Verarbeitung starten",
+    "no_control_points": "Keine Passpunkte geladen",
     "export_las": "LAS manuell exportieren",
     "refine_from_cache": "Verbessern & filtern neu rechnen (aus Zwischenstand)",
     "refine_from_cache_tooltip": "Verbessern & filtern mit den aktuellen Einstellungen wiederholen – ohne COLMAP und SAM neu zu rechnen",

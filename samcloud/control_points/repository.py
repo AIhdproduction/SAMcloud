@@ -40,15 +40,18 @@ class ControlPointFileError(ValueError):
         self.key, self.params = key, params
 
 
-def read_control_points(csv_path: Path) -> pd.DataFrame:
-    """Load control points, accepting CSV and common Agisoft text exports.
+def read_control_points(csv_path: str | Path | bytes) -> pd.DataFrame:
+    """Load CSV or Agisoft control points from a path or the original upload bytes.
 
     The returned table always includes a normalised ``role`` column containing
     either ``pass`` (used for adjustment) or ``control`` (check point only).
     A file with an unusable value is refused as a whole (:class:`ControlPointFileError`).
     """
     try:
-        text = csv_path.read_text(encoding="utf-8-sig")
+        if isinstance(csv_path, bytes):
+            text = csv_path.decode("utf-8-sig")
+        else:
+            text = Path(csv_path).read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as error:
         raise ControlPointFileError("encoding") from error
     points, lines = _read_delimited_control_points(text)

@@ -36,6 +36,7 @@ from samcloud.app.components.preflight import PreflightPanel
 from samcloud.app.components.recordings_editor import RecordingsEditor, recording_error_text, recordings_summary
 from samcloud.app.components.splat_section import licence_note, quality_options, trainer_note, trainer_options
 from samcloud.app.components.scan_form import ScanForm, scan_error_text
+from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.layout import render_page
 from samcloud.assistant import credentials as ai_creds
 from samcloud.assistant import focus as project_focus
@@ -55,9 +56,10 @@ from samcloud.assistant.settings import (
 from samcloud.app.pages.control_points import crs_options, local_crs_hint
 from samcloud.app.state import state
 from samcloud.classification.custom import standard_classes
+from samcloud.control_points.repository import read_control_points
 from samcloud.core.configuration import load_global_config
 from samcloud.core.project_deletion import delete_project
-from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
+from samcloud.core.project_manager import PROJECT_FILENAME, CoordinateSystemMismatch, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
 from samcloud.share.job import delete_all_shares, online_shares, share_running
 from samcloud.share.ui import _format_date as format_share_date
@@ -137,6 +139,87 @@ CONTROL_POINTS_MODE_OPTIONS = TranslatedOptions(
         "after_alignment": "projects.control_points_mode.after_alignment",
     }
 )
+
+
+class _ControlPointUpload:
+    """Keep the preview and the file supplied to project creation in sync."""
+
+    def __init__(self, capture_type: ui.select, mode: ui.select) -> None:
+        self.data: bytes | None = None
+        self.problem = ""
+        self.revision = 0
+        self.pending_revision: int | None = None
+        with ui.column().classes("w-full gap-2") as self.fields:
+            self.upload = ui.upload(
+                label=t("projects.create.points_upload"), auto_upload=True,
+                on_begin_upload=self._begin, on_upload=self._receive,
+                on_rejected=lambda: self._fail(t("projects.create.points_format")),
+            ).props("accept=.csv,.txt,.dat").classes("w-full max-w-md").mark("control-points-upload")
+            ui.label(t("projects.create.points_format")).classes("sam-muted text-sm")
+            self.crs = ui.select(
+                crs_options(), label=t("control_points.coordinates.crs_label"), value="EPSG:2056+5728",
+            ).classes("w-full max-w-md").mark("control-points-crs")
+            ui.label(local_crs_hint()).classes("sam-muted text-sm").bind_visibility_from(
+                self.crs, "value", lambda value: value == "LOCAL")
+            with ui.row().classes("items-center gap-2") as self.details:
+                self.summary = ui.label().classes("text-sm break-all").mark("control-points-summary")
+                ui.button(t("common.remove"), on_click=self.clear).props("outline").mark("control-points-remove")
+            self.details.set_visibility(False)
+
+        def update_visibility() -> None:
+            visible = capture_type.value != SCAN and mode.value != "none"
+            self.fields.set_visibility(visible)
+            if not visible:
+                self.clear()
+
+        capture_type.on_value_change(update_visibility)
+        mode.on_value_change(update_visibility)
+        update_visibility()
+
+    def clear(self) -> None:
+        self.revision += 1
+        self.data = None
+        self.problem = ""
+        self.details.set_visibility(False)
+        self.upload.reset()
+
+    def _begin(self) -> None:
+        self.revision += 1
+        self.data = None
+        self.pending_revision = self.revision
+        self.problem = t("projects.create.points_checking")
+        self.details.set_visibility(False)
+
+    def _fail(self, message: str) -> None:
+        self.clear()
+        self.problem = t("projects.create.points_invalid", error=message)
+        self.summary.set_text(self.problem)
+        self.summary.classes(add="text-red-4")
+        self.details.set_visibility(True)
+        ui.notify(self.problem, type="negative")
+
+    async def _receive(self, event: events.UploadEventArguments) -> None:
+        if self.pending_revision is None:
+            self._begin()
+        revision, self.pending_revision = self.pending_revision, None
+        if revision != self.revision or not self.fields.visible:
+            return
+        try:
+            data = await event.file.read()
+            if revision != self.revision:  # removed or switched to a scan during the upload
+                return
+            points = read_control_points(data)
+        except (OSError, ValueError) as error:
+            if revision == self.revision:
+                self._fail(control_point_error_text(error))
+            return
+        self.data = data
+        self.problem = ""
+        names = ", ".join(points["name"].head(5))
+        self.summary.set_text(f"{event.file.name} · {t('common.points', count=len(points))} · {names}")
+        self.summary.classes(remove="text-red-4")
+        self.details.set_visibility(True)
+        self.upload.reset()
 
 
 class _ClassEditor:
@@ -478,6 +561,7 @@ def render() -> None:
                 label=t("projects.create.control_points"),
                 value="auto",
             )
+            point_upload = _ControlPointUpload(capture_type, control_points_mode)
             auto_dxf = ui.switch(t("projects.create.auto_dxf"), value=True).mark(
                 "auto-dxf-switch"
             )
@@ -886,6 +970,8 @@ def render() -> None:
                 try:
                     if scan:
                         scan_form.require_usable()
+                    elif control_points_mode.value != "none" and point_upload.problem:
+                        raise ValueError(point_upload.problem)
                     if capture_type.value is None:
                         raise ValueError(t("projects.create.select_capture_type"))
                     if class_set.value is None:
@@ -929,6 +1015,8 @@ def render() -> None:
                         frame_interval_seconds=float(frame_interval_seconds.value or 0),
                         rtk_enabled=rtk_enabled.value,
                         control_points_mode=control_points_mode.value,
+                        control_points_csv=point_upload.data,
+                        control_points_crs=point_upload.crs.value if point_upload.data else None,
                         storage={
                             key: bool(control.value)
                             for key, control in storage_switches.items()
@@ -949,8 +1037,12 @@ def render() -> None:
                     state.open_project(project_directory)
                     ui.notify(t("projects.create.created", name=project_directory.name))
                     ui.navigate.to("/")
+                except CoordinateSystemMismatch:
+                    ui.notify(t("projects.create.points_crs_mismatch"), type="negative")
                 except (FileExistsError, ValueError) as error:
                     ui.notify(scan_error_text(error), type="negative")
+                except OSError as error:
+                    ui.notify(t("projects.create.save_failed", error=error), type="negative")
 
             async def check_and_create() -> None:
                 """The files of a scan are checked first, without blocking the page."""

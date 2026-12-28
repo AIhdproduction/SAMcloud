@@ -41,6 +41,7 @@
     "review_control_points": "Review control points",
     "start_after_alignment": "Start alignment and wait for control points",
     "start_automatic": "Start automatic processing",
+    "no_control_points": "No ground control points loaded",
     "export_las": "Export LAS manually",
     "refine_from_cache": "Recompute improve & filter (from intermediate state)",
     "refine_from_cache_tooltip": "Repeat improve & filter with the current settings – without recomputing COLMAP and SAM",

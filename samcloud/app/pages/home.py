@@ -395,7 +395,14 @@ def _render_project_workspace(project: dict | None) -> None:
                 if mode == "after_alignment"
                 else t("home.workspace.start_automatic")
             )
-            ui.button(action_label, icon="play_arrow", on_click=lambda: _start_processing()).classes("sam-button-primary q-mt-md")
+            with ui.row().classes("items-center gap-3 q-mt-md"):
+                ui.button(action_label, icon="play_arrow", on_click=lambda: _start_processing()).classes("sam-button-primary")
+                if (mode in {"auto", "after_alignment"} and not is_scan(project)
+                        and workflow.get("alignment") == "not_started" and not acquisition.get("locked")
+                        and not (project.get("processing") or {}).get("started_at")
+                        and state.active_project_directory
+                        and not (state.active_project_directory / "control_points" / "control_points.csv").is_file()):
+                    ui.link(t("home.workspace.no_control_points"), "/control-points").classes("text-sm")
         elif is_scan(project):
             folder, full = scan_status.full_cloud(state.active_project_directory)
             if full.get("state") == "complete":
