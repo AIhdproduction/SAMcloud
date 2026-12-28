@@ -44,6 +44,8 @@ const t = SAMLanguage.texts({
   },
 });
 const AGREED = "samcloud_splat_agreed";  // session storage: the file a page that starts itself again may load without asking
+let agreed = null;  // read and forgotten first of all: a page that fails early must not leave a yes behind
+try { agreed = sessionStorage.getItem(AGREED); sessionStorage.removeItem(AGREED); } catch (_error) { /* blocked */ }
 const ORDER = ["fine", "rooms", "compact"];
 const BLUR = 0.1;  // px²: the screen filter the splats were trained with (PERF-GS, mip_kernel_size_v1)
 const DETAILS = { eye: "helpEye", free: "helpFree", cloud: "helpCloud" };
@@ -339,7 +341,7 @@ async function main() {
     mark(name);
     const alone = Object.keys(meta.files).every(key => (meta.files[key].bytes || 0) >= (meta.files[name].bytes || 0));
     show({ title: "ask", text: alone ? "askOnly" : "askSize", values: () => ({ name: fileName(name), size: fileSize(name) }),
-      accept: true, cancel: Boolean(state.shown) || name !== smallest });
+      accept: true, cancel: stage.failed || Boolean(state.shown) || name !== smallest });
   }
   const open = name => (stage.failed ? restart(name) : loadFile(name));
   /* A new page at the same place, after the graphics card gave up. The yes to the file goes with it, for this one start:
@@ -352,7 +354,9 @@ async function main() {
     location.replace(address);
   }
   $("accept").addEventListener("click", () => open(state.file));
-  $("cancel").addEventListener("click", () => choose(state.shown ?? smallest));
+  let lostFile = null;
+  const lost = () => { mark(lostFile); show({ title: "graphics", text: "lost", error: true, retry: true }); };
+  $("cancel").addEventListener("click", () => (stage.failed ? lost() : choose(state.shown ?? smallest)));
   $("close").addEventListener("click", () => show(null));
 
   /* The file on the screen stays until the new one has arrived: a broken connection costs nothing. Then it makes room first,
@@ -408,7 +412,7 @@ async function main() {
         console.error(error);
         mark(state.shown);
         show(failedNotice(name, error));
-      } else if (name !== smallest) {
+      } else if (name !== smallest && free(smallest)) {
         console.error(error);
         await loadFile(smallest, failedNotice(name, error));
       } else fail(error);
@@ -434,9 +438,10 @@ async function main() {
     stage.failed = true;
     loading?.abort();
     const heavy = [state.shown, state.loading].find(name => name && name !== smallest);  // not a file somebody was only asked about
-    if (heavy) { restart(smallest, heavy); return; }
-    mark(state.shown ?? smallest);
-    show({ title: "graphics", text: "lost", error: true, retry: true });
+    if (heavy && free(smallest)) { restart(smallest, heavy); return; }
+    lostFile = state.shown ?? heavy ?? smallest;
+    state.loading = null;
+    lost();
   });
   document.addEventListener("visibilitychange", wake);
 
@@ -488,8 +493,6 @@ async function main() {
   $("toolbar").hidden = false;
   requestAnimationFrame(frame);
   window.splatPage = { stage, navigation, meta, state, picker };  // for the browser tests
-  let agreed = null;
-  try { agreed = sessionStorage.getItem(AGREED); sessionStorage.removeItem(AGREED); } catch (_error) { /* blocked */ }
   if (meta.files[wanted] && (free(wanted) || agreed === wanted)) await loadFile(state.file, meta.files[failed] && failed !== wanted ? failedNotice(failed, new ViewerError("memory")) : null);
   else choose(state.file);
 }
