@@ -936,9 +936,10 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
         if len(refused) > before:
             continue
         applied = 0
-        for index, data in enumerate(ops):
-            if index in out or deletes[index] and data.get("target") in gone:
-                continue
+        waiting: set[int] = set()  # refuted deletions of openings, tried again when the opening beside them has its new size
+        order = [index for index in range(len(ops)) if index not in out and not (deletes[index] and ops[index].get("target") in gone)]
+        for index in order:  # grows by the waiting deletions
+            data = ops[index]
             op = backend.op_from_dict(_without_entries(data, {entry for at, entry in entries if at == index}))
             if op.target is not None:
                 op.target = mapping.get(op.target, op.target)
@@ -952,6 +953,11 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
                     raise EditError(f"Element {unknown[0]} of this edit cannot be found again.", key="assistant.history.element_gone", params={"id": unknown[0]})
                 changes = proposal.apply(op, cloud=cloud, replay=True)
             except EditError as error:
+                if (data.get("op") == "delete_opening" and index not in waiting and str(error.key or "").startswith(VISIBLE_KEY)
+                        and any(other not in out and ops[other].get("op") == "set_opening" for other in range(index + 1, len(ops)))):
+                    waiting.add(index)
+                    order.append(index)
+                    continue
                 missing = str((error.params or {}).get("id") or "")
                 listed = [str(entry.get("id")) for entry in (data.get("params") or {}).get("names") or []] if data.get("op") == "rename_rooms_bulk" else []
                 if missing in listed and len(listed) - sum(at == index for at, _entry in entries) > 1:
