@@ -44,7 +44,9 @@ def _load(path: Path, default=None):
 
 
 def _json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, indent=2, default=str) + "\n", encoding="utf-8")
+    from samcloud.drone.env_job import _write_json
+
+    _write_json(path, value)
 
 
 class _PeakRssMonitor:
@@ -1623,7 +1625,7 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
         for name, dependencies in DEPENDENCIES.items():
             if name not in active and any(item in active for item in dependencies):
                 active.add(name); changed = True
-    rebuilt=set()  # steps whose result changed in this run because the AI review rebuilt the scene
+    rebuilt=set()  # dependencies changed by a review or an interrupted recomputation
     for name in STEPS:
         if name not in active: continue
         previous=state["steps"].get(name, {})
@@ -1636,6 +1638,9 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
         failed=[] if name == "report" else [d for d in DEPENDENCIES.get(name, ()) if state["steps"].get(d,{}).get("status") in ("failed","skipped") and not (cache / f"{d}.pkl").exists()]
         if failed:
             state["steps"][name]={"status":"skipped","reason":"dependency unavailable: "+", ".join(failed),"seconds":0}; _json(state_path,state); continue
+        # A stopped recomputation must not leave an earlier success pointing at a partial checkpoint.
+        state["steps"][name] = {"status": "pending"}
+        _json(state_path, state)
         started=working_clock()
         monitor = _PeakRssMonitor(psutil.Process())
         monitor.start()
@@ -1651,8 +1656,9 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
                 if clip is not None and isinstance(outputs, dict): outputs["boundary_clip"] = clip
             peak_rss_mb = monitor.stop()
             state["steps"][name]={"status":"done","seconds":round(working_clock()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"outputs":outputs}
-            if (name == "ai_review" and isinstance(outputs, dict) and outputs.get("scene_rebuilt")) or any(d in rebuilt for d in DEPENDENCIES.get(name, ())):
-                rebuilt.add(name)  # a resumed run re-exports what the review changed
+            if (previous.get("status") == "pending" or (name == "ai_review" and isinstance(outputs, dict) and outputs.get("scene_rebuilt"))
+                    or any(d in rebuilt for d in DEPENDENCIES.get(name, ()))):
+                rebuilt.add(name)
         except Exception as exc:
             peak_rss_mb = monitor.stop()
             state["steps"][name]={"status":"failed","seconds":round(working_clock()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"error":str(exc),"traceback":traceback.format_exc(limit=3)}
@@ -1675,6 +1681,9 @@ def main(argv=None):
                         help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and rerun the review step; "
                              "open = continue the last review with the elements it left open")
     args=parser.parse_args(argv)
+    from samcloud.core.processes import record_run
+
+    record_run(Path(args.project) / "products", "splat")
     review=None if args.ai_review is None else args.ai_review=="1"
     print(json.dumps(run_environment(args.project,steps=args.steps,resume=not args.no_resume,cad_only=args.cad_only,ai_review=review,
                                      ai_provider=args.ai_provider,ai_model=args.ai_model,ai_review_fresh="open" if args.ai_review_fresh=="open" else args.ai_review_fresh=="1"),

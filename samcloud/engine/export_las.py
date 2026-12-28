@@ -495,6 +495,11 @@ def main() -> None:
 
     if args.chunk_size < 1:
         parser.error("--chunk-size must be at least 1")
+    from samcloud.core.processes import record_run
+
+    output = args.output.resolve()
+    if output.parent.name == "classified" and output.parent.parent.name == "products":
+        record_run(output.parent.parent, "splat")
     count = export_las(
         args.input,
         args.output,

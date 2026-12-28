@@ -118,6 +118,7 @@ class PageState:
     step: Step | None = None  # the running job when the app started it itself
     limit_run: str = ""  # all jobs of one request of the user are one run for the waits for the AI usage limit
     running: bool = False  # a job was running at the last look
+    stopping: bool = False  # the dashboard is stopping this project and its follow-up jobs
     tick_error: str = ""  # last error of ``tick``, logged once
     runs: int = 0  # finished runs; every page compares it with the number it last showed
     last: dict[str, Any] = field(default_factory=dict)  # the run that ended last: {"action", "state", "ours", "warning"}
@@ -224,7 +225,7 @@ def job_started(state: PageState, action: str, level: str | None = None) -> None
 
 def advance(state: PageState) -> None:
     """One look at the project: record a run that ended and start the next queued export."""
-    if state.controller is None:
+    if state.controller is None or state.stopping:
         return
     if is_running(state.controller):
         state.running = True
@@ -299,7 +300,7 @@ def _finish_run(state: PageState) -> None:
 def start_next(state: PageState) -> bool:
     """Start the next queued export; False when nothing waits, the start failed (``outcome`` has the reason) or the step
     stays in the queue until a Gaussian splat is finished (``waits_for_splat``)."""
-    if not state.queue or waits_for_splat(state):
+    if state.stopping or not state.queue or waits_for_splat(state):
         return False
     controller = state.controller
     action, level = _next_step(state)

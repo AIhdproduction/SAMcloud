@@ -20,6 +20,12 @@
     }
   },
   "title_empty": "Bereit für die nächste Rekonstruktion?",
+  "stop": {
+    "button": "Stoppen",
+    "confirm": "Lauf stoppen und unfertige Arbeit verwerfen, aber fertige Ergebnisse behalten?",
+    "stopped": "Von dir gestoppt",
+    "error": "Der Lauf konnte nicht gestoppt werden. Prüfe das Projektprotokoll."
+  },
   "workspace": {
     "continue_hint_earlier": "Die klassifizierte und gefilterte Punktwolke eines früheren Laufs ist noch vollständig da. Dieser Lauf kann fortgesetzt werden. Es fehlt noch: {steps}.",
     "continue_settings_changed": "Einstellungen oder Klassen wurden seit der Berechnung dieser Punktwolke geändert. Sie gelten erst nach einer neuen Klassifizierung. Beim Fortsetzen bleibt die bisherige Punktwolke.",

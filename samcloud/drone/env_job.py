@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import sys
 import threading
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from samcloud.core.paths import PROJECT_ROOT
-from samcloud.core.processes import pid_reused
+from samcloud.core.processes import pid_reused, process_started
 
 logger = logging.getLogger(__name__)
 
@@ -73,24 +72,10 @@ def _now() -> str:
 
 
 def _pid_alive(pid: int) -> bool:
-    """True while a process with ``pid`` exists (no psutil needed)."""
-    if not pid or pid <= 0:
-        return False
-    if sys.platform == "win32":
-        try:
-            result = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
-            return str(pid) in result.stdout
-        except Exception:  # noqa: BLE001
-            return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    """Prefer the native process query. Windows may deny access to tasklist."""
+    from samcloud.dxf.job_runner import is_process_alive
+
+    return process_started(pid) is not None or is_process_alive(pid)
 
 
 def _short(text: Any) -> str:
@@ -126,7 +111,7 @@ def build_command(project_dir: Path | str, rerun_all: bool, *, steps: str | list
 
 def _is_running(record: dict[str, Any]) -> bool:
     pid = int(record.get("pid") or 0)
-    return record.get("state") == "running" and _pid_alive(pid) and not pid_reused(pid, record.get("started_at"))
+    return record.get("state") == "running" and _pid_alive(pid) and not pid_reused(pid, record.get("started_at"), record.get("pid_started_at"))
 
 
 def _current_job(project: Path) -> tuple[dict[str, Any], bool]:
@@ -147,11 +132,20 @@ def _watch(project_dir: Path, process: subprocess.Popen, started_at: str) -> Non
         if _handles.get(str(project_dir)) is process:  # a newer job of the project may have taken the place
             del _handles[str(project_dir)]
         record = _read_json(job_status_path(project_dir), {}) or {}
-        if record.get("started_at") != started_at:
+        if record.get("started_at") != started_at or record.get("state") == "cancelled":
             return
         record.update(state="finished" if code == 0 else "failed", returncode=code, finished_at=_now(),
                       error=None if code == 0 else f"exit code {code}")
         _write_json(job_status_path(project_dir), record)
+
+
+def mark_cancelled(project: Path, pid: int) -> None:
+    """The launcher was stopped by the user. Its watcher may have recorded its exit already."""
+    with _lock:
+        record = _read_json(job_status_path(project), {}) or {}
+        if record.get("pid") == pid and record.get("state") in {"running", "failed"}:
+            record.update(state="cancelled", finished_at=_now(), error=None, returncode=None)
+            _write_json(job_status_path(project), record)
 
 
 def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, steps: str | list[str] | tuple[str, ...] | None = None,
@@ -179,6 +173,7 @@ def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, s
             )
         record = {"state": "running", "pid": process.pid, "started_at": started_at, "finished_at": None,
                   "rerun_all": bool(rerun_all), "returncode": None, "error": None, "command": command}
+        record["pid_started_at"] = process_started(process.pid)
         if steps or cad_only:
             record["steps"] = command[command.index("--steps") + 1] if "--steps" in command else None
             record["cad_only"] = bool(cad_only)

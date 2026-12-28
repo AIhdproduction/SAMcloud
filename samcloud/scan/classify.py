@@ -881,6 +881,9 @@ def main(arguments=None) -> int:
     parser.add_argument("--full-only", action="store_true",
                         help="write every point of the source files with the classes of the finished run")
     args = parser.parse_args(arguments)
+    from samcloud.core.processes import record_run
+
+    record_run(args.project / "products", "splat" if args.full_only else "classification")
     from .rules import apply_rules
 
     try:

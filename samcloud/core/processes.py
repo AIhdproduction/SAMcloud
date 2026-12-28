@@ -16,17 +16,64 @@ RUN_RECORD = "running_process.json"  # in products: the last run that holds no l
 FINISHED_CLOUD = "finished_cloud.json"  # in products: the classified and filtered cloud is ready, the run is not over
 
 
-def pid_reused(pid: int, started: str | None) -> bool:
+def process_started(pid: int) -> float | None:
+    """Creation time for a persisted job identity, when the operating system provides it."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        return psutil.Process(pid).create_time()
+    except (psutil.Error, ValueError, TypeError):
+        return None
+
+
+def pid_reused(pid: int, started: str | None, birth: float | None = None) -> bool:
     """True when the process ``pid`` was created after the job said it ``started`` (ISO time): the job ended without
     recording it (crash, restart of the computer) and the system gave its id to another program."""
-    try:
-        import psutil  # here, so that the app opens without it
-    except ImportError:
+    created = process_started(pid)
+    if created is None:
         return False
     try:
-        return psutil.Process(pid).create_time() > datetime.fromisoformat(str(started)).timestamp() + 60
-    except (ValueError, psutil.Error):
+        if birth is not None:
+            return created != float(birth)
+        return created > datetime.fromisoformat(str(started)).timestamp() + 60
+    except (ValueError, TypeError):
         return False
+
+
+def kill_tree(process: Any) -> set[int]:
+    """Freeze each parent before listing its children, then kill parents first using PID-checked handles."""
+    import psutil
+
+    family = []
+    pending = [process]
+    try:
+        for member in pending:
+            try:
+                member.suspend()
+                family.append(member)
+                pending.extend(member.children())
+            except psutil.NoSuchProcess:
+                continue
+        for member in family:
+            try:
+                member.kill()
+            except psutil.NoSuchProcess:
+                pass
+        _, alive = psutil.wait_procs(family, timeout=10)
+        if alive:
+            raise TimeoutError("A worker did not stop in time.")
+        return {member.pid for member in family}
+    finally:
+        for member in family:
+            try:
+                if member.is_running():
+                    member.resume()
+            except psutil.Error:
+                pass
 
 
 def recorded_run(products: Path) -> dict[str, Any] | None:

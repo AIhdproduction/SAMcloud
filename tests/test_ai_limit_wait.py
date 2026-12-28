@@ -701,3 +701,36 @@ async def test_the_page_shows_the_wait_and_ends_it(tmp_path: Path, monkeypatch: 
         path.write_text(json.dumps({"run": "r", "waits": [], "waiting": None}), encoding="utf-8")
         await asyncio.sleep(2.5)
         await user.should_not_see(marker="limit-wait")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("processing, language", [(False, "en"), (True, "de")])
+async def test_home_follows_one_wait_with_or_without_processing(tmp_path, monkeypatch, processing, language):
+    from conftest import use_language
+    from test_scan_pages import _home, _open
+
+    use_language(monkeypatch, language)
+    project = _open(tmp_path, scan=False, workflow={"classification": "running"} if processing else {})
+    monkeypatch.setattr(home.state.projects, "projects_directory", tmp_path)
+    monkeypatch.setattr(home.state.processing, "is_running", lambda *_: processing)
+    monkeypatch.setattr(home, "_render_recent_projects", lambda: None)
+    job = project / "products" / "dxf" / "job_status.json"
+    job.parent.mkdir(parents=True, exist_ok=True)
+    job.write_text(json.dumps({"action": "run_all", "state": "running"}), encoding="utf-8")
+    entry = {"id": "review", "pid": os.getpid(), "pid_started_at": limit_wait._process_started(os.getpid()),
+             "since": time.time(), "resume_at": time.time() + HOUR}
+    path = project / "reports" / limit_wait.STATE
+    path.parent.mkdir(exist_ok=True)
+    async with _page_user("/", _home, project, monkeypatch) as user:
+        await user.should_not_see(marker="limit-wait")
+        path.write_text(json.dumps({"waiting": entry}), encoding="utf-8")
+        await asyncio.sleep(2.5)
+        clock = limit_wait.clock_text(entry["resume_at"])
+        assert clock in _element(user, "limit-wait").text
+        assert _element(user, "limit-wait-stop").enabled
+        assert _element(user, "home-dxf-step-status").text == home.t("ai_review.progress_waiting", time=clock)
+        path.write_text("{}", encoding="utf-8")
+        await asyncio.sleep(2.5)
+        await user.should_not_see(marker="limit-wait")
+        await user.should_not_see(marker="limit-wait-stop")
+        assert clock not in _element(user, "home-dxf-step-status").text

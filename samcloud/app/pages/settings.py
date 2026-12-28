@@ -445,7 +445,8 @@ def render() -> None:
                 label=t("settings.processing.control_points"),
                 value=control_points_mode,
             )
-            control_points.set_enabled(not acquisition_locked)
+            control_points.set_enabled(not acquisition_locked or bool(
+                project.get("processing", {}).get("progress", {}).get("restart")))
         with ui.card().classes("w-full") as storage_card:
             ui.label(t("settings.storage.title")).classes("text-lg font-medium")
             storage_switches = {
