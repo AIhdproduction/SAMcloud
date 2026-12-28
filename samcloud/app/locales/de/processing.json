@@ -1,5 +1,6 @@
 {
   "error": {
+    "nothing_to_continue": "Es gibt keinen unterbrochenen Lauf mit fertiger Punktwolke, der fortgesetzt werden kann",
     "job_running": "Für dieses Projekt läuft bereits eine Berechnung",
     "job_still_running": "Für dieses Projekt läuft noch eine Berechnung",
     "already_running": "Die Verarbeitung läuft für dieses Projekt bereits",

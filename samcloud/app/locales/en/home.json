@@ -21,6 +21,10 @@
   },
   "title_empty": "Ready for your next reconstruction?",
   "workspace": {
+    "continue_without_splat": "Continue without splat",
+    "continue_without_splat_tooltip": "Switches the Gaussian splat of this project off and goes on with the export. It can be switched on and computed again later.",
+    "continue_hint": "The last run was interrupted. The classified and filtered point cloud is finished and will not be computed again. Still to do: {steps}.",
+    "continue_finish": "the end of the run",
     "drop_title": "Drop drone images or a 360° source here",
     "drop_hint": "Create a project first, then select the image directory or panorama source.",
     "create_project": "Create project",
@@ -130,6 +134,7 @@
     "empty": "No saved projects yet. Create your first project to begin the workflow."
   },
   "notify": {
+    "continue_started": "Processing continues. The finished point cloud stays.",
     "processing_started": "Processing started. Keep SAMcloud open while COLMAP and the classification run.",
     "control_points_started": "Control-point georeferencing and processing started.",
     "reclassify_started": "Classification is being recomputed.",

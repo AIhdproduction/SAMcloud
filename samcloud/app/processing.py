@@ -18,6 +18,7 @@ from samcloud.acquisition.video import effective_image_directory
 from samcloud.app import splat_jobs
 from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import catalogue, t
+from samcloud.app.workflow_results import shown_workflow, stopped_after_cloud
 from samcloud.classification.custom import project_classes_path
 from samcloud.colmap.depth_prior import project_depth_model
 from samcloud.core.configuration import load_global_config
@@ -25,6 +26,7 @@ from samcloud.core.project_manager import apriltags_enabled
 from samcloud.core.storage import ensure_text_model, storage_settings
 from samcloud.engine.auto_dxf import auto_dxf_enabled
 from samcloud.core.outdated import is_outdated
+from samcloud.core.processes import record_run
 from samcloud.pointcloud.georeference import ensure_project_georeference
 from samcloud.scan_cad.project import is_combined as has_inside_and_outside
 
@@ -288,6 +290,7 @@ class ProcessingManager:
             project.setdefault("processing", {})["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
+        record_run(project_directory / "products", "splat", getattr(process, "pid", None))  # everything up to the exports is done
         with self._lock:
             self._jobs[project_directory] = process
         Thread(target=self._watch_export, args=(project_directory, process), daemon=True).start()
@@ -319,6 +322,39 @@ class ProcessingManager:
             project["processing"]["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
+        with self._lock:
+            self._jobs[project_directory] = process
+        Thread(target=self._watch_pipeline, args=(project_directory, "refine", process), daemon=True).start()
+
+    def continue_after_cloud(self, project_directory: Path, *, without_splat: bool = False) -> None:
+        """Continue a run that stopped after its cloud was finished: splat, then the exports. Nothing is classified again."""
+        from samcloud.splat.settings import write_splat_settings
+
+        project_directory = project_directory.resolve()
+        if self.is_running(project_directory):
+            raise ValueError(t("processing.error.already_running"))
+        splat_jobs.require_no_run(project_directory)
+        splat_jobs.require_idle()
+        if not stopped_after_cloud(project_directory):
+            raise ValueError(t("processing.error.nothing_to_continue"))
+        if without_splat:
+            write_splat_settings(project_directory, enabled=False)
+        project = self._state.projects.load(project_directory)
+        workflow = project["workflow"] = {**shown_workflow(project, project_directory), "refinement": "running"}
+        project.setdefault("processing", {}).update({
+            "last_error": "", "started_at": datetime.now(timezone.utc).isoformat(), "completed_at": "",
+            "progress": {"percent": 98, "stage": "Improving and filtering", "detail": ""},
+        })
+        self._state.projects.save(project_directory, project)
+        command = [*self._pipeline_command(project_directory, project, "none"), "--resume-classification"]
+        try:
+            process = self._launch(command, project_directory / "reports" / "pipeline.log", append=True)
+        except OSError as error:
+            workflow["refinement"] = "failed"
+            project["processing"]["last_error"] = str(error)
+            self._state.projects.save(project_directory, project)
+            raise
+        record_run(project_directory / "products", "splat", getattr(process, "pid", None))  # until it does so itself
         with self._lock:
             self._jobs[project_directory] = process
         Thread(target=self._watch_pipeline, args=(project_directory, "refine", process), daemon=True).start()
@@ -557,9 +593,10 @@ class ProcessingManager:
         return command
 
     @staticmethod
-    def _launch(command: list[str], log_path: Path) -> subprocess.Popen[str]:
+    def _launch(command: list[str], log_path: Path, *, append: bool = False) -> subprocess.Popen[str]:
+        """``append``: the run continues the one whose log lies there."""
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_file = log_path.open("w", encoding="utf-8")
+        log_file = log_path.open("a" if append else "w", encoding="utf-8")
         try:
             return subprocess.Popen(
                 command,

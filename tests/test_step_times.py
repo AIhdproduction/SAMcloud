@@ -318,6 +318,49 @@ def test_overview_and_protocol_show_the_same(tmp_path):
     assert next(step for step in data["steps"] if step["name"] == "Dense stereo")["seconds"] == 28870
 
 
+def test_the_protocol_names_the_drawings_of_a_scan(tmp_path):
+    """The job file holds only the last job; the hours of the others stood under "Other steps"."""
+    from samcloud.report.collect import collect_protocol_data
+
+    config = {"project": {"name": "x"}, "acquisition": {"type": "scan"}, "settings": {}}
+    (tmp_path / "project.samcloud.yml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    _metrics(tmp_path, "01T10", {"Scan import": 500, "Scan classification": 900, "DXF/IFC": 20000, "AI review": 725}, 22225)
+    (tmp_path / "reports/dxf_run_metrics.json").write_text(json.dumps(
+        {"status": "completed", "total_seconds": 30.0, "step_seconds": {"Export DXF": 10.0, "Export IFC": 20.0}}), encoding="utf-8")
+    shown = step_times.summary(tmp_path)
+    data = collect_protocol_data(tmp_path).sections["runtimes"].data
+    steps = {step["name"]: step["seconds"] for step in data["steps"]}
+    assert (steps["DXF/IFC"], steps["AI review"], steps["Other steps"]) == (20000, 725, 100)
+    assert data["total_seconds"] == shown["total_seconds"] == sum(steps.values()) == 22225
+    assert steps["DXF/IFC"] + steps["AI review"] == shown["groups"][DXF]
+
+
+@pytest.mark.parametrize("total, names", [(30.0, ["Export DXF", "Export IFC"]), (40.0, ["Export DXF", "Export IFC", "DXF/IFC"]), (100.0, ["DXF/IFC"])])
+def test_the_rows_of_the_drawings_add_up_to_their_time(tmp_path, total, names):
+    from samcloud.report.collect import collect_protocol_data
+
+    _metrics(tmp_path, "01T10", {"Sparse reconstruction": 500}, 500)
+    (tmp_path / "project.samcloud.yml").write_text(yaml.safe_dump({"project": {"name": "x"}, "settings": {}}), encoding="utf-8")
+    (tmp_path / "reports/dxf_run_metrics.json").write_text(json.dumps(
+        {"status": "completed", "total_seconds": total, "step_seconds": {"Export DXF": 10.0, "Export IFC": 20.0}}), encoding="utf-8")
+    data = collect_protocol_data(tmp_path).sections["runtimes"].data
+    assert [step["name"] for step in data["steps"]] == ["Sparse reconstruction", *names]
+    assert sum(step["seconds"] for step in data["steps"]) == data["total_seconds"] == 500 + total
+
+
+def test_a_run_behind_the_finished_cloud_keeps_every_earlier_time(tmp_path):
+    first = StepTimes(tmp_path, "1")
+    for name in ("Dense fusion", "SAM3 classification", "Indoor cleanup", "LAS export"):
+        first.record(name, 100)
+    first.finish_run(450)
+    second = _next(tmp_path, "2")
+    second.take_over_cloud()
+    second.record("LAS export", 7)
+    second.finish_run(10)
+    assert {name: entry["seconds"] for name, entry in second.stages.items()} == {
+        "Dense fusion": 100, "SAM3 classification": 100, "Indoor cleanup": 100, OTHER_PROCESSING: 53, "LAS export": 7}
+
+
 def test_the_run_report_feeds_the_record(tmp_path):
     summary = RunSummary(tmp_path / "products", {})
     summary.times = StepTimes(tmp_path, "1")

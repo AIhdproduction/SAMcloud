@@ -139,6 +139,12 @@ def load_splat_meta(project_dir: Path | str) -> dict[str, Any] | None:
     return {**meta, "outdated": bool(reason), "outdated_reason": reason}
 
 
+def stays(project_dir: Path | str, quality: str) -> bool:
+    """Whether a run on the same dense cloud keeps the splat (``--keep-current``), as far as its meta data tell."""
+    shown = load_splat_meta(project_dir)
+    return shown is not None and not shown["outdated_reason"] and quality in shown["files"]
+
+
 def note_outdated(project_dir: Path | str) -> None:
     """Keep the answer in the file: storage compaction can remove the cameras it is found with."""
     meta = load_splat_meta(project_dir)

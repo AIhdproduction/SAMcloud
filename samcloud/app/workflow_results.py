@@ -16,7 +16,7 @@ from typing import Any, Mapping
 
 from samcloud.acquisition.scan import is_scan
 from samcloud.core.outdated import is_outdated
-from samcloud.core.processes import pid_reused, recorded_run
+from samcloud.core.processes import RUN_RECORD, finished_cloud, pid_reused, recorded_run
 from samcloud.core.sparse_model import resolve_sparse_model
 from samcloud.engine.ply_io import _PLY_TYPES
 from samcloud.scan import status as scan_status
@@ -186,12 +186,49 @@ def _found(project: Mapping[str, Any], directory: Path) -> set[str]:
     return found
 
 
+def stopped_after_cloud(directory: Path | str) -> bool:
+    """Whether the last run stopped after its cloud was classified and filtered: it continues with the splat and the exports."""
+    products = Path(directory) / "products"
+    note = finished_cloud(products)
+    return note is not None and _complete(products / note["cloud"]) and run_alive(Path(directory)) is None
+
+
+def _without_dead_run(project: Mapping[str, Any], stored: dict[str, Any], directory: Path) -> dict[str, Any]:
+    """The stored steps of a run that is gone (crash, restart of the computer or of the app) but finished the cloud."""
+    working = [phase for phase in PHASE_ORDER if stored.get(phase) in _ACTIVE]
+    exporting = stored.get("export") == "running" and (directory / "products" / RUN_RECORD).is_file()  # the export left its record
+    if is_scan(project) or not (working or exporting):
+        return stored
+    if working and not stopped_after_cloud(directory):
+        # or it came to its end while nobody watched it
+        metrics = scan_status.read_json(directory / "reports" / "run_metrics.json")
+        started = _epoch((project.get("processing") or {}).get("started_at") or 0)
+        products = directory / "products"
+        if not (metrics.get("status") == "Completed" and 0 < started <= _epoch(metrics.get("finished_at"))
+                and _complete(products / "classified" / "classified.ply") and not is_outdated(products, "classified")):
+            return stored
+    if run_alive(directory) is not None:
+        return stored
+    shown = dict(stored)
+    if working:
+        report = scan_status.read_json(directory / "reports" / "control_points_report.json")
+        used = stored.get("control_points") in ("running", "completed") or (report.get("gate") or {}).get("passed") is True
+        shown.update(dict.fromkeys(("alignment", "dense_cloud", "classification", "refinement"), "completed"),
+                     control_points="completed" if used else "skipped")
+    if exporting:
+        shown["export"] = "not_started"
+    return shown
+
+
 def shown_workflow(project: Mapping[str, Any] | None, directory: Path | str | None) -> dict[str, Any]:
     """The stored workflow; a step that is ``not_started`` there but has a valid result is ``completed``.
 
-    What the app stored has priority: from the first step on that runs, waits or failed, nothing is derived.
+    What the app stored has priority: from the first step on that runs, waits or failed, nothing is derived. Only the steps
+    of a run that is gone and had finished its cloud are not left as running or failed.
     """
     stored = dict((project or {}).get("workflow") or {})
+    if directory is not None:
+        stored = _without_dead_run(project or {}, stored, Path(directory))
     phases = [phase for phase in PHASE_ORDER if phase in stored]
     busy = next((index for index, phase in enumerate(phases) if stored[phase] in _ACTIVE), len(phases))
     open_steps = {phase for phase in phases[:busy] if stored[phase] == "not_started"}

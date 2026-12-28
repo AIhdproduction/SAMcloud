@@ -146,6 +146,11 @@ everything. Files that the splat step did not write itself, and links, are never
 The mirror masks of the classification stay in `products/dense/sam_mirror` until the splat step has copied the ones it needs
 to `work/mirrors`; the pipeline removes them after the step, also when it failed.
 
+If the run stops during the splat or later (crash, restart of the computer), the finished cloud is not computed again: the
+overview shows **Continue processing**, which goes on with the splat, the exports and the DXF/IFC, and **Continue without splat**,
+which switches the splat off first. On the command line `--resume-classification` does the same (`products/finished_cloud.json`
+notes the state); `--reclassify` classifies again.
+
 A splat belongs to one dense reconstruction; new classes or filters do not make it outdated. After a new one `load_splat_meta` and `load_splat_status` return
 `outdated: true`: its coordinates no longer fit the point cloud, so it can still be looked at but is not the current
 result. A replaced photo (for example a person made unrecognisable) is found by the next run, which then trains again

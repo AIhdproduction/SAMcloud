@@ -359,6 +359,7 @@ class ProgressEstimator:
     _loops: bool = field(init=False, default=False)
     earlier: dict[str, float | None] = field(init=False, default_factory=dict)  # seconds of parts an earlier run finished; None = unknown
     _classified: tuple[int, int] = field(init=False, default=(1, 0))  # pass and photo
+    _floor: float = field(init=False, default=0.0)  # percentage already shown when a stage came that was not planned
 
     def __post_init__(self) -> None:
         self.stages = [_Stage(name, float(units)) for name, units in self.plan]
@@ -371,11 +372,16 @@ class ProgressEstimator:
     def current(self) -> _Stage | None:
         return next((stage for stage in self.stages if stage.status == "running"), None)
 
+    def planned(self, name: str) -> bool:
+        return self._find(name) is not None
+
     def start_stage(self, name: str, units: float | None = None) -> None:
+        stage = self._find(name)
+        if stage is None:
+            self._floor = self.snapshot()["percent"]
         running = self.current
         if running is not None and running.name != name:
             self.finish_stage()
-        stage = self._find(name)
         if stage is None:
             stage = _Stage(name, float(units or 1.0))
             self.stages.append(stage)
@@ -546,7 +552,7 @@ class ProgressEstimator:
             "stage_percent": round(100.0 * stage.done_fraction, 1) if stage else 100.0,
             "stage_eta_seconds": round(stage_eta, 1) if stage_eta is not None else None,
             "eta_seconds": round(eta, 1),
-            "percent": round(100.0 * done_seconds / total, 1) if total > 0 else 100.0,
+            "percent": max(self._floor, round(100.0 * done_seconds / total, 1)) if total > 0 else 100.0,
             "speed_factor": round(factor, 3),
             "export_seconds": export,
             "stages": [

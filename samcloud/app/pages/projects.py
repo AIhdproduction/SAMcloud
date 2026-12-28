@@ -61,6 +61,7 @@ from samcloud.core.project_manager import PROJECT_FILENAME, default_apriltags
 from samcloud.core.storage import DEFAULT_STORAGE
 from samcloud.share.job import delete_all_shares, online_shares, share_running
 from samcloud.share.ui import _format_date as format_share_date
+from samcloud.app.workflow_results import shown_workflow
 from samcloud.splat.licence import licence_status
 from samcloud.splat.settings import DEFAULT_QUALITY, DEFAULT_TRAINER, write_splat_settings
 
@@ -1108,7 +1109,7 @@ def _project_is_processing(project_directory: Path) -> bool:
     project = state.projects.load(project_directory)
     return any(
         status in {"running", "queued"}
-        for status in project.get("workflow", {}).values()
+        for status in shown_workflow(project, project_directory).values()
         if isinstance(status, str)
     )
 
