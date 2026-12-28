@@ -471,6 +471,11 @@ def _change_error(error: Exception) -> str:
     return _history_message(error) if getattr(error, "key", "") else t("assistant.agent.unexpected", detail=type(error).__name__)
 
 
+def _pick_error(error: Exception) -> str:
+    """Why a click selected nothing, e.g. in a page that still shows a storey detected again since."""
+    return _history_message(error) if getattr(error, "key", "") else t("assistant.panel.pick_failed")
+
+
 def _history_item(change: dict[str, Any]) -> str:
     """'Door O001 (changed)' for one change of an edit in the change list; outdoor elements with their short label and the
     changed values ('Tree B9 (changed): Height 5.80 → 7.80 m')."""
@@ -817,7 +822,7 @@ class AssistantPanel:
             selection = self.service.hit_test(x, y)
         except Exception as error:  # noqa: BLE001 - a broken plan or a bad event never breaks the page
             LOGGER.warning("assistant panel: 2D pick failed (%s)", type(error).__name__)
-            ui.notify(t("assistant.panel.pick_failed"), type="warning")
+            ui.notify(_pick_error(error), type="warning")
             return
         self.apply_pick(selection, bool(args.get("ctrl")))
 
@@ -835,7 +840,7 @@ class AssistantPanel:
             LOGGER.warning(
                 "assistant panel: preview pick failed (%s)", type(error).__name__
             )
-            ui.notify(t("assistant.panel.pick_failed"), type="warning")
+            ui.notify(_pick_error(error), type="warning")
             return
         self.apply_pick(selection, bool(ctrl))
 
@@ -863,7 +868,7 @@ class AssistantPanel:
             )
         except Exception as error:  # noqa: BLE001
             LOGGER.warning("assistant panel: 3D pick failed (%s)", type(error).__name__)
-            ui.notify(t("assistant.panel.pick_failed"), type="warning")
+            ui.notify(_pick_error(error), type="warning")
             return
         if selection.get("type") == "unknown":
             # neither a plan element nor a point: a plain click clears the selection and its highlight (like a click

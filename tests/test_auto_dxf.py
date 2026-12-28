@@ -802,8 +802,12 @@ def test_the_page_refreshes_stale_storeys_by_the_same_rule(tmp_path: Path, monke
     before = state.to_dict()
     refresh(project, cloud, "level_2")
     assert load_state(project).to_dict() == before
+    # a storey found below the others moves no id: the chosen one is still the same
+    project, cloud = _detector_project(tmp_path / "below", monkeypatch, [(-3.0, -0.6), (0.0, 2.4), (3.0, 5.4)])
+    refresh(project, cloud, "level_2")
+    assert [(level["id"], level["floor_z"]) for level in load_state(project).levels] == [("level_3", -3.0), ("level_1", 0.0), ("level_2", 3.0)]
     # the id names another storey afterwards: the user chooses again
-    project, cloud = _detector_project(tmp_path / "b", monkeypatch, [(-3.0, -0.6), (0.0, 2.4), (3.0, 5.4)])
+    project, cloud = _detector_project(tmp_path / "b", monkeypatch, [(0.0, 2.4), (6.0, 8.4)])
     with pytest.raises(ValueError, match="choose the storey"):
         refresh(project, cloud, "level_2")
     # a failed detection keeps the stored storeys usable

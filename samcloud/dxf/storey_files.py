@@ -8,7 +8,11 @@ model and protocol again from the finished plans with their accepted AI edits.  
     python -m samcloud.dxf.storey_files --project <project directory> [--dry-run]
     python -m samcloud.dxf.storey_files --project <project directory> --undo <folder the first call printed>
 
-Nothing is deleted: everything goes to ``products/outdated_storeys/<time>``, with a copy of what is written again."""
+Files open in another program are found before anything is changed.  A call that was stopped in the middle is put back by the
+next one, or by the next DXF/IFC job (:func:`repair_storeys`).
+
+Nothing is deleted: everything goes to ``products/outdated_storeys/<time>``, with a copy of what is written again.  A new
+detection also leaves the storeys it replaced there (``storeys.json``: names, heights and selection of the user)."""
 
 from __future__ import annotations
 
@@ -21,32 +25,49 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Iterable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from samcloud.dxf.state import LEVELS_USER, DxfProjectState, load_state, save_state
+from samcloud.dxf.state import LEVELS_DETECTED, LEVELS_USER, DxfProjectState, load_state, save_state
 from samcloud.dxf.writer import sanitize_dxf_name
 
 LOGGER = logging.getLogger("samcloud.dxf.jobs")
 JOURNAL = "journal.json"
+STOREYS = "storeys.json"
 PRODUCTS = ("dxf", "bim", "ortho")
 REPORT_LISTS = ("levels", "ai_review", "failed_levels", "levels_updated", "ai_review_incomplete")
 
 
-def keep_storey_ids(before: list[dict[str, Any]], found: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """``found`` with the ids of ``before`` when the detection only drops storeys, else None.
+def keep_storey_ids(before: list[dict[str, Any]], found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``found`` with the ids of ``before`` where it is the same storey: the one at the same place, however many there are.
 
-    Plans, orthophotos and AI edits are filed under the id and measured from floor and ceiling: a storey that is the same
-    keeps them when a storey below it disappears.  The names are those of the new detection."""
-    from samcloud.dxf.jobs import _same_height
+    Plans, orthophotos and AI edits are filed under the id and measured from floor and ceiling: a storey keeps them when one
+    below it disappears or appears.  One with the same floor and ceiling also keeps its heights and selection; the names are
+    those of the new detection.  A storey that was not there gets an id no kept one has."""
+    from samcloud.dxf.jobs import LEVEL_RENUMBERED_M, _same_height
 
+    distances = sorted((abs(float(old["floor_z"]) - float(level["floor_z"])), place, index)
+                       for place, level in enumerate(found) for index, old in enumerate(before))
+    same: dict[int, int] = {}
+    for distance, place, index in distances:
+        if distance <= LEVEL_RENUMBERED_M and place not in same and index not in same.values():
+            same[place] = index
+    taken, known = {str(before[index]["id"]) for index in same.values()}, {str(level["id"]) for level in before}
     result: list[dict[str, Any]] = []
-    for level in found:
-        same = [old for old in before if all(_same_height(old.get(key), level.get(key)) for key in ("floor_z", "ceiling_z"))]
-        if len(same) != 1 or any(same[0]["id"] == other["id"] for other in result):
-            return None
-        result.append({**same[0], "name": level["name"]})
-    return result if result and len(result) < len(before) else None
+    for place, level in enumerate(found):
+        old = before[same[place]] if place in same else None
+        if old is None:
+            free = (f"level_{number}" for number in range(1, 10_000) if f"level_{number}" not in known | taken)
+            level = {**level, "id": level["id"] if str(level["id"]) not in taken else next(free)}
+            taken.add(str(level["id"]))
+        elif all(_same_height(old.get(key), level.get(key)) for key in ("floor_z", "ceiling_z")):
+            level = {**level, **old, "name": level["name"]}
+        else:
+            level = {**level, "id": old["id"]}
+        result.append(level)
+    return result
 
 
 def _changes(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> tuple[set[str], set[str]]:
@@ -79,33 +100,199 @@ def _exports(project: Path, names: set[str]) -> list[Path]:
 
 
 def _report_files(project: Path, level: str) -> list[Path]:
-    """What the AI steps reported on one storey: ``reports/ai_<kind>_<id>.json`` and ``reports/ai_<kind>/<id>``."""
+    """What the AI steps reported on one storey: ``reports/ai_<kind>_<id>.json``, ``photo_agreement_<id>.json`` and ``reports/ai_<kind>/<id>``."""
     reports = project / "reports"
-    return [*sorted(reports.glob(f"ai_*_{level}.json")), *(path for path in sorted(reports.glob(f"ai_*/{level}*")) if path.name.split(".")[0] == level)]
+    return [*sorted(reports.glob(f"ai_*_{level}.json")), *reports.glob(f"photo_agreement_{level}.json"), *(path for path in sorted(reports.glob(f"ai_*/{level}*")) if path.name.split(".")[0] == level)]
+
+
+def _new_folder(project: Path) -> Path:
+    folder = project / "products" / "outdated_storeys" / time.strftime("%Y%m%d_%H%M%S")
+    names = [folder, *(folder.with_name(f"{folder.name}_{number}") for number in range(2, 1000))]
+    return next(path for path in names if not path.exists())  # two detections within one second
+
+
+def latest_folder(project: Path | str) -> str | None:
+    """The newest folder of storeys put aside, relative to the project; the page tells the user when there is a new one."""
+    folders = [path for path in (Path(project) / "products" / "outdated_storeys").glob("*") if path.is_dir()]
+    return max(folders, key=lambda path: path.stat().st_ctime_ns).relative_to(project).as_posix() if folders else None
+
+
+class NotPossible(RuntimeError):
+    """The command cannot help this project; nothing was changed."""
+
+
+class FilesInUse(NotPossible):
+    """Files to move are open in another program; nothing was changed."""
+
+    def __init__(self, project: Path, files: list[Path]) -> None:
+        from samcloud.app.i18n import t
+
+        names = [path.relative_to(project).as_posix() for path in files]
+        super().__init__(t("dxf.compute.files_in_use", files=", ".join(names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "")))
+
+
+def _blocked(path: Path, *, inside: bool = False) -> bool:
+    """Whether Windows refuses to move ``path``: it is open, or for a folder ``inside`` a moved one, it is in use at all."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    name, folder = os.path.abspath(path), path.is_dir()
+    name = name if len(name) < 240 or name.startswith("\\\\") else "\\\\?\\" + name
+    delete, share_all, open_existing, backup_semantics = 0x00010000, 7, 3, 0x02000000
+    handle = kernel32.CreateFileW(name, delete, share_all if folder and not inside else 0, None, open_existing, backup_semantics if folder else 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        return ctypes.get_last_error() not in (2, 3)  # gone since: nothing to move
+    kernel32.CloseHandle(handle)
+    return False
+
+
+def files_in_use(paths: Iterable[Path]) -> list[Path]:
+    """The files and folders of ``paths`` (with all they contain) that cannot be moved or replaced now.  A short look of the
+    app or a virus scanner is waited for.  Only Windows refuses to move open files."""
+    if sys.platform != "win32":
+        return []
+    items = {path: False for path in paths if path.exists()}
+    for path in list(items):
+        if path.is_dir():
+            items.update({child: True for child in path.rglob("*")})
+    for attempt in range(6):
+        items = {path: inside for path, inside in items.items() if _blocked(path, inside=inside)}
+        if not items:
+            break
+        time.sleep(0.25 if attempt < 5 else 0.0)
+    return sorted(items)
+
+
+def refuse_files_in_use(project: Path, paths: Iterable[Path]) -> None:
+    if blocked := files_in_use(paths):
+        raise FilesInUse(project, blocked)
+
+
+def _started() -> dict[str, Any]:
+    """What a journal holds until :func:`_finish`: which process works on it."""
+    return {"finished": False, "pid": os.getpid(), "started": datetime.now(timezone.utc).isoformat()}
+
+
+def _finish(journal: Path) -> None:
+    _write(journal, json.dumps({**_read(journal), "finished": datetime.now(timezone.utc).isoformat()}, indent=2, ensure_ascii=False))
+
+
+def _unfinished(project: Path) -> list[Path]:
+    """Journals of a change of storeys that was stopped in the middle; :class:`NotPossible` while one is still at work."""
+    from samcloud.core.processes import pid_reused
+    from samcloud.dxf.job_runner import is_process_alive
+
+    found = []
+    for journal in sorted(path for name in (JOURNAL, STOREYS) for path in (project / "products" / "outdated_storeys").glob(f"*/{name}")):
+        data = _read(journal)
+        if data.get("finished") is not False:
+            continue
+        pid = data.get("pid")
+        if isinstance(pid, int) and pid != os.getpid() and is_process_alive(pid) and not pid_reused(pid, data.get("started")):
+            raise NotPossible(f"the storeys are being changed by another process ({pid})")
+        found.append(journal)
+    return found
+
+
+def repair_storeys(project: Path | str) -> list[str]:
+    """Bring a change of storeys that was stopped in the middle (crash, power cut, a file that was open) to an end, before
+    anything is calculated again: the command is undone, the files a new detection had left over are moved.  Returns the folders."""
+    from samcloud.scan_cad.project import is_scan_project
+
+    project = Path(project).resolve()
+    repaired = []
+    for journal in _unfinished(project):
+        LOGGER.warning(f"A change of the storeys was not finished ({journal.parent}); it is brought to an end first.")
+        if journal.name == JOURNAL:
+            undo(project, journal.parent, running=True)
+        else:
+            data, places = _read(journal), lambda levels: [(level["id"], level.get("name"), level["floor_z"]) for level in levels]
+            before, after = data["levels"], data["after"]
+            if not is_scan_project(project) and places(load_state(project).levels) != places(before):  # else it stopped before they were stored
+                refuse_files_in_use(project, _affected(project, before, after))
+                set_storeys_aside(project, before, after, journal.parent)
+            _finish(journal)
+        repaired.append(str(journal.parent))
+    return repaired
+
+
+def keep_replaced_storeys(project: Path | str, before: list[dict[str, Any]], levels_meta: dict[str, Any] | None, after: list[dict[str, Any]]) -> Path | None:
+    """Write down the storeys a new detection replaces, before it does: every time, unlike ``state.previous_levels``, which
+    holds only the last ones.  Returns the folder; None when the same detected storeys are found again.
+
+    Raises :class:`FilesInUse` when a file to put aside is open in another program: the stored storeys then stay as they are."""
+    gone, names = _changes(before, after)
+    if not before or not (gone or names or (levels_meta or {}).get("source") != LEVELS_DETECTED):
+        return None
+    project = Path(project)
+    refuse_files_in_use(project, _affected(project, before, after))
+    folder = _new_folder(project)
+    folder.mkdir(parents=True)
+    _write(folder / STOREYS, json.dumps({"levels": before, "levels_meta": levels_meta, "after": after, **_started()}, indent=2, ensure_ascii=False))
+    return folder
+
+
+def finish_replaced_storeys(folder: Path) -> None:
+    """All files of the storeys written down in ``folder`` are aside; without this :func:`repair_storeys` moves the rest."""
+    _finish(folder / STOREYS)
+
+
+def _moves(project: Path, before: list[dict[str, Any]], after: list[dict[str, Any]]) -> tuple[list[Path], list[Path]]:
+    """(files and folders of the storeys that are gone, exports under a name that is gone)."""
+    gone, names = _changes(before, after)
+    return [path for level in sorted(gone) for path in (*(project / "products" / kind / level for kind in PRODUCTS), *_report_files(project, level))
+            if path.exists()], _exports(project, names)
+
+
+def _affected(project: Path, before: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[Path]:
+    """Everything a new detection moves or writes again."""
+    moves, exports = _moves(project, before, after)
+    if not moves and not exports:
+        return []
+    records = [project / "reports" / name for name in ("ai_review_stamp.json", "auto_dxf.json", "dxf_run_metrics.json")]
+    return [*moves, *exports, *(project / "products" / "assistant" / level for level in _changes(before, after)[0]), *records,
+            project / "products" / "dxf" / "export" / "last_export.json", project / "products" / "dxf" / "state.json"]
 
 
 def set_storeys_aside(project: Path | str, before: list[dict[str, Any]], after: list[dict[str, Any]], target: Path | None = None) -> Path | None:
     """Move the files of the storeys of ``before`` that are gone in ``after`` to ``products/outdated_storeys/<time>`` and take
-    them out of the reports; exports under the old name of a renamed storey go too.  Returns the folder, None without any file.
+    them out of the reports (which are copied to ``records`` there first); exports under the old name of a renamed storey go too.
+    Returns the folder, None without any file.  A file that cannot be moved does not stop the others; OSError names them.
 
     The edits, requests and chat of such a storey are moved by :func:`samcloud.assistant.storeys.save_storeys`."""
     from samcloud.dxf.jobs import replace_with_retry
 
     project = Path(project)
-    gone, names = _changes(before, after)
-    exports = _exports(project, names)
-    moves = [path for level in sorted(gone) for path in (*(project / "products" / kind / level for kind in PRODUCTS), *_report_files(project, level)) if path.exists()]
-    target = target or project / "products" / "outdated_storeys" / time.strftime("%Y%m%d_%H%M%S")
+    moves, exports = _moves(project, before, after)
+    target = target or _new_folder(project)
+    failed = []
     for path in [*moves, *exports]:
         place = target / path.relative_to(project)
         place.parent.mkdir(parents=True, exist_ok=True)
-        replace_with_retry(path, place)
-    _clean_records(project, gone, {path.name for path in exports})
+        if place.exists():
+            place = place.with_name(f"{time.time_ns()}_{place.name}")
+        try:
+            replace_with_retry(path, place)
+        except OSError as error:
+            failed.append(f"{path.relative_to(project).as_posix()} ({error.strerror or error})")
+    _clean_records(project, _changes(before, after)[0], {path.name for path in exports}, target / "records")
+    if failed:
+        raise OSError(", ".join(failed))
     return target if moves or exports else None
 
 
-def _clean_records(project: Path, gone: set[str], files: set[str]) -> None:
-    """Take storeys and exported files out of the records that cover several of them."""
+def _clean_records(project: Path, gone: set[str], files: set[str], copies: Path) -> None:
+    """Take storeys and exported files out of the records that cover several of them; ``copies`` gets the records as they were."""
+    def rewrite(path: Path, data: dict[str, Any]) -> None:
+        copies.mkdir(parents=True, exist_ok=True)
+        if not (copies / path.name).exists():
+            shutil.copy2(path, copies / path.name)
+        _write(path, json.dumps(data, indent=2))
+
     def of_gone(item: Any) -> bool:
         return str(item.get("level") if isinstance(item, dict) else item) in gone
 
@@ -119,12 +306,12 @@ def _clean_records(project: Path, gone: set[str], files: set[str]) -> None:
             if key in manifest:
                 cleaned[key] = [item for item in manifest[key] if not of_gone(item)]
         if cleaned != manifest:
-            _write(manifest_path, json.dumps(cleaned, indent=2))
+            rewrite(manifest_path, cleaned)
 
     reports = project / "reports"
     stamps = _read(reports / "ai_review_stamp.json")
     if gone & set(stamps):
-        _write(reports / "ai_review_stamp.json", json.dumps({key: value for key, value in stamps.items() if key not in gone}, indent=2))
+        rewrite(reports / "ai_review_stamp.json", {key: value for key, value in stamps.items() if key not in gone})
     for name in ("auto_dxf.json", "dxf_run_metrics.json"):
         data = _read(reports / name)
         if not data:
@@ -136,7 +323,7 @@ def _clean_records(project: Path, gone: set[str], files: set[str]) -> None:
         if "ai_review_lines" in data:
             cleaned["ai_review_lines"] = [str(item["line"]) for item in cleaned.get("ai_review") or [] if isinstance(item, dict) and item.get("line")]
         if cleaned != data:
-            _write(reports / name, json.dumps(cleaned, indent=2))
+            rewrite(reports / name, cleaned)
             if "ai_review_lines" in data:
                 from samcloud.dxf.ai_review import record_in_run_summary
 
@@ -146,8 +333,8 @@ def _clean_records(project: Path, gone: set[str], files: set[str]) -> None:
 # ------------------------------------------------------------------------------------------------------------ finished projects
 
 
-class NotPossible(RuntimeError):
-    """The command cannot help this project; nothing was changed."""
+class UndoIncomplete(RuntimeError):
+    """Some files could not be put back; everything else was, and the backup is complete."""
 
 
 def _busy(project: Path) -> str | None:
@@ -162,8 +349,8 @@ def _busy(project: Path) -> str | None:
 
 
 def planned_storeys(project: Path, state: DxfProjectState, las: Path) -> list[dict[str, Any]] | None:
-    """The stored storeys without those the present detection drops, renamed; None when it finds the stored ones."""
-    from samcloud.dxf.jobs import _detect_state_levels, _local_cameras, _read_analysis_preview, preview_status
+    """The stored storeys without those the present detection drops, renamed; None when it drops none."""
+    from samcloud.dxf.jobs import _detect_state_levels, _local_cameras, _read_analysis_preview, _same_height, preview_status
     from samcloud.scan_cad.project import is_combined, is_scan_project
 
     if is_scan_project(project) or is_combined(project):
@@ -174,19 +361,20 @@ def planned_storeys(project: Path, state: DxfProjectState, las: Path) -> list[di
         raise NotPossible("the point cloud changed since the storeys were detected; run the DXF/IFC export again")
     xyz, classes = _read_analysis_preview(project / "products" / "dxf" / "preview.npz", float(state.scale.get("factor", 1.0)), LOGGER)
     found = _detect_state_levels(state, xyz, classes, cameras=_local_cameras(project, state))
-    kept = keep_storey_ids(state.levels, found)
-    if kept is None and [(level["floor_z"], level["ceiling_z"]) for level in found] != [(level["floor_z"], level["ceiling_z"]) for level in state.levels]:
+    kept, stored = keep_storey_ids(state.levels, found), {str(level["id"]): level for level in state.levels}
+    if not found or not all(str(level["id"]) in stored and all(_same_height(level.get(key), stored[str(level["id"])].get(key)) for key in ("floor_z", "ceiling_z"))
+                            for level in kept):
         raise NotPossible("the detection finds other storeys, not only fewer; run the DXF/IFC export again")
-    return kept
+    return kept if len(kept) < len(state.levels) else None
 
 
 def _backup_sources(project: Path) -> list[Path]:
     """Everything the command writes or moves, without the large files that are only moved."""
     products, reports = project / "products", project / "reports"
-    dxf = [path for path in (products / "dxf").iterdir() if path.name not in ("job.log", "preview.npz")]
+    dxf = [path for path in (products / "dxf").iterdir() if path.name not in ("job.log", "job_status.json", "cancel.flag", "preview.npz")]
     bim = [path for path in (products / "bim").iterdir() if path.name != "openings_cache"] if (products / "bim").is_dir() else []
     ortho = [path for path in (products / "ortho").glob("*/*") if path.suffix in (".json", ".txt")]
-    records = [path for name in ("ai_*", "auto_dxf.json", "dxf_run_metrics.json", "run_summary*.txt", "protocol_*") for path in reports.glob(name)]
+    records = [path for name in ("ai_*", "photo_agreement_*.json", "auto_dxf.json", "dxf_run_metrics.json", "run_summary*.txt", "protocol_*") for path in reports.glob(name)]
     return [*dxf, *bim, *ortho, *records, *([products / "assistant"] if (products / "assistant").is_dir() else [])]
 
 
@@ -199,35 +387,68 @@ def _back_up(project: Path, target: Path) -> None:
             shutil.copytree(source, copy, copy_function=shutil.copy2)
         else:
             shutil.copy2(source, copy)
-    _write(target / JOURNAL, json.dumps({"project": project.name, "copied": sources}, indent=2))
+    _write(target / JOURNAL, json.dumps({"project": project.name, "copied": sources, **_started()}, indent=2))
 
 
-def undo(project: Path | str, target: Path | str) -> None:
-    """Put the project back as it was before the command; what the command wrote is kept in ``<target>/undone_<time>``."""
+def _move_all(source: Path, place: Path) -> None:
+    """Move a file or folder; when something in a folder is in use, everything else of it (what stays is written over or
+    named by :func:`_put_back`)."""
     from samcloud.dxf.jobs import replace_with_retry
 
+    try:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        replace_with_retry(source, place)
+    except OSError:
+        if source.is_dir():
+            for child in sorted(source.iterdir()):
+                _move_all(child, place / child.name)
+
+
+def _put_back(source: Path, place: Path) -> list[Path]:
+    """Copy a file or folder of the backup to its place; returns the files that could not be written."""
+    failed: list[Path] = []
+    if source.is_dir():
+        place.mkdir(parents=True, exist_ok=True)
+        for child in sorted(source.iterdir()):
+            failed += _put_back(child, place / child.name)
+        return failed
+    try:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        if not place.is_file() or place.read_bytes() != source.read_bytes():
+            shutil.copy2(source, place)
+    except OSError:
+        failed.append(place)
+    return failed
+
+
+def undo(project: Path | str, target: Path | str, *, running: bool = False) -> None:
+    """Put the project back as it was before the command; what the command wrote is kept in ``<target>/undone_<time>``.
+
+    A file that is in use does not stop the others: :class:`UndoIncomplete` names it and the folder, and the next call goes on.
+    ``running``: called by the job that is running."""
     project, target = Path(project).resolve(), Path(target).resolve()
     copied = _read(target / JOURNAL).get("copied")
     if not isinstance(copied, list) or project / "products" / "outdated_storeys" != target.parent:
         raise NotPossible(f"{target} is no backup of this project")
-    if reason := _busy(project):
+    if not running and (reason := _busy(project)):
         raise NotPossible(reason)
+    _write(target / JOURNAL, json.dumps({**_read(target / JOURNAL), **_started()}, indent=2))
     undone = target / f"undone_{time.time_ns()}"
     for path in _backup_sources(project):
-        place = undone / path.relative_to(project)
-        place.parent.mkdir(parents=True, exist_ok=True)
-        replace_with_retry(path, place)
+        _move_all(path, undone / path.relative_to(project))
+    failed: list[Path] = []
     for path in sorted((target / "products" / "ortho").glob("*")):  # moved, not copied: large
         place = project / "products" / "ortho" / path.name
-        if not place.exists():
-            replace_with_retry(path, place)
+        _move_all(path, place)
+        failed += [path] if path.is_file() or any(child.is_file() for child in path.rglob("*")) else []
     for name in copied:
-        source, place = target / "before" / name, project / name
-        place.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, place, dirs_exist_ok=True)
-        else:
-            shutil.copy2(source, place)
+        failed += _put_back(target / "before" / name, project / name)
+    failed += [path for source in _backup_sources(project) for path in (source.rglob("*") if source.is_dir() else [source])
+               if path.is_file() and not (target / "before" / path.relative_to(project)).exists()]  # written by the command, not moved
+    if failed:
+        raise UndoIncomplete(f"in use and not put back: {', '.join(str(path) for path in failed)}. Close them and run the command with --undo {target}; "
+                             "that folder holds all files as they were.")
+    _finish(target / JOURNAL)
 
 
 def _edit_text(path: Path, change: Any) -> None:
@@ -302,13 +523,18 @@ def drop_storeys(project: Path | str, *, dry_run: bool = False) -> dict[str, Any
     from samcloud.dxf.state import mark_levels_detected
 
     project = Path(project).resolve()
+    if reason := _busy(project):
+        raise NotPossible(reason)
+    if dry_run and (unfinished := _unfinished(project)):
+        return {"status": "unfinished", "backup": [str(path.parent) for path in unfinished], "next": "without --dry-run this is put in order first"}
+    repaired = repair_storeys(project)
     controller = DxfPageController(project)
     state, las = controller.state, controller.las_path
     if las is None or not state.levels or controller.mode != "indoor":
         raise NotPossible("no storeys are stored")
     kept = planned_storeys(project, state, Path(las))
     if kept is None:
-        return {"status": "nothing to do", "storeys": [level["name"] for level in state.levels]}
+        return {"status": "nothing to do", **({"repaired": repaired} if repaired else {}), "storeys": [level["name"] for level in state.levels]}
     before = [dict(level) for level in state.levels]
     old = {str(level["id"]): level for level in before}
     gone = [level for level in before if level["id"] not in {item["id"] for item in kept}]
@@ -321,10 +547,13 @@ def drop_storeys(project: Path | str, *, dry_run: bool = False) -> dict[str, Any
         raise NotPossible(f"storey {', '.join(missing)} has no finished plan yet")
     if reason := _busy(project):
         raise NotPossible(reason)
+    if repaired:
+        result["repaired"] = repaired
+    refuse_files_in_use(project, [*_backup_sources(project), *(project / "products" / kind / str(level["id"]) for level in gone for kind in PRODUCTS)])
     if dry_run:
         return result
 
-    target = project / "products" / "outdated_storeys" / time.strftime("%Y%m%d_%H%M%S")
+    target = _new_folder(project)
     _back_up(project, target)
     result["backup"] = str(target)
     try:
@@ -356,8 +585,10 @@ def drop_storeys(project: Path | str, *, dry_run: bool = False) -> dict[str, Any
         if not renamed:
             export_building_ifc(project)
         _check(project, kept, gone)
-    except BaseException:
-        LOGGER.error("The storeys could not be dropped; the project is put back as it was.")
+        _finish(target / JOURNAL)
+    except BaseException as error:
+        LOGGER.error(f"The storeys could not be dropped; the project is put back as it was. Backup: {target}")
+        error.add_note(f"Backup: {target}")
         undo(project, target)
         raise
     try:
@@ -397,8 +628,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = drop_storeys(args.project, dry_run=args.dry_run)
     except NotPossible as error:
-        print(json.dumps({"status": "not possible", "reason": str(error)}, indent=2))
+        print(json.dumps({"status": "not possible", "reason": str(error)}, indent=2, ensure_ascii=False))
         return 2
+    except UndoIncomplete as error:
+        print(json.dumps({"status": "not put back completely", "reason": str(error)}, indent=2, ensure_ascii=False))
+        return 1
+    except Exception as error:  # noqa: BLE001 - the project is as it was; the note names the backup
+        LOGGER.exception("failed")
+        print(json.dumps({"status": "failed, the project is as it was", "reason": f"{type(error).__name__}: {error}",
+                          "notes": getattr(error, "__notes__", [])}, indent=2, ensure_ascii=False))
+        return 1
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 

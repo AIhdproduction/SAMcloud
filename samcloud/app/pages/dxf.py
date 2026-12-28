@@ -62,6 +62,7 @@ from samcloud.app.state import state
 from samcloud.bim import ui_data as bim_ui_data
 from samcloud.drone import dxf_preview, env_job
 from samcloud.dxf.job_runner import DxfJobRunner
+from samcloud.dxf.storey_files import latest_folder
 
 LOGGER = logging.getLogger(__name__)
 
@@ -621,6 +622,7 @@ class DxfPage:
         self.shared.running = self.shared.running or export_queue.is_running(controller)
         self.seen_runs = self.shared.runs
         self.seen_aside = (self.controller.state.levels_meta or {}).get("set_aside")
+        self.seen_kept = latest_folder(controller.project_dir)
         self.job_buttons: list[tuple[ui.button, bool]] = []
         targets = controller.review_targets()
         self.review_level: str | None = targets[0] if targets else None
@@ -1199,6 +1201,9 @@ class DxfPage:
         self.notify_finished_run()
         if self.seen_aside and self.seen_aside != known:
             self.notify_storeys_set_aside(self.seen_aside)
+        kept, self.seen_kept = self.seen_kept, latest_folder(self.controller.project_dir)
+        if self.seen_kept and self.seen_kept != kept:
+            ui.notify(t("dxf.compute.storeys_kept", folder=self.seen_kept), type="info", timeout=0, close_button=True)
         if self.shared.job is not None:
             # the next assistant export step runs: rebuild the viewers once after the last step
             self.reload_viewers()
