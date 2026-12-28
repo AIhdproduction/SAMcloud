@@ -103,7 +103,7 @@ from samcloud.scan_cad.terraces import add_terraces
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
-from samcloud.ortho.vector.measured_lines import MeasuredLineSettings, add_measured_lines, drop_pieces_behind
+from samcloud.ortho.vector.measured_lines import MeasuredLineSettings, add_measured_lines, drop_pieces_behind, windows_across_lines
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
 from samcloud.ortho.vector.labels import class_display_name, label_entities, load_label_settings, resolve_label_overlaps
 from samcloud.ortho.vector.door_rooms import DoorRoomSettings, door_bounded_rooms, opening_slab
@@ -1092,6 +1092,7 @@ def _generate_indoor_clean_plan(
         wall_stretches=(lambda line: measured_wall_stretches(line, flucht_evidence, grid, units_per_metre, plan_settings.walls, plan_settings.indoor_face_min_length)) if vertical.wall_bits is not None else None,
         wall_only_share=(lambda line: measured_wall_share(line, wall_only_evidence, grid, units_per_metre, plan_settings.walls)) if vertical.wall_only_bits is not None else None,
         point_side=plan_settings.indoor_flucht_point_side, point_side_report=point_side_groups, deferred_point_side=point_side_moves,
+        own_lines=[tuple(np.asarray(point, dtype=float) * units_per_metre for point in item["line"]) for item in foot_lines],
     )
     if point_side_groups:
         _LOGGER.info("clean plan: %d exterior Flucht(en) put on the point side of the wall: %s", len(point_side_groups), point_side_groups)
@@ -1146,6 +1147,12 @@ def _generate_indoor_clean_plan(
         openings_3d_info["photo_openings"] = photo_report(shown, units_per_metre)
     # All detectors have reported (3D refinement, facade glazing, photographs of a scan): one physical opening stays once, before
     # the wall stage closes the walls around every opening.
+    if foot_lines:
+        edge_on = set(windows_across_lines(openings, foot_lines, units_per_metre, plan_settings.indoor_measured_lines.max_edge_on_m))
+        if edge_on:
+            openings_3d_info["edge_on"] = [{"center": [round(float(value), 2) for value in openings[index].center[:2]], "width_m": round(float(openings[index].width) / units_per_metre, 2)} for index in sorted(edge_on)]
+            _LOGGER.info("openings: %d window(s) across a measured wall line dropped: %s", len(edge_on), openings_3d_info["edge_on"])
+            openings = [opening for index, opening in enumerate(openings) if index not in edge_on]
     openings, settled = settle_openings(openings, units_per_metre)
     if settled:
         openings_3d_info["settled"] = settled

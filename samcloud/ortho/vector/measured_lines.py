@@ -23,6 +23,7 @@ from typing import Any
 import cv2
 import numpy as np
 from shapely.geometry import LineString
+from shapely.ops import nearest_points
 
 from .raster_grid import RasterGrid
 from .wall_lines import WallFace, _close_corners
@@ -53,8 +54,12 @@ class MeasuredLineSettings:
     diagonal_reach_m: float = 0.50  # a sill or a reveal lies this deep behind the wall it belongs to
     snap_deg: float = 3.0
     snap_shift_m: float = 0.025
+    hanging_band_m: tuple[float, float] = (0.90, 1.90)
+    max_below_lintel: float = 0.50  # share of the length with a wall below it: then it is no lintel, the faces show that wall
     lintel_thickness_m: tuple[float, float] = (0.08, 0.50)
     join_reach_m: float = 0.45
+    end_reach_m: float = 0.25
+    max_edge_on_m: float = 0.60
     edge_m: tuple[float, float] = (0.05, 0.12)  # beside the side of a lintel: nothing outside, its underside inside
     max_outside: float = 0.35
     min_inside: float = 0.45
@@ -281,7 +286,8 @@ def add_measured_lines(faces: list[WallFace], wall_bits: np.ndarray | None, all_
                  upm, settings.min_lintel_m * upm, settings)
     lintel = _band(wall_bits, bins, storey_height, settings.lintel_band[0] * storey_height, settings.lintel_band[1] * storey_height)
     lintel = cv2.dilate(lintel.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-    top = [line for line in top if _is_edge(line, lintel, grid, upm, settings)]
+    below = _centres(_band(wall_bits, bins, storey_height, *(value * upm for value in settings.hanging_band_m)), grid)
+    top = [line for line in top if _is_edge(line, lintel, grid, upm, settings) and _share_below(line, below, upm) <= settings.max_below_lintel]
     for index, line in enumerate(top):
         partner = next((other for at, other in enumerate(top) if at != index and _sides_of_one_wall(line, other, upm, settings)), None)
         if (partner is not None and not _is_known(line, straight, upm, settings) and not _is_known(partner, straight, upm, settings)
@@ -304,6 +310,31 @@ def _is_edge(line: _Line, lintel: np.ndarray, grid: RasterGrid, upm: float, sett
     low, high = (value * upm for value in settings.edge_m)
     left, right = (float(_at(lintel, grid, _samples(line, sign * low, sign * high, 0.02 * upm)).mean()) for sign in (1, -1))
     return min(left, right) <= settings.max_outside and max(left, right) >= settings.min_inside
+
+
+def _share_below(line: _Line, points: np.ndarray, upm: float) -> float:
+    relative = points - line.start
+    along, across = relative @ line.axis, np.abs(relative @ np.asarray((-line.axis[1], line.axis[0])))
+    step = 0.10 * upm
+    stations, counts = np.unique(np.floor(along[(across <= 0.15 * upm) & (along > 0.0) & (along < line.length)] / step), return_counts=True)
+    return float((counts >= 3).sum()) / max(1.0, math.ceil(line.length / step))
+
+
+def _stop_at_faces(line: WallFace, faces: list[WallFace], reach: float) -> None:
+    """The line ends at the first wall it meets near its end, not at the next one behind it."""
+    for _end in range(2):
+        a, b = _ends(line)
+        axis = (b - a) / max(float(np.linalg.norm(b - a)), 1e-12)
+        stops = [0.0]
+        first = float(((np.asarray(line.points, dtype=float).reshape(-1, 2) - a) @ axis).min()) if len(line.points) else 0.0
+        limit = max(first, 0.0) + reach  # its own points may run on through the thickness of that wall
+        for face in faces:
+            if _angle(axis, (_ends(face)[1] - _ends(face)[0]) / face.length) < 15.0 or face.line.distance(line.line) > 0.02:
+                continue
+            along = float((np.asarray(nearest_points(line.line, face.line)[0].coords[0]) - a) @ axis)
+            if 0.0 < along <= limit:
+                stops.append(along)
+        line.line = LineString([b, a + axis * max(stops)])
 
 
 def _between_walls(line: _Line, faces: list[WallFace], upm: float, settings: MeasuredLineSettings) -> bool:
@@ -391,7 +422,28 @@ def _put_in(faces: list[WallFace], straight: list[WallFace], chosen: list[tuple[
                        "direction_of_building": snapped, "stair_steps": len(steps)})
     combined = [replace(face) for face in faces if id(face) not in gone] + fresh
     _close_corners(combined, settings.join_reach_m * upm, minimum_angle_deg=15.0, involving={id(face) for face in fresh})
+    ids = {id(face) for face in fresh}
+    others = [face for face in combined if face.kind == "line" and face.line is not None and face.length > 1e-9 and id(face) not in ids]
+    for face in fresh:
+        _stop_at_faces(face, others, settings.end_reach_m * upm)
     return [face for face in combined if face.line is None or face.length > 0.05 * upm], report
+
+
+def windows_across_lines(openings: list[Any], report: list[dict[str, Any]], upm: float, max_width_m: float = 0.60) -> list[int]:
+    """Indices of the narrow windows that stand across one of the lines: glass seen edge-on at a post, no opening of that wall."""
+    found = []
+    for index, opening in enumerate(openings):
+        if str(opening.kind).upper() != "WINDOW" or float(opening.width) > max_width_m * upm:
+            continue
+        axis = np.asarray((math.cos(float(opening.axis_angle)), math.sin(float(opening.axis_angle))))
+        centre = np.asarray(opening.center, dtype=float)[:2]
+        span = LineString([centre - axis * float(opening.width) / 2.0, centre + axis * float(opening.width) / 2.0])
+        for item in report:
+            start, end = (np.asarray(point, dtype=float) * upm for point in item["line"])
+            if _angle(axis, (end - start) / max(float(np.linalg.norm(end - start)), 1e-12)) > 45.0 and span.distance(LineString([start, end])) <= 0.15 * upm:
+                found.append(index)
+                break
+    return found
 
 
 def drop_pieces_behind(pieces: list[WallFace], report: list[dict[str, Any]], upm: float, settings: MeasuredLineSettings = MeasuredLineSettings()) -> tuple[list[WallFace], int]:
@@ -426,4 +478,4 @@ def _joined(line: _Line, face: WallFace, upm: float, settings: MeasuredLineSetti
     return replace(line, start=centre + axis * min(along), end=centre + axis * max(along), points=points, rms=rms)
 
 
-__all__ = ["MeasuredLineSettings", "add_measured_lines", "drop_pieces_behind"]
+__all__ = ["MeasuredLineSettings", "add_measured_lines", "drop_pieces_behind", "windows_across_lines"]

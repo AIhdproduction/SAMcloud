@@ -11,7 +11,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, build_double_walls
-from samcloud.ortho.vector.measured_lines import add_measured_lines, drop_pieces_behind
+from samcloud.ortho.vector.measured_lines import add_measured_lines, drop_pieces_behind, windows_across_lines
 from samcloud.ortho.vector.raster_grid import RasterGrid
 from samcloud.ortho.vector.wall_lines import WallFace
 
@@ -149,3 +149,20 @@ def test_a_core_with_slanted_sides_has_no_cavity_nobody_saw() -> None:
 def test_a_shaft_between_two_walls_with_points_in_it_stays_open() -> None:
     result, share = _core(True)
     assert result.stats["double_wall_unseen_cores_filled"] == 0
+
+
+def test_a_narrow_window_standing_across_the_line_is_no_opening_of_it() -> None:
+    from samcloud.ortho.vector.indoor import Opening
+
+    report = [{"line": [[0.0, 0.0], [4.0, 0.0]], "facing": [0.0, 1.0]}]
+    openings = [Opening("WINDOW", (2.0, -0.2), 0.4, math.pi / 2, 0.3), Opening("WINDOW", (1.0, 0.0), 0.4, 0.0, 0.3),
+                Opening("WINDOW", (2.0, -1.5), 0.4, math.pi / 2, 0.3), Opening("DOOR", (3.0, -0.4), 0.8, math.pi / 2, 0.3)]
+    assert windows_across_lines(openings, report, 1.0) == [0]
+
+
+def test_a_partition_with_points_down_to_the_floor_is_no_lintel() -> None:
+    scene = Scene()
+    scene.room([(0, 0), (5, 0), (5, 5), (0, 5)])
+    for shift in np.linspace(0.0, 0.3, 16):
+        scene.line((0.0, 2.0 + shift), (5.0, 3.4 + shift), FULL, noise=0.004)
+    assert scene.run([_face((0, 0), (0, 5)), _face((5, 0), (5, 5))])[1] == []

@@ -243,6 +243,15 @@ def _point_side_line(
 _MEASURED_FACE_SHARE = 0.5
 
 
+def _on_line(line: LineString, own: tuple[np.ndarray, np.ndarray]) -> bool:
+    """``line`` is that wall line (or a part of it)."""
+    axis = (own[1] - own[0]) / max(float(np.linalg.norm(own[1] - own[0])), 1e-12)
+    length = float(np.dot(own[1] - own[0], axis))
+    middle = np.asarray(line.interpolate(0.5, normalized=True).coords[0]) - own[0]
+    near = all(abs(float(np.dot(np.asarray(point) - own[0], np.asarray((-axis[1], axis[0]))))) <= 0.02 for point in line.coords)
+    return near and 0.0 <= float(np.dot(middle, axis)) <= length
+
+
 def snap_exterior_faces_to_flucht(
     faces: list[WallFace], free_floor: np.ndarray, grid: RasterGrid, units_per_metre: float,
     wall_share: Callable[[LineString, bool], float] | None = None, min_wall_share: float = 0.25,
@@ -252,6 +261,7 @@ def snap_exterior_faces_to_flucht(
     point_side: FluchtPointSideSettings = FluchtPointSideSettings(),
     point_side_report: list[dict[str, object]] | None = None,
     deferred_point_side: list[dict[str, object]] | None = None,
+    own_lines: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> list[dict[str, object]]:
     """Put physically joined parallel exterior faces on the longest face's Flucht.
 
@@ -320,6 +330,12 @@ def snap_exterior_faces_to_flucht(
             offset = abs(float(np.dot(np.asarray(second.line.coords[0]) - np.asarray(first.line.coords[0]), normal)))
             if offset > limit or _floor_separates_faces(first.line, second.line, free_floor, grid):
                 continue
+            # A wall read off its foot or lintel (``own_lines``) carries no wall further along its extension, and none carries it.
+            if own_lines and offset > 0.05 * units_per_metre and any(_on_line(first.line, own) or _on_line(second.line, own) for own in own_lines):
+                axis = _direction(first.line)
+                ends = [sorted(float(np.dot(np.asarray(point), axis)) for point in face.line.coords) for face in (first, second)]
+                if max(ends[0][0], ends[1][0]) - min(ends[0][-1], ends[1][-1]) > 0.5 * units_per_metre:
+                    continue
             neighbours[first_index].add(second_index)
             neighbours[second_index].add(first_index)
     visited: set[int] = set()

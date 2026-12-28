@@ -456,6 +456,7 @@ def build_double_walls(
     upm = max(float(units_per_metre), 1e-9)
     room_list = [polygon for polygon in rooms if isinstance(polygon, Polygon) and not polygon.is_empty]
     faces, passthrough = _collect_faces(entities, upm, settings.min_face_m)
+    assumed = [face for face in faces if face.entity.get("_source") == "ceiling" and face.length >= 1.0 * upm]
     if evidence is not None and evidence.scan is not None:
         roomish = np.asarray(free_floor, dtype=bool) | (_room_label_raster(room_list, grid) > 0)
         return _build_scan_walls(evidence.scan, passthrough, list(openings), roomish, grid, upm, settings, close_spans)
@@ -536,7 +537,16 @@ def build_double_walls(
         stats["double_wall_depth_thickness_runs"] = _depth_thickness(runs, faces, depth_points, upm, settings, evidence)
     stats["double_wall_flush_runs"] = _flush_collinear_runs(runs, faces, upm, settings)
     if settings.room_edge_walls:
+        # A piece assumed from the ceiling that stood free and was given up does not come back as the edge of the same ceiling.
+        given_up = [face for face in assumed if not any(_same_edge(face, other, upm) for other in faces)]
         added = _room_edge_runs(faces, runs, room_list, roomish, valid_mask, openings, grid, upm, settings, exterior_value, [item for item in builtins if isinstance(item, Polygon) and not item.is_empty], vertical=_vertical_support(evidence) if settings.room_edge_vertical_evidence else None)
+        by_index = {face.index: face for face in faces}
+        again = [run for run in added if any(_same_edge(by_index[run.face], other, upm) for other in given_up)]
+        for run in again:
+            added.remove(run)
+            if run in runs:
+                runs.remove(run)
+        stats["double_wall_room_edge_given_up"] = len(again)
         stats["double_wall_room_edge_pieces"] = len(added)
         stats["double_wall_room_edge_m"] = float(sum(run.end - run.start for run in added) / upm)
     if settings.glazed_partitions and evidence is not None and evidence.all_bits is not None:
@@ -4046,6 +4056,14 @@ def _axis_of(opening: Any) -> np.ndarray:
     return np.asarray((math.cos(angle), math.sin(angle)))
 
 
+def _same_edge(face: _Face, other: _Face, upm: float) -> bool:
+    if not _parallel(face.direction, other.direction, 5.0):
+        return False
+    ends = sorted(float(np.dot(point - face.start, face.direction)) for point in (other.start, other.end))
+    apart = abs(float(np.dot((other.start + other.end) / 2.0 - face.start, face.normal)))
+    return apart <= 0.5 * upm and min(ends[1], face.length) - max(ends[0], 0.0) >= 0.6 * face.length
+
+
 def _fill_unseen_cores(runs: list[WallRun], faces: list[_Face], valid: np.ndarray, grid: RasterGrid, upm: float, max_gap_m: float = 0.35, angle_deg: float = 4.0) -> int:
     """Two walls back to back with a narrow strip nobody saw between them are one wall core.
 
@@ -4056,7 +4074,7 @@ def _fill_unseen_cores(runs: list[WallRun], faces: list[_Face], valid: np.ndarra
     for at, first in enumerate(runs):
         for second in runs[at + 1:]:
             a, b = by_index[first.face], by_index[second.face]
-            if min(first.thickness, second.thickness) <= 0.0 or not a.side or not b.side or not _parallel(a.direction, b.direction, angle_deg):
+            if "room-edge" in (first.evidence, second.evidence) or min(first.thickness, second.thickness) <= 0.0 or not a.side or not b.side or not _parallel(a.direction, b.direction, angle_deg):
                 continue
             if float(np.dot(a.normal * a.side, b.normal * b.side)) > 0.0:
                 continue
