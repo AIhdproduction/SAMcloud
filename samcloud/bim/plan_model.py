@@ -312,6 +312,15 @@ class BuildingPlan:
         )
 
 
+SLIT_FILL = "slit-fill"
+"""Evidence of a wall piece the exporter closed a slit with; :mod:`samcloud.bim.as_built` writes it into the plan."""
+
+
+def as_built_plan(plan: BuildingPlan) -> bool:
+    """The plan carries what the exporter builds from it (:mod:`samcloud.bim.as_built`)."""
+    return bool((plan.source or {}).get("as_built"))
+
+
 def wall_has_length(wall: PlanWall, units_per_metre: float) -> bool:
     """False for a wall whose axis is (nearly) a point: no direction, no faces, and no exporter can draw it."""
     line = wall.centreline

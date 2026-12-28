@@ -75,7 +75,7 @@ from samcloud.bim.extent_guard import guard_scene_extents
 from samcloud.bim.furniture import FurnitureMapping, load_furniture_mapping
 from samcloud.bim.outline_guard import clean_outline, plan_bounds
 from samcloud.bim.ceiling_scene import add_ceiling_objects
-from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening
+from samcloud.bim.plan_model import SLIT_FILL, BuildingPlan, PlanFurniture, PlanOpening, as_built_plan
 from samcloud.scan_cad.walls import ASSUMED_THICKNESS, BESIDE_DOORS
 from samcloud.bim.structure_scene import (
     add_structure_elements,
@@ -128,9 +128,11 @@ _DEFAULTS: dict[str, Any] = {
         # walls nearly as high as the ceiling beside them (>= min_share) run up to it (a measured head below the ceiling is
         # an occlusion, not a low wall)
         "full_height": {"enabled": False, "min_share": 0.75},
-        # measured thicknesses snapped to standard wall thicknesses (room-side face fixed)
+        # measured thicknesses snapped to standard wall thicknesses (room-side face fixed); keep_measured: the pieces of one
+        # straight wall line take their common measured thickness, a standard is only noted in the report
         "standard_thickness": {
             "enabled": False,
+            "keep_measured": False,
             "interior_m": [0.10, 0.12, 0.125, 0.15, 0.175, 0.20, 0.25],
             "exterior_m": [0.175, 0.20, 0.25, 0.30, 0.36, 0.40],
             "tolerance_m": 0.03,
@@ -154,6 +156,7 @@ _DEFAULTS: dict[str, Any] = {
         # nearest standard size, else it keeps its measurement and is flagged in the build report
         "standard_doors": {
             "enabled": False,
+            "keep_measured": False,  # the door keeps its measured size, the standard is only its nominal size (property)
             "widths_m": [0.60, 0.70, 0.80, 0.90, 1.00, 1.10],
             "double_widths_m": [1.20, 1.40, 1.60, 1.80],
             "heights_m": [2.00, 2.10, 2.20],
@@ -306,7 +309,7 @@ def _uid(plan: BuildingPlan, kind: str, key: str) -> str:
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
-    length = float(np.linalg.norm(vector))
+    length = math.sqrt(float(vector @ vector))  # called millions of times on a large storey: np.linalg.norm is 5 x slower
     return vector / length if length > 0 else vector
 
 
@@ -357,7 +360,9 @@ def _safe_union(geometries: list[BaseGeometry]) -> BaseGeometry:
     if not geometries:
         return Polygon()
     try:
-        return unary_union(geometries)
+        merged = unary_union(geometries)
+        if merged.is_valid:
+            return merged
     except GEOSException:
         pass
     try:
@@ -367,11 +372,15 @@ def _safe_union(geometries: list[BaseGeometry]) -> BaseGeometry:
 
 
 def _safe_overlay(operation: Any, one: BaseGeometry, other: BaseGeometry) -> BaseGeometry:
-    """``operation`` (``shapely.difference`` or ``intersection``) with the retry on a precision grid of :func:`_safe_union`."""
+    """``operation`` (``shapely.difference`` or ``intersection``) with the retry on a precision grid of :func:`_safe_union`,
+    also when GEOS returns an invalid shape without an error (nested holes: the inside of a storey counted as outdoors)."""
     try:
-        return operation(one, other)
+        result = operation(one, other)
+        if result.is_valid:
+            return result
     except GEOSException:
-        return operation(make_valid(one), make_valid(other), grid_size=1e-6)  # one of them came invalid out of the step before
+        pass
+    return operation(make_valid(one), make_valid(other), grid_size=1e-6)  # one of them came invalid out of the step before
 
 
 def _clean_polygon(geometry: BaseGeometry) -> Polygon | None:
@@ -492,7 +501,8 @@ class _Wall:
 
     @property
     def length(self) -> float:
-        return float(np.linalg.norm(self.p1 - self.p0))
+        vector = self.p1 - self.p0
+        return math.sqrt(float(vector @ vector))
 
     @property
     def direction(self) -> np.ndarray:
@@ -524,6 +534,8 @@ def _plan_walls(
     wcfg = cfg["walls"]
     walls: list[_Wall] = []
     for item in plan.walls:
+        if item.evidence == SLIT_FILL:
+            continue  # the exporter's own piece, written into the plan by as_built: it is made anew below
         points = np.asarray(item.centreline, dtype=float) / upm
         if len(points) < 2:
             continue
@@ -560,7 +572,7 @@ def _plan_walls(
             )
         )
     scfg = wcfg.get("standard_thickness") or {}
-    if scfg.get("enabled", False):
+    if scfg.get("enabled", False) and not (scfg.get("keep_measured", False) and as_built_plan(plan)):
         rooms = _room_polygons_m(plan)
         measured = [wall for wall in walls if not wall.single_line]
         jambs = _door_jambs(plan)
@@ -694,8 +706,12 @@ def _snap_wall_thickness(
         "measured_m": round(measured, 3),
         "standard_m": target,
         "fixed_face": fixed,
-        "snapped": target is not None and abs(target - measured) > 1e-6,
+        "snapped": target is not None and abs(target - measured) > 1e-6 and not scfg.get("keep_measured", False),
     }
+    if scfg.get("keep_measured", False):
+        entry["built_m"] = measured
+        report.wall_thickness.append(entry)
+        return
     if target is None:
         entry["flag"] = f"no {kind} standard within {tolerance:.2f} m"
         report.wall_thickness.append(entry)
@@ -751,6 +767,9 @@ def _snap_wall_lines(
     reveal between them) still meet flush on both faces.  A piece farther than the tolerance from the line's standard,
     and a line without a standard within the tolerance, fall back to the per-piece rule of :func:`_snap_wall_thickness`
     (a piece without any standard keeps its measurement and is flagged).
+
+    With ``keep_measured`` the line takes its length-weighted mean itself instead of a standard: measured sizes count, and
+    the reveals of the openings between its pieces stay flush all the same.
     """
     if not walls:
         return
@@ -759,6 +778,7 @@ def _snap_wall_lines(
     max_angle = float(scfg.get("line_angle_deg", 3.0))
     face_tol = float(scfg.get("line_face_m", 0.02))
     max_gap = float(scfg.get("line_gap_m", 2.5))
+    keep_measured = bool(scfg.get("keep_measured", False))
     sides = {id(w): _room_sides(w.p0, w.p1, w.thickness / 2.0, probe, rooms) for w in walls}
     parent = list(range(len(walls)))
 
@@ -800,7 +820,8 @@ def _snap_wall_lines(
             exterior = sum(r[0].length for r in rows if r[5] == "exterior")
             line_kind = "exterior" if exterior > total / 2.0 else "interior"
             mean = sum(r[0].length * r[0].thickness for r in rows) / max(total, 1e-12)
-            target = _nearest_standard(mean, [float(v) for v in scfg.get(f"{line_kind}_m") or []], tolerance)
+            standard = _nearest_standard(mean, [float(v) for v in scfg.get(f"{line_kind}_m") or []], tolerance)
+            target = float(mean) if keep_measured else standard
             if target is None:
                 break
             keep = [r for r in rows if abs(r[0].thickness - target) <= tolerance + 1e-9]
@@ -846,9 +867,10 @@ def _snap_wall_lines(
                     "wall": w.id,
                     "type": line_kind,
                     "measured_m": round(measured, 3),
-                    "standard_m": target,
+                    "standard_m": standard,
+                    "built_m": target,
                     "fixed_face": own_fixed,
-                    "snapped": abs(change) > 1e-6,
+                    "snapped": abs(change) > 1e-6 and not keep_measured,
                     "line": line_id,
                     "line_measured_m": measured_line,
                     "centre_shift_m": round(shift, 5),
@@ -1726,7 +1748,9 @@ def _build_joins(
             (ta, ea, dista, _), (tb, eb, distb, _) = info
             corner_blocked = (ta or tb) and _inside_third_wall(point, a, b, walls)
             if ta and tb and not corner_blocked:
-                candidates.append((0, dista + distb, "L", a, ea, b, eb))
+                # of two corners at one wall end the one nothing sticks out of comes first: an end beyond the corner counts twice
+                beyond = sum(dist for _, _, dist, inside in info if inside)
+                candidates.append((0, dista + distb + beyond, "L", a, ea, b, eb))
             # A T-join whose end must be EXTENDED to a corner inside a third wall would run through that wall: the decision
             # follows the geometry, not the reach threshold (a lintel end touching the next wall piece was T-joined through it
             # to the wall behind at 0.398 m and left alone at 0.402 m reach).  An end already reaching into the path wall is kept.
@@ -2056,6 +2080,8 @@ def _standard_door(
     standard height within ``height_tolerance_m``.  A head that was not measured (default) becomes ``entrance_height_m``
     for an entrance door (a room on one side only) and ``default_height_m`` otherwise.  A measurement farther than the
     tolerance from every standard is kept and flagged.
+
+    With ``keep_measured`` a measured width and head stay as they are; the nominal size is only reported.
     """
     singles = [float(v) for v in dcfg.get("widths_m") or []]
     doubles = [float(v) for v in dcfg.get("double_widths_m") or []]
@@ -2066,6 +2092,9 @@ def _standard_door(
     nominal = _nearest_standard(round(width - 2.0 * frame, 4), singles + doubles, w_tol)
     target_w = None if nominal is None else round(nominal + 2.0 * frame, 6)
     double = nominal is not None and nominal in doubles and nominal not in singles
+    keep_measured = bool(dcfg.get("keep_measured", False))
+    if keep_measured:  # the standard only names the door
+        target_w = width
     if "width_m" in opening.edited_sizes:  # set on purpose by an edit
         nominal = nominal if target_w is not None and abs(target_w - width) < 1e-6 else None
         target_w = width
@@ -2084,6 +2113,8 @@ def _standard_door(
     measured_head = float(opening.head_m)
     head_measured = str(opening.height_source or "default") != "default"
     if "head_m" in opening.edited_sizes:
+        target_h = measured_head
+    elif head_measured and keep_measured:
         target_h = measured_head
     elif head_measured:
         target_h = _nearest_standard(measured_head, [float(v) for v in dcfg.get("heights_m") or []], h_tol)
@@ -2366,7 +2397,8 @@ def build_scene(
             report.joins_t += 1
 
     unjoined: set[str] = set()
-    for _attempt in range(4):
+    square: set[str] = set()
+    for _attempt in range(6):
         wall_elements = [
             e for e in scene.elements.values() if isinstance(e, WallElement)
         ]
@@ -2382,8 +2414,9 @@ def build_scene(
             for key, g in geometries.items()
             if any("no positive extent" in issue for issue in g.issues)
         }
-        # join cuts that cross each other inside a short (oblique) wall leave a bow-tie footprint: rebuild that wall
-        # without its joins (square ends); still invalid without joins -> dropped like a degenerate stub
+        # join cuts that cross each other inside a short (oblique) wall leave a bow-tie footprint: rebuild that wall with square
+        # ends where it only meets the side of another wall (its corners stay closed), then without any of its joins; still
+        # invalid without joins -> dropped like a degenerate stub
         crossed = {
             key
             for key, g in geometries.items()
@@ -2394,21 +2427,32 @@ def build_scene(
         if not degenerate and not retry:
             break
         for key in sorted(retry):
-            report.warnings.append(
-                f"wall {scene.elements[key].name}: join cuts cross each other, joins dropped"
-            )
-            for join_key in [
+            own = [
                 k
                 for k, e in scene.elements.items()
                 if isinstance(e, WallJoinElement)
                 and key in (e.params.wall_a, e.params.wall_b)
-            ]:
+            ]
+            ends = [
+                k
+                for k in own
+                if scene.elements[k].params.join_type == JoinType.T
+                and scene.elements[k].params.wall_a == key
+            ]
+            first = key not in square and 0 < len(ends) < len(own)
+            square.add(key)
+            report.warnings.append(
+                f"wall {scene.elements[key].name}: join cuts cross each other, "
+                + ("square end at the wall it meets" if first else "joins dropped")
+            )
+            for join_key in ends if first else own:
                 if scene.elements[join_key].params.join_type == JoinType.L:
                     report.joins_l -= 1
                 else:
                     report.joins_t -= 1
                 del scene.elements[join_key]
-            unjoined.add(key)
+            if not first:
+                unjoined.add(key)
         if not degenerate:
             continue
         for key in sorted(degenerate):
@@ -4123,6 +4167,8 @@ def _furniture_polygon(
             and not simple.is_empty
             and simple.is_valid
             and len(simple.exterior.coords) > 3
+            # a body as thin as the tolerance (a screen) would lose a corner and with it half its area
+            and abs(simple.area - polygon.area) <= 0.05 * polygon.area
         ):
             polygon = simple
     if not polygon.is_valid or polygon.is_empty or len(polygon.exterior.coords) < 4:

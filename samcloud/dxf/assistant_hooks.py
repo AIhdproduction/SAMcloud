@@ -201,6 +201,24 @@ def _active_ids(project_dir: Path | str, level_key: str) -> list[str]:
     return [str(edit.get("id")) for edit in read_edits(project_dir, level_key) if edit.get("status") == "active"]
 
 
+def as_built_safely(project_dir: Path | str, level_key: str, logger: logging.Logger | None = None) -> bool:
+    """``plan_model.json`` takes over what the exporter builds from it (:mod:`samcloud.bim.as_built`), so DXF, IFC and plan
+    show the same sizes; with or without edits.  Never raises; True when the plan was written."""
+    log = logger or LOGGER
+    if str(level_key) == "site":
+        return False
+    try:
+        from samcloud.bim.as_built import as_built_level
+
+        changed = as_built_level(project_dir, str(level_key))
+    except Exception as error:  # noqa: BLE001 - the export goes on with the plan as it is
+        log.warning(f"Plan of level '{level_key}' could not take over the built sizes: {type(error).__name__}: {error}")
+        return False
+    if changed:
+        log.info(f"Plan of level '{level_key}' takes over the sizes the export builds (one version for plan, DXF and IFC)")
+    return changed
+
+
 def ensure_applied_safely(project_dir: Path | str, level_key: str, step: str, logger: logging.Logger | None = None) -> dict[str, Any] | None:
     """``samcloud.assistant.history.ensure_applied`` that never raises; None without ``edits.json``."""
     if not has_edits(project_dir, level_key):

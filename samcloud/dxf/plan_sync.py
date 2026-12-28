@@ -64,7 +64,7 @@ SELF_NAMING_BLOCKS = ("KITCHEN_SINK", "COOKTOP", "SINK", "STOVE")
 
 DEFAULT_FURNITURE_TEXT_M = 0.08
 DEFAULT_ROOM_TEXT_M = 0.15
-MESH_MIN_DEPTH_M = 0.05
+MESH_MIN_DEPTH_M = 0.01  # only so that a shape without depth stays a rectangle: a thin screen is drawn as deep as in the IFC
 OWNER_REACH_M = 0.05  # a detail line / free text belongs to an item when it lies inside its footprint grown by this
 INSERT_REACH_M = (
     0.15  # a catalogue block origin (a corner) may lie this far outside its item
@@ -1185,7 +1185,7 @@ class _Sync:
         return result
 
     def _oriented_rectangle(self, shape: Polygon) -> Polygon:
-        """Oriented bounding rectangle of a mesh footprint, at least ``MESH_MIN_DEPTH_M`` deep (a flat screen stays visible)."""
+        """Oriented bounding rectangle of a mesh footprint, at least ``MESH_MIN_DEPTH_M`` deep."""
         rectangle = shape.minimum_rotated_rectangle
         minimum = MESH_MIN_DEPTH_M * self.upm
         if (

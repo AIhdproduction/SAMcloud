@@ -33,9 +33,9 @@ ALL_ON = {
     "walls": {
         "closure": {"enabled": True},
         "full_height": {"enabled": True},
-        "standard_thickness": {"enabled": True},
+        "standard_thickness": {"enabled": True, "keep_measured": False},
     },
-    "openings": {"standard_doors": {"enabled": True}},
+    "openings": {"standard_doors": {"enabled": True, "keep_measured": False}},
 }
 
 
@@ -254,7 +254,7 @@ def test_measured_opening_maps_to_the_nominal_door_via_the_frame(measured: float
 def test_frame_allowance_zero_keeps_the_list_as_the_opening():
     walls = envelope() + [wall("W005", (3.51, 0.0), (3.51, 4.97), 0.118, "interior")]
     opening = door("O001", "door", (3.51, 2.43), 0.947, 90.0, 0.118, "W005")
-    config = {**ALL_ON, "openings": {"standard_doors": {"enabled": True, "frame_allowance_m": 0.0}}}
+    config = {**ALL_ON, "openings": {"standard_doors": {"enabled": True, "keep_measured": False, "frame_allowance_m": 0.0}}}
     scene = build_scene(flat(walls, two_rooms(), [opening]), config=config)
     element = next(e for e in scene.elements.values() if isinstance(e, OpeningElement))
     assert element.params.width == pytest.approx(0.90)
@@ -357,7 +357,7 @@ def _three_rooms() -> list[PlanRoom]:
 
 
 def _line_config(per_line: bool) -> dict:
-    return {**ALL_ON, "walls": {**ALL_ON["walls"], "standard_thickness": {"enabled": True, "per_line": per_line}}}
+    return {**ALL_ON, "walls": {**ALL_ON["walls"], "standard_thickness": {"enabled": True, "keep_measured": False, "per_line": per_line}}}
 
 
 def _split_line(second: float, door_gap: bool = False):

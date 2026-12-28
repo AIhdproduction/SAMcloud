@@ -260,8 +260,16 @@ class OpsScorer:
         if not applied:
             return ScoreOutcome(self.baseline(), True, [], rejected, proposal)
         qa_ok = True
+        plan, qa_missed = proposal.plan, False
         try:
             from samcloud.assistant.agent import _domain_qa
+            from samcloud.bim.plan_model import as_built_plan
+
+            if self.kind == "indoor" and as_built_plan(plan):  # judged as it is stored (samcloud.assistant.history)
+                from samcloud.bim.as_built import as_built, not_built
+
+                plan = as_built(plan)[0]
+                qa_missed = bool(not_built(self.base, proposal.plan, plan, {change.element_id for change in proposal.changes}))
 
             with tempfile.TemporaryDirectory(prefix="samcloud_tournament_qa_", ignore_cleanup_errors=True) as work:
                 qa = _domain_qa(self.domain, proposal, self.base, Path(work))
@@ -270,11 +278,11 @@ class OpsScorer:
                 from samcloud.assistant.export_consistency import mismatch_keys, model_consistency, outdoor_model_consistency
 
                 consistency = model_consistency if self.kind == "indoor" else outdoor_model_consistency
-                qa_ok = not (mismatch_keys(consistency(proposal.plan)) - mismatch_keys(consistency(self.base)))
+                qa_ok = not qa_missed and not (mismatch_keys(consistency(plan)) - mismatch_keys(consistency(self.base)))
         except Exception as error:  # noqa: BLE001 - a QA that cannot run refuses the result
             LOGGER.info("tournament: QA failed (%s)", type(error).__name__)
             qa_ok = False
-        card = self.card(proposal.plan) if qa_ok else None
+        card = self.card(plan) if qa_ok else None
         return ScoreOutcome(card, qa_ok, applied, rejected, proposal)
 
 

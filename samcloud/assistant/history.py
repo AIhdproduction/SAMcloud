@@ -50,7 +50,7 @@ from samcloud.assistant.domains.base import HistoryBackend
 from samcloud.assistant.edits import FOUND_KEY, LOOSE_OPS, Change, EditError, EditOp, Proposal, diff_plans, find_element, resolve_signature, same_geometry, signature_of
 from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
 from samcloud.assistant.visible_guard import KEY as VISIBLE_KEY
-from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, PlanFurniture, load_plan_model, save_plan_model
+from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, PlanFurniture, as_built_plan, load_plan_model, save_plan_model
 
 LOGGER = logging.getLogger(__name__)
 
@@ -303,13 +303,64 @@ class History:
             state["pending_sha256"] = pending
         _atomic_write(self.state_path, json.dumps(state, indent=1) + "\n")
 
-    def _commit(self, plan: BuildingPlan) -> None:
+    def _built(self, plan: BuildingPlan) -> tuple[BuildingPlan, list[dict[str, Any]]]:
+        """(plan as the exports build it, the values that changed): an edit of a plan that is as built keeps it so, else DXF
+        and IFC would show other sizes than the plan (:mod:`samcloud.bim.as_built`).  Any other plan stays as it is."""
+        build = self.backend.extra.get("as_built")
+        if build is None or not as_built_plan(plan):
+            return plan, []
+        ids = [str(edit["id"]) for edit in self.active_edits()]
+        try:
+            return build(plan, edits=ids)
+        except Exception as error:  # noqa: BLE001 - an edit is never lost to it; the consistency check reports the rest
+            LOGGER.warning("assistant: plan of level %s not brought to the built state (%s: %s)", self.level_id, type(error).__name__, error)
+            plan.source = {**plan.source, "as_built": {**plan.source["as_built"], "edits": ids}}
+            return plan, []
+
+    def _own_plan(self, plan: Any) -> bool:
+        """The plan on the disk names the edits it holds and they are the active ones: written here, not by the pipeline."""
+        mark = (getattr(plan, "source", None) or {}).get("as_built") if self.backend.extra.get("as_built") else None
+        return isinstance(mark, dict) and mark.get("edits") == [str(edit["id"]) for edit in self.active_edits()]
+
+    def as_built(self) -> bool:
+        """Bring the level's plan, and the automatic plan below its edits, to the state the exports build; True when written."""
+        build = self.backend.extra.get("as_built")
+        if build is None or not self.plan_path.is_file():
+            return False
+        with _locked(self.directory):
+            self._read()
+            self._sync()
+            plan = self.current_plan()
+            if as_built_plan(plan):
+                return False
+            before = _sha256(self.plan_path)
+            if not self.data["edits"]:
+                self._save_plan(build(plan)[0])
+            else:
+                plan = build(plan, edits=[str(edit["id"]) for edit in self.active_edits()])[0]
+                base = self.base_plan()
+                if base is not None and not as_built_plan(base):
+                    # before the plan: stopped in between, the next call finds base + edits again
+                    self._write_base(build(base)[0])
+                self._commit(plan, built=True)
+            from samcloud.dxf.ai_review import keep_review_stamp
+
+            keep_review_stamp(self.project, self.level_id, before)
+            return True
+
+    def _write_base(self, plan: BuildingPlan) -> None:
+        _atomic_write(self.base_path, json.dumps(plan.to_dict(), separators=(",", ":")))
+
+    def _commit(self, plan: BuildingPlan, *, built: bool = False) -> None:
         """Crash-safe write order: state (pending hash) -> edits.json -> plan_model.json -> state (final hash).
 
         A crash in any window leaves a state that :meth:`_sync` resolves: before edits.json the plan still equals base + the
         stored edits; before plan_model.json it is rebuilt from base + edits; before the final state the pending hash
-        is recognised.  An edit is therefore never lost and never applied twice.
+        is recognised.  An edit is therefore never lost and never applied twice.  ``built``: ``plan`` went through
+        :meth:`_built` already.
         """
+        if not built:
+            plan, _rows = self._built(plan)
         self._write_state(_sha256(self.plan_path), self.backend.file_hash(plan))
         self._write()
         self._save_plan(plan)
@@ -392,7 +443,7 @@ class History:
                 plan = reapply_edit(plan, record, backend=self.backend)
         except EditError:
             return None
-        return plan
+        return self._built(plan)[0]
 
     def _sync(self, *, cloud: Any | None = None) -> ReapplyReport:
         """Bring plan_model.json, state.json and the base snapshot in line (call under the lock, after ``_read``).
@@ -416,6 +467,9 @@ class History:
             return ReapplyReport(active, [], self._mark_edited_sizes())
         base = self.base_plan()
         current = self.current_plan()
+        if base is not None and self._own_plan(current):
+            self._write_state(current_hash, sizes_marked=False)
+            return ReapplyReport(active, [], self._mark_edited_sizes())
         if base is not None:
             expected = self._expected(base)
             if expected is not None and self.backend.semantic_hash(expected) == self.backend.semantic_hash(current):
@@ -429,7 +483,10 @@ class History:
         # the pipeline rewrote plan_model.json: it is the new automatic base
         if base is not None and self.backend.kind == "indoor":
             self._remember_outlines(base)
-        _atomic_write(self.base_path, self.plan_path.read_text(encoding="utf-8"))
+        if base is not None and self.backend.extra.get("as_built") and as_built_plan(base) and not as_built_plan(current):
+            self._write_base(self.backend.extra["as_built"](current)[0])  # the edits were made on a plan as built
+        else:
+            _atomic_write(self.base_path, self.plan_path.read_text(encoding="utf-8"))
         plan, applied, stale = self._rebuild(self.backend.load(self.base_path), cloud=cloud)
         self._commit(plan)
         LOGGER.info("assistant: re-applied %d edit(s), %d stale, level %s", len(applied), len(stale), self.level_id)
@@ -480,7 +537,7 @@ class History:
             self._write_state(_sha256(self.plan_path))
             return False
         before = _sha256(self.plan_path)
-        self._commit(plan)
+        self._commit(plan, built=True)  # only the marks changed
         from samcloud.dxf.ai_review import keep_review_stamp
 
         keep_review_stamp(self.project, self.level_id, before)
@@ -504,6 +561,32 @@ class History:
             record["changes"] = [change.to_dict() for change in proposal.changes]  # with the ids of the current plan
         return proposal.plan
 
+    def _reapply_as_made(self, plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None, start: BuildingPlan | None) -> BuildingPlan:
+        """:meth:`_reapply_parts`; when a part does not apply, once more on the plan as built: the edit was made on that one,
+        and an element it names (the second room behind a wall an earlier edit added) may exist only there."""
+        stored = copy.deepcopy(record)
+        failure: EditError | None = None
+        result = plan
+        try:
+            result = self._reapply_parts(plan, record, cloud=cloud, start=start)
+            if not record.get("refused_ops"):
+                return result
+        except EditError as error:
+            failure = error
+        built, rows = self._built(plan)
+        if rows:
+            try:
+                again = self._reapply_parts(built, stored, cloud=cloud, start=start)
+                if failure is not None or len(stored.get("refused_ops") or []) < len(record.get("refused_ops") or []):
+                    record.clear()
+                    record.update(stored)
+                    return again
+            except EditError:
+                pass
+        if failure is not None:
+            raise failure
+        return result
+
     def _rebuild(self, base: BuildingPlan, *, cloud: Any | None = None) -> tuple[BuildingPlan, list[str], list[dict[str, Any]]]:
         """base + every active or stale edit in order; stale edits that apply again turn active, failing ones stale.
 
@@ -519,10 +602,10 @@ class History:
                 record.pop("refused_ops", None)
                 if "all_changes" in record:
                     record["changes"] = record.pop("all_changes")
-                if user_owned(record):
-                    plan = start = self._reapply_parts(plan, record, cloud=cloud, start=None)
-                else:
-                    plan = self._reapply_parts(plan, record, cloud=cloud, start=start)
+                own = user_owned(record)
+                plan = self._reapply_as_made(plan, record, cloud=cloud, start=None if own else start)
+                if own:
+                    start = plan
             except EditError as error:
                 record["status"] = "stale"
                 record["stale_reason"] = error.message
@@ -616,7 +699,20 @@ class History:
                 record["request_id"] = str(request_id)
             self._link_user_input(record, photos)
             self.data["edits"].append(record)
-            self._commit(plan)
+            wanted = plan
+            plan, rows = self._built(plan)
+            edited = {change.element_id for change in changes}
+            if rows:
+                from samcloud.bim.as_built import not_built
+
+                missed = not_built(current, wanted, plan, edited)
+                if missed:  # the score guard takes such an edit back
+                    record["not_built"] = missed
+            adapted = [f"{row['element']} {row['what']} {row['from']} -> {row['to']}" for row in rows if row["element"] in edited]
+            if adapted:  # the user and the model are told what the exports make of the edited elements
+                notes = [*notes, "as built in DXF and IFC: " + "; ".join(adapted)]
+                record["notes"] = list(notes)
+            self._commit(plan, built=True)
             self.last_rebase = dict(rebase)
             self.last_notes = list(notes)
             return AcceptReport(edit_id, dict(rebase), list(notes))
@@ -1052,6 +1148,12 @@ def _save_indoor_plan(plan: BuildingPlan, path: Path) -> None:
     save_plan_model(plan, Path(path).parent)
 
 
+def _as_built(plan: BuildingPlan, *, edits: list[str] | None = None) -> tuple[BuildingPlan, list[dict[str, Any]]]:
+    from samcloud.bim.as_built import as_built  # lazy: loads the exporter
+
+    return as_built(plan, edits=edits)
+
+
 _INDOOR_BACKEND: HistoryBackend | None = None
 
 
@@ -1062,7 +1164,7 @@ def indoor_backend() -> HistoryBackend:
         _INDOOR_BACKEND = HistoryBackend(
             kind="indoor", base_filename=BASE_FILENAME, model_path=plan_model_path, load=load_plan_model,
             save=_save_indoor_plan, semantic_hash=_plan_hash, file_hash=_file_hash_of, new_proposal=Proposal,
-            op_from_dict=EditOp.from_dict, resolve_signature=resolve_signature, diff=diff_plans)
+            op_from_dict=EditOp.from_dict, resolve_signature=resolve_signature, diff=diff_plans, extra={"as_built": _as_built})
     return _INDOOR_BACKEND
 
 

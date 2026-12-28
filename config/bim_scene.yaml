@@ -52,8 +52,11 @@ walls:
   # reveals stay flush. A piece beyond tolerance_m of the line's standard falls back to its own snap. per_line false =
   # every piece separately (leaves 6-9 mm steps between pieces of one line).
   # On since 2026-12-03 (bench c4_cand vs c3_final: home / office / phone EQUAL, walls_closed_3d 1.0, opening steps 1 -> 0 / 2 -> 2 / 0 -> 0).
+  # keep_measured (2026-12-28): measured thicknesses count. A line takes its length-weighted measured mean instead of the
+  # standard (reveals stay flush), a single piece stays as measured; the standard is only noted in the build report.
   standard_thickness:
     enabled: true
+    keep_measured: true
     interior_m: [0.10, 0.12, 0.125, 0.15, 0.175, 0.20, 0.25]
     exterior_m: [0.175, 0.20, 0.25, 0.30, 0.36, 0.40]
     tolerance_m: 0.03
@@ -74,8 +77,11 @@ openings:
   # lining is frame_allowance_m wide, so its leaf is the nominal size. frame_allowance_m 0 = the list is the opening.
   # Measured head -> nearest of heights_m within height_tolerance_m; else kept + flagged. An unmeasured head:
   # entrance_height_m for an entrance door (a room on one side only), default_height_m otherwise.
+  # keep_measured (2026-12-28): a measured width and head are built as measured; the nominal size is only a property of the
+  # IFC door. Only an unmeasured head takes the default heights.
   standard_doors:
     enabled: true
+    keep_measured: true
     widths_m: [0.60, 0.70, 0.80, 0.90, 1.00, 1.10]
     double_widths_m: [1.20, 1.40, 1.60, 1.80]
     frame_allowance_m: 0.025

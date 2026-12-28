@@ -59,6 +59,7 @@ class HistoryBackend:
     ``new_proposal(model)`` starts a proposal (``.apply(op, cloud=, replay=)``, ``.changes``, ``.signatures``, ``.notes``,
     ``.ops``, ``.plan``); ``op_from_dict`` rebuilds a stored op; ``resolve_signature(model, sig, preferred_id, strict)``
     finds an element again after a recompute; ``diff(base, edited)`` lists the element changes.
+    ``extra["as_built"](model, edits=ids)`` (optional): (model with the values its exports build, what changed).
     """
 
     kind: str

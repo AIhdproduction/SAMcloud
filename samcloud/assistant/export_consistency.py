@@ -812,10 +812,11 @@ def outdoor_model_consistency(scene: Any, settings: Any = None) -> dict[str, Any
     return _result(mismatches, checked, counts)
 
 
-# Known exporter-side causes (outside samcloud/assistant, not changed here; reported in the handover):
+# Exporter-side causes of a deviation, written into the report.  The plan takes the adapted values over
+# (samcloud.bim.as_built), so they only show on a plan that was not exported or edited since.
 EXPORTER_NOTES = {
-    "opening width": "samcloud/bim/scene_builder.py:2368 _standard_door snaps door widths to standard sizes",
-    "opening position": "samcloud/bim/scene_builder.py:2391-2397 _clear_join_cut / _clip_at_junctions trim openings",
+    "opening width": "samcloud.bim.scene_builder._clip_at_junctions / _clear_join_cut narrow an opening a wall ends in",
+    "opening position": "samcloud.bim.scene_builder._clear_join_cut / _clip_at_junctions move an opening out of a wall join",
 }
 
 __all__ = ["EXPORTER_NOTES", "OUTDOOR_GEOMETRY_CLASSES", "compare_rows", "files_consistency", "ifc_rows",

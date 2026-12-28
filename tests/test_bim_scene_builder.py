@@ -628,7 +628,7 @@ def test_two_ends_facing_each_other_close_the_gap_once() -> None:
     ("O001", "door", {"width_m": 0.83, "head_m": 2.07}), ("O002", "window", {"width_m": 1.23, "sill_m": 0.93, "head_m": 2.13}),
 ])
 def test_opening_sizes_set_by_an_edit_are_not_snapped(opening_id: str, kind: str, sizes: dict[str, float]) -> None:
-    config = {"openings": {"standard_doors": {"enabled": True}, "standard_windows": {"enabled": True}}}
+    config = {"openings": {"standard_doors": {"enabled": True, "keep_measured": False}, "standard_windows": {"enabled": True}}}
 
     def exported(edited: list[str]) -> dict[str, float]:
         plan = make_plan()

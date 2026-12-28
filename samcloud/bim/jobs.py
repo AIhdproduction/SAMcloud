@@ -105,9 +105,10 @@ def run_ifc_export(
 
     check()
     # Re-apply the AI assistant's accepted edits before the plan is hashed and read (no-op without edits.json, never raises).
-    from samcloud.dxf.assistant_hooks import ensure_applied_safely
+    from samcloud.dxf.assistant_hooks import as_built_safely, ensure_applied_safely
 
     assistant_report = ensure_applied_safely(root, level_key, "ifc_export")
+    as_built_safely(root, level_key)
     plan_hash = plan_model_sha256(root, level_key)
     if plan_hash is None:
         raise RuntimeError(f"plan_model.json not found for level '{level_key}'. Generate the clean plan first.")

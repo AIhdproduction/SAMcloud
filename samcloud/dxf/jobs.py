@@ -21,7 +21,7 @@ import numpy as np
 
 from samcloud.bim.jobs import ifc_export_status, run_ifc_export
 from samcloud.dxf.alignment import estimate_alignment
-from samcloud.dxf.assistant_hooks import apply_to_result_safely, edits_newer_than, ensure_applied_safely, level_key_of, levels_with_edits, reported_errors
+from samcloud.dxf.assistant_hooks import apply_to_result_safely, as_built_safely, edits_newer_than, ensure_applied_safely, level_key_of, levels_with_edits, reported_errors
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback
 from samcloud.dxf.config import LevelsConfig, load_dxf_config
 from samcloud.dxf.las_source import Frame, plausibility_warnings, read_las_info
@@ -514,6 +514,7 @@ def run_clean_plan(
     logger.info(f"Orthophoto clean plan cached at {result.project_name}")
     # plan_model.json was rewritten: re-apply the assistant's accepted edits (no-op without edits.json, never raises)
     ensure_applied_safely(project_dir, level_key_of(level), "clean_plan", logger)
+    as_built_safely(project_dir, level_key_of(level), logger)
 
 
 def refine_openings_status(project_dir: Path, level_id: str | None) -> str:
@@ -724,6 +725,8 @@ def run_export(
             logger.info(f"Loading cached result from {cache_dir}...")
             cached_result = replace(load_cached_result(cache_dir), project_name=project_dir.name)
             if variant == "ortho":  # furniture outlines = plan projection of the 3D reconstruction (plan_model.json beside the result)
+                if out_dir is None:  # a drawing beside the project's export never writes into the project
+                    as_built_safely(project_dir, level_key_of(lvl), logger)
                 from samcloud.bim.furniture_recon.dxf_outline import apply_reconstructed_outlines
 
                 cached_result = apply_reconstructed_outlines(cached_result, cache_dir)

@@ -117,6 +117,16 @@ blocks carry the attributes `BRH` (sill height, Brüstungshöhe), `STH` (head
 height, Sturzhöhe) and `MULLIONS` (count); door blocks carry `H` (head height)
 and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
 
+## One plan for DXF, IFC and app
+
+Where the scene builder has to adapt the plan (closing the wall shell, merging two pieces of one wall,
+moving an opening out of a wall join, splitting a room a wall runs through), `plan_model.json` takes over
+the built values (`samcloud/bim/as_built.py`) after the clean plan and before the DXF and IFC export. So the
+plan, the DXF and the IFC show the same elements with the same sizes; the detected values stay in the
+`detected_*` fields. Edits of the AI assistant are kept and can be undone as before; an edit the export
+cannot build is reported and taken back by the score guard of the AI review. A storey of an older project takes the
+values over at its next export.
+
 ## IFC content
 
 `samcloud/bim/export.py` builds a scene from `plan_model.json` (defaults in
@@ -130,11 +140,13 @@ and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
   body (gap under `walls.closure.end_reach_m`, no opening in it) is extended to it and joined, a slit
   up to 6 cm between parallel pieces is closed, and larger gaps stay passages; a wall at least 75 %
   as high as the ceiling beside it runs up to that ceiling (`walls.full_height`); measured wall
-  thickness snaps to the nearest standard (interior 0.10 to 0.25 m, exterior 0.175 to 0.40 m,
-  within 3 cm, one standard per straight wall line, `walls.standard_thickness`), else it is kept and
-  flagged in the build report;
+  thicknesses are built as measured, one straight wall line with their common mean
+  (`walls.standard_thickness.keep_measured`; `false` snaps them to the nearest standard, interior
+  0.10 to 0.25 m, exterior 0.175 to 0.40 m, within 3 cm);
 - `IfcDoor` and `IfcWindow` hosted in the walls with their lining and panel
-  properties. Door sizes snap to Swiss standard sizes (`openings.standard_doors`: nominal
+  properties. A measured door width and head are built as measured
+  (`openings.standard_doors.keep_measured`), the standard is the nominal size in the properties. With
+  `keep_measured: false` door sizes snap to Swiss standard sizes (`openings.standard_doors`: nominal
   leaf widths 0.60 to 1.10 m, double doors 1.20 to 1.80 m, heights 2.00 to 2.20 m, default 2.00 m,
   entrance door 2.10 m); the modelled opening is the nominal size plus a frame of 0.025 m on each
   side (`frame_allowance_m`), and the same 0.025 m is the `IfcDoorLiningProperties`
