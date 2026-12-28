@@ -540,6 +540,27 @@ def _check_in_host(plan: BuildingPlan, opening: PlanOpening, allowed_m: float) -
         )
 
 
+OPENING_PLACE_OPS = frozenset({"add_opening", "set_opening", "move_opening_to_wall", "set_opening_kind"})
+
+
+def _check_new_opening_conflicts(before: BuildingPlan, after: BuildingPlan, changes: list[Change]) -> None:
+    """Refuse an edit that lays an opening on another one, also on another wall piece of almost the same place.
+
+    A collision that was there before does not block the edit: it may be a step towards solving it."""
+    from samcloud.ortho.vector.opening_conflicts import plan_conflicts
+
+    touched = {change.element_id for change in changes if change.kind == "opening"}
+    new = {pair for pair in plan_conflicts(after.openings, after.units_per_metre or 1.0) if touched.intersection(pair)}
+    if new:
+        new -= plan_conflicts(before.openings, before.units_per_metre or 1.0).keys()
+    if new:
+        first, second = min(new)
+        own, other = (first, second) if first in touched else (second, first)
+        wall = next((item.host_wall_id for item in after.openings if item.id == other), None)
+        raise EditError(f"Opening {own} would lie on opening {other} (wall {wall}), at the same place: change that one, or delete it first when it is the same opening.",
+                        key="assistant.edit.overlap", params={"id": own, "other": other})
+
+
 def _storey_height_m(plan: BuildingPlan) -> float:
     if plan.ceiling_z is not None and plan.ceiling_z > plan.floor_z:
         return (float(plan.ceiling_z) - float(plan.floor_z)) / (plan.units_per_metre or 1.0)
@@ -1697,6 +1718,8 @@ class Proposal:
 
             self.visible_links[len(self.ops)] = check_indoor(self.plan, work, changes, op.params, self.visible_cloud(),
                                                              self.visible_start or self.base)
+        if not replay and op.op in OPENING_PLACE_OPS:  # a stored edit replays as it was accepted
+            _check_new_opening_conflicts(self.plan, work, changes)
         if replay and op.op == "set_furniture_class":
             changes = [*changes, *_drop_found_twice(ctx, op.target, self.base)]
         if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
