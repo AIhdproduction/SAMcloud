@@ -47,6 +47,7 @@ from samcloud.app.workflow_results import (
 )
 from samcloud.colmap.loops import unsolved_places
 from samcloud.core.licence_status import depth_model_failure
+from samcloud.core.georeferenced import is_georeferenced
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.engine import step_times
 from samcloud.engine.step_times import DXF
@@ -296,7 +297,7 @@ def _render_no_position(project_directory: Path) -> None:
     """Say that the model has no position because the photos have no usable GPS and no control points placed it."""
     products = project_directory / "products"
     if ((products / "gps_ref_unusable.txt").is_file() and not (products / "gps_ref.txt").is_file()
-            and not (products / "georeference.json").is_file() and not marks_text(project_directory)):
+            and not is_georeferenced(project_directory) and not marks_text(project_directory)):
         with ui.row().classes("items-center justify-center gap-1 q-mt-sm no-wrap").mark("no-position"):
             ui.icon("warning").classes("text-amber-4 text-sm")
             ui.label(t("home.no_position")).classes("text-sm text-amber-4")

@@ -301,10 +301,9 @@ def resolve_units(
             return 1.0, {"units_per_metre": 1.0, "source": decision.source}
     except Exception:  # noqa: BLE001 - fall through to the other sources
         pass
-    products = project_dir / "products"
-    if (products / "georeference.json").is_file() or (
-        products / "gps_ref.txt"
-    ).is_file():
+    from samcloud.core.georeferenced import can_be_georeferenced
+
+    if can_be_georeferenced(project_dir):
         return 1.0, {"units_per_metre": 1.0, "source": "georeferenced"}
     if class_set == "indoor" and cloud_xyz is not None and len(cloud_xyz) and names:
         try:

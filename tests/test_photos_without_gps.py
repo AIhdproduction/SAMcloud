@@ -155,10 +155,10 @@ def _project(root: Path, targets: dict | None = None) -> Path:
     return root
 
 
-def _adjust(project: Path, model: Path) -> Path | None:
+def _adjust(project: Path, model: Path, *, crs: str = CRS, **options) -> Path | None:
     return pipeline._automatic_control_points(
-        model, model.parent / "pre_gcp_txt", project / "inputs" / "images", project / "control_points", CRS,
-        project / "products" / "gps_ref.txt", SETTINGS, project / "reports" / "control_points_report.json", rtk=False)
+        model, model.parent / "pre_gcp_txt", project / "inputs" / "images", project / "control_points", crs,
+        project / "products" / "gps_ref.txt", SETTINGS, project / "reports" / "control_points_report.json", rtk=False, **options)
 
 
 def _report(project: Path) -> dict:

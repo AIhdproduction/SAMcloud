@@ -59,6 +59,7 @@ from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, ef
 from samcloud.core.processes import FINISHED_CLOUD, finished_cloud, forget_finished_cloud, note_finished_cloud, supersede_finished_cloud
 from samcloud.core.licence_status import FEATURES_RECORD, RESULT_RECORD, copy_features_record, write_result_record
 from samcloud.core.project_manager import ProjectManager
+from samcloud.core.georeferenced import LOCAL_SURVEY_FRAME, can_be_georeferenced, in_local_survey_frame, is_georeferenced
 from samcloud.core.outdated import cameras_replaced, cameras_unfinished, clear_outdated, is_outdated, mark_outdated
 from samcloud.core.storage import compact_project, ensure_available, ensure_text_model, release_after_fusion, remove_generated, storage_settings, unshare
 from samcloud.engine.run_summary import RunSummary
@@ -535,7 +536,7 @@ def _plan_geometry_refinement(progress: "ProgressTracker | None", georeferenced:
 
 def _may_be_georeferenced(outdir: Path) -> bool:
     """Georeference state a resume run starts from (GPS reference to fit, or an AprilTag survey frame)."""
-    return (outdir / "gps_ref.txt").is_file() or _local_tag_georeferenced(outdir)
+    return can_be_georeferenced(outdir.parent)
 
 
 def _panorama_source_width(args) -> int | None:
@@ -857,15 +858,30 @@ def _is_local_crs(crs: str | None) -> bool:
 
 def _local_tag_georeferenced(outdir: Path) -> bool:
     """True when the passed AprilTag step placed the model into local survey coordinates (no georeference.json)."""
-    try:
-        report = json.loads((outdir.parent / "reports" / "control_points_report.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(report, dict) and report.get("source_frame") == LOCAL_TAGS_FRAME
+    return in_local_survey_frame(outdir.parent)
 
 
 def _is_georeferenced(outdir: Path) -> bool:
-    return (outdir / "georeference.json").is_file() or _local_tag_georeferenced(outdir)
+    return is_georeferenced(outdir.parent)
+
+
+def _resumed_georeference(outdir: Path, sparse_txt: Path, summary: RunSummary) -> bool:
+    """Georeference state of a run that continues with an existing model: placed by control points first, then by GPS."""
+    if _local_tag_georeferenced(outdir):
+        return True
+    georeference_path, gps_ref_path = outdir / "georeference.json", outdir / "gps_ref.txt"
+    if not can_be_georeferenced(outdir.parent):
+        return False
+    if not gps_ref_path.is_file() and not georeference_is_control_point_based(georeference_path):
+        return True  # nothing to fit again; the stored one stays
+    try:
+        georeference = _write_camera_centre_georeference(sparse_txt, gps_ref_path, georeference_path)
+        if georeference is not None:
+            summary.settings["georeference_residual_m"] = georeference["residual_m"]
+    except Exception as error:  # noqa: BLE001 - as in the full run
+        print(f"WARNING: Could not create GPS georeference: {error}")
+        return False
+    return True
 
 
 def _write_camera_centre_georeference(
@@ -1840,19 +1856,7 @@ def _resume_dense_stereo(
     sparse_txt.mkdir(parents=True, exist_ok=True)
     run([colmap, "model_converter", "--input_path", str(dense_dir / "sparse"), "--output_path", str(sparse_txt),
          "--output_type", "TXT"], summary=summary, stage="Preparing classification")
-    georeferenced = (outdir / "gps_ref.txt").is_file()
-    if georeferenced:
-        try:
-            georeference = _write_camera_centre_georeference(
-                sparse_txt, outdir / "gps_ref.txt", outdir / "georeference.json",
-            )
-            if georeference is not None:
-                summary.settings["georeference_residual_m"] = georeference["residual_m"]
-        except Exception as error:
-            print(f"WARNING: Could not create GPS georeference: {error}")
-            georeferenced = False
-    elif _local_tag_georeferenced(outdir):
-        georeferenced = True
+    georeferenced = _resumed_georeference(outdir, sparse_txt, summary)
     _classify_and_finish(
         args, outdir, dense_dir, sparse_txt, report_dir, summary, progress, classified_output, georeferenced,
     )
@@ -1887,19 +1891,7 @@ def _resume_classification(
         _ACTIVE_PROGRESS = progress
     _plan_geometry_refinement(progress, _may_be_georeferenced(outdir))
     summary.settings["classification_resumed"] = True
-    georeferenced = (outdir / "gps_ref.txt").is_file()
-    if georeferenced:
-        try:
-            georeference = _write_camera_centre_georeference(
-                sparse_txt, outdir / "gps_ref.txt", outdir / "georeference.json",
-            )
-            if georeference is not None:
-                summary.settings["georeference_residual_m"] = georeference["residual_m"]
-        except Exception as error:
-            print(f"WARNING: Could not create GPS georeference: {error}")
-            georeferenced = False
-    elif _local_tag_georeferenced(outdir):
-        georeferenced = True
+    georeferenced = _resumed_georeference(outdir, sparse_txt, summary)
     _classify_and_finish(
         args, outdir, dense_dir, sparse_txt, report_dir, summary, progress, classified_output, georeferenced,
     )
@@ -3330,7 +3322,7 @@ def _layer_cleanup_settings(args) -> dict | None:
 def _outdoor_units_per_metre(dense_dir: Path) -> float | None:
     """Cloud units per metre of an outdoor run: 1.0 when georeferenced, else the measured scale; None when unknown."""
     outdir = dense_dir.parent
-    if _is_georeferenced(outdir) or (outdir / "gps_ref.txt").is_file():
+    if can_be_georeferenced(outdir.parent):
         return 1.0
     from samcloud.core.metric_scale import metric_scale_decision
 
@@ -3529,7 +3521,7 @@ def _resolve_units_per_metre(args, dense_dir: Path, classified_raw: Path, fill_s
         outdir = dense_dir.parent
         info: dict = {"units_per_metre": 1.0, "source": "georeferenced"}
         metric = None
-        if not (_is_georeferenced(outdir) or (outdir / "gps_ref.txt").is_file()):
+        if not can_be_georeferenced(outdir.parent):
             # Same decision as the indoor plan (samcloud.core.metric_scale): an AprilTag-scaled or explicitly metric
             # cloud keeps 1.0 instead of the storey-height approximation.
             from samcloud.core.metric_scale import metric_scale_decision
@@ -3538,7 +3530,7 @@ def _resolve_units_per_metre(args, dense_dir: Path, classified_raw: Path, fill_s
             if metric.known_scale:
                 unit = 1.0 if metric.units_per_metre is None else float(metric.units_per_metre)
                 info = {"units_per_metre": unit, "source": metric.source}
-        if not (_is_georeferenced(outdir) or (outdir / "gps_ref.txt").is_file() or (metric is not None and metric.known_scale)):
+        if not (can_be_georeferenced(outdir.parent) or (metric is not None and metric.known_scale)):
             try:
                 from samcloud.colmap.surface_fusion import derive_units_per_metre
                 from samcloud.engine.ply_io import read_vertex_array
@@ -5536,7 +5528,8 @@ def main():
             automatic_model_used = True
             # without GPS the control points are what places the model
             georeferenced = georeferenced or (
-                not _is_tag_project(control_points_dir, gps_ref_path) and (sparse_dir.parent / "georeference.json").is_file())
+                not _is_tag_project(control_points_dir, gps_ref_path) and (
+                    (sparse_dir.parent / "georeference.json").is_file() or _is_local_crs(args.control_points_crs)))
 
     tag_georeferenced = tag_gate_failed = False
     if args.apriltags and not georeferenced and not automatic_model_used and args.control_points_mode != "automatic":

@@ -145,7 +145,7 @@ def _apriltag(project: Path) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     survey = _read_json(project / "reports" / "control_points_report.json")
     if isinstance(survey, dict) and survey.get("source_frame") == LOCAL_TAGS_FRAME:
-        found.append(("apriltag_survey", "control_points_report.json (local AprilTag survey frame)"))
+        found.append(("apriltag_survey", "control_points_report.json (local survey frame)"))
     report = _read_json(project / "reports" / "apriltag_report.json")
     if isinstance(report, dict):
         mode = str(report.get("mode", "none"))
