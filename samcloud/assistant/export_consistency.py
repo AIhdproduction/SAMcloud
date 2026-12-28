@@ -795,7 +795,7 @@ def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float 
     solids = {str(wall.GlobalId): footprint(wall) for wall in model.by_type("IfcWall")}
     # where two walls overlap the IFC cuts one of them: the same wall is there in both files, only counted to the other
     both = make_valid(unary_union(list(solids.values()))).intersection(
-        unary_union([entry["shape"] for entry in areas.values() if entry["class"] == "IfcWall"]))
+        unary_union([entry["shape"] for entry in areas.values() if entry["class"] == "IfcWall"])).buffer(0)  # areas only: walls that touch leave lines
     for product in [*model.by_type("IfcWall"), *model.by_type("IfcSpace")]:
         kind = "wall" if product.is_a("IfcWall") else "room"
         guid, name = str(product.GlobalId), str(product.Name or product.GlobalId)
@@ -817,7 +817,7 @@ def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float 
             bodies["plan/dxf"][entry["tag"]] = unary_union([entry["shape"], *(shape for _name, shape in voids)])
             if voids and not entry["uncut"]:
                 body = body.difference(unary_union([shape for _name, shape in voids]))
-        difference = entry["shape"].symmetric_difference(body)
+        difference = entry["shape"].symmetric_difference(body).buffer(0)
         parts = _wide_parts(difference.difference(both) if kind == "wall" else difference, tol_m)
         blamed: dict[tuple[str, str], float] = {}
         for part in parts:

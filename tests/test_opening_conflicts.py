@@ -35,6 +35,7 @@ def test_photo_window_in_front_of_a_measured_one_goes():
 
 @pytest.mark.parametrize("piece", [
     win(0.89, 0.05, 0.40, 90, source="photo"),  # the reveal, seen edge-on on a short line across the wall
+    win(1.03, 0.02, 0.40, 90, source="photo", thickness=0.2),  # behind the post between the window and the door beside it
     win(-0.80, 0.0, 0.40, 53, source="points"),
     win(0.45, 0.20, 0.66, 38, source="points"),  # an open casement
 ])
@@ -153,3 +154,17 @@ def test_host_is_the_wall_with_the_direction_of_the_opening():
     lines = [((0.1, 0.0), (1.7, 0.29)), ((0.0, 0.1), (2.0, 0.1))]
     assert host_index(np.array([0.9, 0.15]), np.array([1.0, 0.0]), 1.0, 0.3, lines, [0.37, 0.37], 1.0) == 1
     assert host_index(np.array([0.9, 0.15]), np.array([1.0, 0.0]), 1.0, 0.3, lines[:1], [0.37], 1.0) == 0
+
+
+def test_measured_window_without_a_wall_in_its_line_gets_one_on_the_outside():
+    from samcloud.ortho.vector.double_walls import _own_walls_of_windows
+    from samcloud.ortho.vector.raster_grid import RasterGrid
+
+    grid = RasterGrid(0, 4, 0.05, 160, 80)
+    room = np.zeros((80, 160), bool)
+    room[40:] = True  # y < 2
+    runs, faces = _runs(("exterior", (0, 2), (0, 4)))
+    window = win(4.0, 2.0, 1.8, 10.4)
+    assert _own_walls_of_windows(runs, faces, [window, win(6.5, 2.0, 0.8, source="photo")], 0.37, room, grid, 1.0) == 1
+    assert runs[1].thickness == 0.37 and faces[1].point(0.9, 0.37)[1] > faces[1].point(0.9)[1]
+    assert _own_walls_of_windows(runs, faces, [window], 0.37, room, grid, 1.0) == 0

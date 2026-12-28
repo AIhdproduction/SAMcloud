@@ -569,6 +569,8 @@ def build_double_walls(
     close_stats = _close_spans(spans, runs, faces, upm, keep_open=[opening for opening in openings if str(getattr(opening, "kind", "")).upper() in {"DOOR", "PASSAGE", "WINDOW"}])
     if close_stats:
         stats["double_wall_spans_closed"] = close_stats
+    if settings.refined_openings:
+        stats["double_wall_window_walls"] = _own_walls_of_windows(runs, faces, openings, exterior_value, roomish, grid, upm)
     if evidence is not None and settings.door_detect and not settings.refined_openings:
         openings, rejected = _reject_solid_doors(openings, runs, faces, evidence, grid, upm)
         stats["double_wall_doors_rejected"] = rejected
@@ -1601,6 +1603,31 @@ def _windows_along_their_wall(runs: list[WallRun], faces: list[_Face], openings:
             result[-1] = _replace_opening(opening, center=(float(place[0]), float(place[1])), axis_angle=math.atan2(sign * float(face.direction[1]), sign * float(face.direction[0])))
             turned += 1
     return result, turned
+
+
+def _own_walls_of_windows(runs: list[WallRun], faces: list[_Face], openings: list[Any], thickness: float, roomish: np.ndarray, grid: RasterGrid, upm: float) -> int:
+    """A window measured by points whose line has no wall piece within reach gets one along its own span.
+
+    Without a host it would be built into the nearest wall of another direction, or not at all."""
+    face_of = {face.index: face for face in faces}
+    added = 0
+    for opening in openings:
+        if (str(getattr(opening, "kind", "")).upper() != "WINDOW" or is_facade_window(opening) or "points" not in str(getattr(opening, "height_source", "") or "")
+                or host_run(opening, runs, face_of, upm) is not None):
+            continue
+        axis, centre = _axis_of(opening), np.asarray(opening.center, dtype=float)[:2]
+        half = float(opening.width) / 2.0 + 0.02 * upm
+        normal = np.asarray((-axis[1], axis[0]))
+        along = np.linspace(-0.8, 0.8, 5)[:, None] * half * axis[None, :]
+        # the opening lies on the room side of its wall: the body goes to the side with less room
+        room = [np.mean([_lookup(roomish, grid, centre + along + normal * sign * depth * upm).mean() for depth in (0.5, 0.75, 1.0)]) for sign in (1, -1)]
+        face = _Face(len(faces), centre - axis * half, centre + axis * half, {"type": "polyline", "points": [], "closed": False, "_source": "window_bridge"},
+                     side=1 if room[0] <= room[1] else -1)
+        faces.append(face)
+        face_of[face.index] = face
+        runs.append(WallRun(face.index, 0.0, face.length, thickness, "exterior", "door-fill"))
+        added += 1
+    return added
 
 
 def _cut_window_shadows(runs: list[WallRun], faces: list[_Face], openings: list[Any], upm: float) -> int:

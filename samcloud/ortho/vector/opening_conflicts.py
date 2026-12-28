@@ -18,6 +18,7 @@ SAME_SHARE = 0.4  # shared part of the narrower one: the same opening (as dedupe
 HEIGHT_SHARE = 0.3  # less common height: one above the other (a window over a door, two rows of windows)
 FRONT_M = 0.5  # two parallel windows closer than this are one: no room fits between them
 JAMB_M = 0.1  # measuring tolerance at the ends of a window
+POST_M = 0.3  # a post between a window and the opening beside it
 TOUCH_M = 0.02
 
 
@@ -62,9 +63,11 @@ def conflict(first: Span, second: Span) -> str | None:
         return "partial" if abs(across) <= band else None
     if not windows:
         return None  # doors of two walls meeting in a corner
-    reach = wide.width / 2 + JAMB_M
-    inside = min(reach, along + half_along) - max(-reach, along - half_along)
     in_wall = min(band, across + half_across) - max(-band, across - half_across)
+    # no window is as narrow as the wall it stands across: glass seen edge-on, also behind the post beside the jamb
+    edge_on = in_wall >= 0.8 * 2 * half_across and half_across > half_along
+    reach = wide.width / 2 + (POST_M if edge_on else JAMB_M)
+    inside = min(reach, along + half_along) - max(-reach, along - half_along)
     if inside < 0.8 * 2 * half_along - 1e-6 or in_wall <= 0:
         return None  # a corner window or the next segment of a bay goes on past the jamb
     # A reveal lies in the wall; a casement hinges at the pane and stands in front of the glass.
