@@ -279,7 +279,7 @@ def test_net_gain_does_not_keep_a_stored_door_deletion(tmp_path, monkeypatch):
 
     from samcloud.assistant.domains.indoor import IndoorDomain
 
-    monkeypatch.setattr("samcloud.assistant.visible_guard.check_indoor", lambda *_a: set())  # this test is about the score, not the scan points
+    monkeypatch.setattr("samcloud.assistant.visible_guard.check_indoor", lambda *_a, **_k: set())  # this test is about the score, not the scan points
     project = make_project(tmp_path, with_cloud=True)
     _use(monkeypatch, FakeProvider([call("delete_opening", target="O001", reason="suspected duplicate door"),
                                    verdict("O001"), verdict(), verdict(), verdict()]), DoorQuality())
