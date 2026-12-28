@@ -21,6 +21,13 @@
   },
   "title_empty": "Bereit für die nächste Rekonstruktion?",
   "workspace": {
+    "continue_hint_earlier": "Die klassifizierte und gefilterte Punktwolke eines früheren Laufs ist noch vollständig da. Dieser Lauf kann fortgesetzt werden. Es fehlt noch: {steps}.",
+    "continue_settings_changed": "Einstellungen oder Klassen wurden seit der Berechnung dieser Punktwolke geändert. Sie gelten erst nach einer neuen Klassifizierung. Beim Fortsetzen bleibt die bisherige Punktwolke.",
+    "continue_old_cloud": "Mit der bisherigen Punktwolke fortsetzen",
+    "continue_without_splat": "Ohne Splat fortsetzen",
+    "continue_without_splat_tooltip": "Schaltet den Gaussian Splat in diesem Projekt aus und macht mit dem Export weiter. Er kann später wieder eingeschaltet und berechnet werden.",
+    "continue_hint": "Der letzte Lauf wurde unterbrochen. Die klassifizierte und gefilterte Punktwolke ist fertig und wird nicht neu gerechnet. Es fehlt noch: {steps}.",
+    "continue_finish": "der Abschluss des Laufs",
     "drop_title": "Drohnenbilder oder eine 360°-Quelle hier ablegen",
     "drop_hint": "Erstelle zuerst ein Projekt und wähle dann den Bildordner oder die Panoramaquelle.",
     "create_project": "Projekt erstellen",
@@ -130,6 +137,7 @@
     "empty": "Noch keine gespeicherten Projekte. Erstelle dein erstes Projekt, um mit dem Ablauf zu beginnen."
   },
   "notify": {
+    "continue_started": "Die Verarbeitung läuft weiter. Die fertige Punktwolke bleibt.",
     "processing_started": "Verarbeitung gestartet. Lass SAMcloud geöffnet, während COLMAP und die Klassifizierung laufen.",
     "control_points_started": "Passpunkt-Georeferenzierung und Verarbeitung gestartet.",
     "reclassify_started": "Klassifizierung wird neu gerechnet.",

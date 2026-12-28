@@ -1,5 +1,7 @@
 {
   "error": {
+    "export_job_running": "A DXF/IFC, surroundings or splat computation of this project is still running. Please wait until it is finished.",
+    "nothing_to_continue": "There is no interrupted run with a finished point cloud to continue",
     "job_running": "A processing job is already running for this project",
     "job_still_running": "A processing job is still running for this project",
     "already_running": "Processing is already running for this project",

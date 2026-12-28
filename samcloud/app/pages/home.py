@@ -36,14 +36,17 @@ from samcloud.app.workflow_results import (
     PHASE_ORDER as _PHASE_ORDER,
     PHASE_STAGES as _PHASE_STAGES,
     drawings_older_than_cloud,
+    job_alive,
     run_alive,
     shown_workflow,
+    stopped_after_cloud,
 )
 from samcloud.colmap.loops import unsolved_places
 from samcloud.core.licence_status import depth_model_failure
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.engine import step_times
 from samcloud.engine.step_times import DXF
+from samcloud.splat.meta import stays
 from samcloud.splat.settings import splat_settings
 from samcloud.share.ui import render_project_share_button
 
@@ -202,11 +205,13 @@ def _dxf_ai_review_enabled(project: dict | None) -> bool:
     return False
 
 
-def _pipeline_processing_active(project: dict | None) -> bool:
+def _pipeline_processing_active(project: dict | None, directory: Path | None = None) -> bool:
     """Whether a point-cloud pipeline phase runs/queues (a standalone LAS export is deliberately excluded)."""
     workflow = project.get("workflow") if isinstance(project, dict) else None
     if not isinstance(workflow, dict):
         return False
+    if directory is not None:
+        workflow = shown_workflow(project, directory)  # without the steps of a run that is gone
     return any(
         workflow.get(phase) in {"running", "queued"}
         for phase in ("alignment", "dense_cloud", "classification", "refinement")
@@ -285,6 +290,34 @@ def _render_wrong_places(project_directory: Path) -> None:
             ui.label(t("home.wrong_places", count=count)).classes("text-sm text-amber-4")
 
 
+def _render_continue(project: dict, directory: Path, note: dict) -> None:
+    """A run that stopped after its cloud was finished: continue with what is left, with or without the splat."""
+    if job_alive(directory):  # its last job goes on alone
+        ui.label(t("processing.error.export_job_running")).classes("text-amber-4 text-sm q-mt-md").style("max-width: 80%").mark("continue-wait")
+
+        def follow() -> None:
+            if not job_alive(directory):
+                ui.navigate.reload()
+
+        ui.timer(2.0, follow)
+        return
+    changed = state.processing.settings_changed_since_cloud(directory, note)
+    splat = splat_settings(project)
+    open_splat = splat["enabled"] and not stays(directory, splat["quality"])
+    left = [*([t("splat.title")] if open_splat else []), *(["DXF/IFC"] if auto_dxf_requested(project.get("settings")) else [])]
+    hint = "home.workspace.continue_hint_earlier" if note.get("superseded") else "home.workspace.continue_hint"
+    ui.label(t(hint, steps=", ".join(left) or t("home.workspace.continue_finish"))).classes(
+        "sam-muted text-sm q-mt-md").style("max-width: 80%").mark("continue-hint")
+    if changed:
+        ui.label(t("home.workspace.continue_settings_changed")).classes("text-amber-4 text-sm q-mt-sm").style("max-width: 80%").mark("continue-changed")
+    with ui.row().classes("q-mt-md gap-2 justify-center"):
+        label = t("home.workspace.continue_old_cloud" if changed else "home.workspace.continue_processing")
+        ui.button(label, icon="play_arrow", on_click=lambda: _continue_after_cloud()).classes("sam-button-primary").mark("continue-run")
+        if open_splat:
+            ui.button(t("home.workspace.continue_without_splat"), icon="skip_next", on_click=lambda: _continue_after_cloud(without_splat=True)).props(
+                "outline").classes("sam-button-secondary").tooltip(t("home.workspace.continue_without_splat_tooltip")).mark("continue-without-splat")
+
+
 def _render_project_workspace(project: dict | None) -> None:
     """Render the useful entry action for either an empty or active workspace."""
     with ui.element("div").classes("sam-dropzone column items-center justify-center text-center"):
@@ -334,8 +367,14 @@ def _render_project_workspace(project: dict | None) -> None:
         mode = workflow.get("control_points_mode", "none")
         if processing_active:
             ui.label(t("home.workspace.processing_running")).classes("sam-muted text-sm q-mt-md")
-        if processing_active or _workflow_is_active(workflow):
+        active = processing_active or _workflow_is_active(workflow)
+        note = None if processing_active or is_scan(project) else stopped_after_cloud(state.active_project_directory)
+        if note is not None and note.get("superseded"):  # the state shown is the one of the run after it
+            _render_continue(project, state.active_project_directory, note)
+        if active:
             _render_processing_progress(project)
+        elif note is not None and not note.get("superseded"):
+            _render_continue(project, state.active_project_directory, note)
         elif workflow.get("control_points") == "waiting":
             ui.button(
                 t("home.workspace.continue_processing"),
@@ -914,7 +953,7 @@ def _render_workflow(project: dict | None) -> None:
     dxf_step_element = None
     dxf_reason = _dxf_unavailable_reason(project)
     dxf_step = (
-        _dxf_step_display(project, state.active_project_directory, _pipeline_processing_active(project))
+        _dxf_step_display(project, state.active_project_directory, _pipeline_processing_active(project, state.active_project_directory))
         if project is not None else {"status": "ready", "percent": 0.0}
     )
     dxf_bar = None
@@ -1060,7 +1099,7 @@ def _render_workflow(project: dict | None) -> None:
             current = _dxf_step_display(
                 current_project,
                 state.active_project_directory,
-                _pipeline_processing_active(current_project),
+                _pipeline_processing_active(current_project, state.active_project_directory),
             )
             current_reason = _dxf_unavailable_reason(current_project)
             if current["status"] == "ready" and current_reason is not None:
@@ -1111,7 +1150,7 @@ def _render_workflow(project: dict | None) -> None:
             current_dxf_step = _dxf_step_display(
                 current_project,
                 state.active_project_directory,
-                _pipeline_processing_active(current_project),
+                _pipeline_processing_active(current_project, state.active_project_directory),
             )
             current_dxf_reason = _dxf_unavailable_reason(current_project)
             if dxf_status_label is not None:
@@ -1207,6 +1246,17 @@ def _start_processing() -> None:
         state.processing.start_pipeline(state.active_project_directory)
         scan = is_scan(state.projects.load(state.active_project_directory))
         ui.notify(t("home.notify.scan_started" if scan else "home.notify.processing_started"))
+        ui.navigate.to("/")
+    except (OSError, ValueError) as error:
+        ui.notify(str(error), type="negative")
+
+
+def _continue_after_cloud(without_splat: bool = False) -> None:
+    if state.active_project_directory is None:
+        return
+    try:
+        state.processing.continue_after_cloud(state.active_project_directory, without_splat=without_splat)
+        ui.notify(t("home.notify.continue_started"))
         ui.navigate.to("/")
     except (OSError, ValueError) as error:
         ui.notify(str(error), type="negative")

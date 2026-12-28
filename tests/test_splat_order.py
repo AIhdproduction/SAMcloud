@@ -156,10 +156,54 @@ def test_the_plan_ends_with_the_splat_and_drops_one_that_stays(tmp_path, monkeyp
                            stop_after_alignment=False, geometry_refinement="1", gpu="1", classification_engine="sam3")
     names = [name for name, _ in pipeline._build_estimator(args, 10, {}, resume=False, dense_max_image_size=1000).plan]
     assert names[-1] == "splat" and names.index("classification") < names.index("geometry_refinement") < names.index("splat")
-    monkeypatch.setattr(pipeline, "_has_current_splat", lambda args: True)
+    args.outdir = str(tmp_path / "products")
+    (tmp_path / "project.samcloud.yml").write_text(yaml.safe_dump({"settings": {"splat": {"enabled": True}}}), encoding="utf-8")
+    monkeypatch.setattr(meta, "stays", lambda project, quality: True)
     for option, planned in (("resume_classification", False), ("reclassify", False), ("resume_dense_stereo", True)):
         plan = pipeline._build_estimator(SimpleNamespace(**vars(args), **{option: True}), 10, {}, resume=True, dense_max_image_size=1000).plan
         assert ("splat" in dict(plan)) is planned, option
+
+
+@pytest.mark.parametrize("photos, learned", [(100, [44.0]), (0, [])])
+def test_a_splat_nobody_planned_teaches_the_time_per_photo_or_nothing(tmp_path, monkeypatch, photos, learned):
+    """Switched on while the run works, or made again although one was there."""
+    products = tmp_path / "products"
+    products.mkdir()
+    if photos:
+        (products / "image_list.txt").write_text("a.jpg\n" * photos, encoding="utf-8")
+    now, rates = [0.0], []
+    estimator = ProgressEstimator([("classification", 100)], RateStore(None), photos=photos or None, clock=lambda: now[0])
+    monkeypatch.setattr(estimator.rates, "update", lambda name, seconds, units: rates.append((name, seconds / units)))
+    monkeypatch.setattr(pipeline, "_splat_requested", lambda args: True)
+    made = iter([{}, {"created_at": "now", "total_s": 4400.0}])
+    monkeypatch.setattr(pipeline, "_splat_meta", lambda args: next(made))
+    tracker, seen = pipeline.ProgressTracker(tmp_path / "progress.json", estimator), []
+
+    def look(*_args, **_kwargs):
+        for _ in range(3):
+            tracker.write(force=True)
+            seen.append(json.loads(tracker.path.read_text(encoding="utf-8")))
+            now[0] += 1000
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(pipeline, "run", look)
+    tracker.begin("classification")
+    now[0] += 300
+    estimator.update(99, 100)
+    tracker.write(force=True)
+    before = json.loads(tracker.path.read_text(encoding="utf-8"))["percent"]
+    pipeline._splat_stage(SimpleNamespace(outdir=str(products)), SimpleNamespace(settings={}), tracker, None)
+    assert [rate for name, rate in rates if name == "splat"] == learned
+    percents = [before, *(item["percent"] for item in seen)]
+    assert percents == sorted(percents) and before > 90 and seen[0]["stage_key"] == "splat"
+
+
+def test_a_splat_switched_off_during_the_run_leaves_the_estimate(tmp_path, monkeypatch):
+    estimator = ProgressEstimator([("classification", 100), ("splat", 100)], RateStore(None))
+    monkeypatch.setattr(pipeline, "_splat_requested", lambda args: False)
+    pipeline._splat_stage(SimpleNamespace(outdir=str(tmp_path / "products")), SimpleNamespace(settings={}),
+                          pipeline.ProgressTracker(tmp_path / "progress.json", estimator), None)
+    assert estimator._find("splat").status == "skipped"
 
 
 def test_the_percentage_never_goes_back(tmp_path):

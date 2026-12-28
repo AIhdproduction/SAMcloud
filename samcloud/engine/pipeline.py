@@ -56,6 +56,7 @@ from samcloud.colmap.matching import cuda_usable
 from samcloud.colmap.gravity import align_camera_model, align_sparse_model
 from samcloud.colmap.plane_fill import fill_classified_cloud
 from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, effective_config_file, load_global_config, write_config_overlay_report
+from samcloud.core.processes import FINISHED_CLOUD, finished_cloud, forget_finished_cloud, note_finished_cloud, supersede_finished_cloud
 from samcloud.core.licence_status import FEATURES_RECORD, RESULT_RECORD, copy_features_record, write_result_record
 from samcloud.core.project_manager import ProjectManager
 from samcloud.core.outdated import cameras_replaced, cameras_unfinished, clear_outdated, is_outdated, mark_outdated
@@ -261,6 +262,30 @@ def _has_current_splat(args) -> bool:
     return shown is not None and shown["outdated_reason"] != "source"
 
 
+def _splat_planned(args, same_cloud: bool) -> bool:
+    """Whether the run computes a splat, as far as it can be told before."""
+    if not _splat_requested(args):
+        return False
+    from samcloud.splat.meta import made_with_another_trainer, stays
+    from samcloud.splat.settings import read_splat_settings
+
+    try:
+        project = Path(args.outdir).resolve().parent
+        if made_with_another_trainer(project):
+            return False
+        return not (same_cloud and stays(project, read_splat_settings(project)["quality"]))
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):  # no project file yet
+        return True
+
+
+def _photo_count(outdir: Path) -> int:
+    """Photos of the alignment, 0 when the list is not there."""
+    try:
+        return sum(1 for line in (Path(outdir) / "image_list.txt").read_text(encoding="utf-8").splitlines() if line.strip())
+    except OSError:
+        return 0
+
+
 def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, dense_dir: Path | None = None) -> None:
     """Gaussian splat of the finished cloud, before the exports, as a process of its own. Whatever happens there, the run
     goes on. A splat that still fits gets only the eye level and start views of the new classes."""
@@ -277,10 +302,16 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, de
             print("The existing splat stays: it was made with another trainer. Compute it again in the app to replace it.")
             requested = False
         if not requested:
+            if progress and progress.estimator is not None:
+                progress.estimator.skip_stage("splat")  # switched off since the run began
             _splat_floor_stage(args, summary)
             return
+        known = True  # the work of the step, without which its time teaches nothing
         if progress:
-            progress.begin("splat")
+            planned = progress.estimator is not None and progress.estimator.planned("splat")
+            photos = None if planned else _photo_count(Path(args.outdir)) or None  # switched on since the run began, or made again
+            known = planned or photos is not None
+            progress.begin("splat", photos)
             progress.update(98, "Creating splat")
         estimator, before = progress.estimator if progress else None, _splat_meta(args).get("created_at")
         result = run([sys.executable, "-m", "samcloud.splat.run", "--project", str(project), "--keep-current",
@@ -294,7 +325,7 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, de
             if estimator is not None:
                 estimator.fail_stage()
         elif estimator is not None:  # its own time counts the steps an earlier attempt finished; a kept one teaches nothing
-            estimator.finish_stage(learn=not kept, seconds=made.get("total_s"))
+            estimator.finish_stage(learn=known and not kept, seconds=made.get("total_s"))
     except Exception as error:  # noqa: BLE001 - optional step
         print(f"WARNING: The splat step could not run: {error}")
         if isinstance(getattr(summary, "settings", None), dict):
@@ -471,8 +502,7 @@ def _build_estimator(
             plan.append(("superpoint_vote", num_images))
         if args.geometry_refinement == "1":
             plan.append(("geometry_refinement", num_images))
-        same_cloud = getattr(args, "resume_classification", False) or getattr(args, "reclassify", False)
-        if _splat_requested(args) and not (same_cloud and _has_current_splat(args)):
+        if _splat_planned(args, getattr(args, "resume_classification", False) or getattr(args, "reclassify", False)):
             plan.append(("splat", num_images))
     return ProgressEstimator(
         plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type,
@@ -4026,6 +4056,7 @@ def _refine_from_cache(
     classified_scores = classified_output.parent / "classified_scores.npz"
     classified_output.parent.mkdir(parents=True, exist_ok=True)
     classified_output.with_name(RESULT_RECORD).unlink(missing_ok=True)
+    forget_finished_cloud(outdir)
     shutil.copy2(cache / SAM_CLOUD, classified_raw)
     if (cache / SAM_SCORES).is_file():
         shutil.copy2(cache / SAM_SCORES, classified_scores)
@@ -4052,8 +4083,8 @@ def _refine_from_cache(
             plan.append(("superpoint_vote", views))
         if geometry_enabled:
             plan.append(("geometry_refinement", views))
-        if _splat_requested(args) and not _has_current_splat(args):
-            plan.append(("splat", views))
+        if _splat_planned(args, same_cloud=True):
+            plan.append(("splat", _photo_count(outdir) or views))
         progress.estimator = ProgressEstimator(
             plan, RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json",
                             profile=getattr(args, "capture_type", None),
@@ -4242,6 +4273,7 @@ def _classify_and_finish(
     *, cache_after_sam: bool = True, keep_caches: bool = False,
 ) -> None:
     """Run the unchanged classification, refinement, and optional export tail."""
+    forget_finished_cloud(outdir)
     _with_times(summary, "replaced_from", "classification")
     clear_outdated(outdir, "dense")  # cloud and text cameras are both there now
     _plan_geometry_refinement(progress, georeferenced)
@@ -4417,22 +4449,105 @@ def _finish_classification(
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
+    _finish_run(args, outdir, summary, progress, dense_dir, classified_output, export_classes)
+
+
+# What the user chooses for the classified and filtered cloud.
+CLOUD_OPTIONS = (
+    "class_set", "min_votes", "sam_tile_size", "sam_tile_min_overlap", "classification_mode", "classification_engine",
+    "background_threshold", "query_threshold", "threshold_sweep", "instances_enabled", "no_instances", "instance_query_threshold",
+    "instance_mask_threshold", "instance_min_mask_pixels", "instance_merge_overlap", "instance_min_shared_points", "instance_min_views",
+    "instance_min_points", "instance_split_radius_m", "instance_attach_radius_m", "depth_check_normals", "depth_check_normal_tol",
+    "depth_fill", "surface_fusion", "depth_model", "depth_usage", "geometry_refinement")
+
+
+def _cloud_options(args) -> dict:
+    options = {name: getattr(args, name, None) for name in CLOUD_OPTIONS}
+    options["depth_usage"] = options["depth_usage"] or load_global_config("colmap.yml").get("depth_prior", {}).get("usage")
+    try:
+        classes = json.loads(Path(args.classes_json).read_text(encoding="utf-8"))
+        options["classes"] = hashlib.sha256(json.dumps(classes, sort_keys=True).encode()).hexdigest()
+    except (AttributeError, OSError, TypeError, ValueError):
+        options["classes"] = None
+    return options
+
+
+def changed_cloud_options(arguments: list[str], finished: dict, *, given_only: bool = False) -> list[str]:
+    """Options of the command line ``arguments`` the finished cloud was not made with; ``given_only``: without those that
+    have their default, because whoever continues a run by hand does not repeat all of them."""
+    parser = _argument_parser()
+    args, made = parser.parse_args(arguments), finished.get("options") or {}
+    now = _cloud_options(args)
+    if made.get("class_set") == "auto" and now["class_set"] == finished.get("scene"):  # decided from the pictures, now fixed
+        now["class_set"] = "auto"
+    standard = _cloud_options(parser.parse_args(["--outdir", args.outdir]))
+    return [name for name, value in now.items()
+            if name in made and value != made[name] and not (given_only and value == standard[name])]
+
+
+def _finish_run(
+    args, outdir: Path, summary: RunSummary, progress: "ProgressTracker | None", dense_dir: Path, classified_output: Path,
+    export_classes: str,
+) -> None:
+    """Splat, optional LAS export, compaction and report. The cloud is finished: a run that stops from here on continues here."""
+    def note() -> None:
+        """What the rest of the run and its report need, for a run that has to continue."""
+        if classified_output.is_relative_to(outdir):
+            note_finished_cloud(outdir, {
+                "cloud": classified_output.relative_to(outdir).as_posix(), "dense_dir": str(dense_dir), "class_set": args.class_set,
+                "export_classes": str(export_classes), "options": getattr(args, "cloud_options", None),
+                "scene": "both" if getattr(args, "combined", False) else args.class_set, "run_id": summary.started_at.strftime("%Y%m%d_%H%M%SZ"),
+                "dense_points_fused": getattr(summary, "dense_points_fused", None), "settings": summary.settings})
+
+    note()
     _splat_stage(args, summary, progress, dense_dir)
-    if args.skip_export:
+    if not args.skip_export:  # a standards-compliant LAS file with RGB and class IDs
         if progress:
-            progress.finish()
-            progress.update(100, "Complete")
-        _compact_completed_project(outdir, summary)
-        summary.write("Completed")
-        return
-    run([sys.executable, str(Path(__file__).resolve().parent / "export_las.py"), "--input", str(classified_output),
-         "--output", str(outdir / "classified.las"), "--classes-json", export_classes,
-         "--class-set", args.class_set, "--engine", _classification_engine(args), "--source-crs", args.source_crs, "--target-crs", args.export_crs,
-         "--georeference", str(outdir / "georeference.json")], summary=summary, stage="LAS export")
+            progress.update(98, "Exporting LAS")
+        georeference = outdir / "georeference.json"
+        run([sys.executable, str(Path(__file__).resolve().parent / "export_las.py"), "--input", str(classified_output),
+             "--output", str(outdir / "classified.las"), "--classes-json", str(export_classes), "--class-set", args.class_set,
+             "--engine", _classification_engine(args), "--source-crs", args.source_crs, "--target-crs", args.export_crs,
+             *(["--georeference", str(georeference)] if georeference.is_file() else [])], summary=summary, stage="LAS export")
     if progress:
         progress.finish()
-    _compact_completed_project(outdir, summary)
+        progress.update(100, "Complete")
+    if "storage" not in summary.settings:  # else the run before this one has done it
+        _compact_completed_project(outdir, summary)
+        note()
     summary.write("Completed")
+    print(f"\nFinished. Classified point cloud: {classified_output}")
+    if not args.skip_export:
+        print(f"LAS with class IDs: {outdir / 'classified.las'}")
+
+
+def _continue_after_cloud(args, outdir: Path, summary: RunSummary, progress: "ProgressTracker | None", finished: dict) -> None:
+    """Continue a run that stopped after its cloud was classified and filtered: nothing before the splat is computed again."""
+    print(f"The classified and filtered cloud of run {finished.get('run_id')} is finished; the run continues with the splat and the "
+          "exports. Use --reclassify to classify again.")
+    summary.settings = {**(finished.get("settings") or {}), "cloud_taken_over": finished.get("run_id")}
+    if finished.get("dense_points_fused") is not None:
+        summary.dense_points_fused = finished["dense_points_fused"]
+    summary.settings["classified_output"] = str(outdir / finished["cloud"])
+    changed = changed_cloud_options(sys.argv[1:], finished, given_only=True)
+    if changed:
+        print("WARNING: These settings changed since the cloud was made and do not apply to it; use --reclassify for them: "
+              + ", ".join(changed))
+    for name, value in (finished.get("options") or {}).items():
+        if name in CLOUD_OPTIONS and name != "class_set":
+            setattr(args, name, value)  # what the cloud was made with
+    args.cloud_options, args.combined = finished.get("options"), finished.get("scene") == "both"
+    _with_times(summary, "take_over_cloud")
+    if progress:
+        images, capture_type = _photo_count(outdir), getattr(args, "capture_type", None)
+        progress.estimator = ProgressEstimator(
+            [("splat", images)] if images and _splat_planned(args, same_cloud=True) else [],
+            RateStore(PROJECT_ROOT / "projects" / ".samcloud_stage_rates.json", profile=capture_type),
+            photos=images or None, export=_export_plan(args, images, capture_type))
+        global _ACTIVE_PROGRESS
+        _ACTIVE_PROGRESS = progress
+    _finish_run(args, outdir, summary, progress, Path(finished.get("dense_dir") or outdir / "dense"), outdir / finished["cloud"],
+                finished.get("export_classes") or str(args.classes_json))
 
 
 def _argument_parser() -> argparse.ArgumentParser:
@@ -4558,7 +4673,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--resume-classification",
         action="store_true",
-        help="reuse the fused dense workspace and continue directly at SAM classification",
+        help="reuse the fused dense workspace and continue directly at SAM classification; a run that stopped after its "
+             "cloud was finished continues with the splat and the exports instead",
     )
     ap.add_argument("--control-points-dir", default=None, help="project control_points directory")
     ap.add_argument("--control-points-crs", default="EPSG:2056+5728")
@@ -4618,7 +4734,14 @@ def main():
         ap.error("--resume-classification cannot be combined with --resume-after-control-points")
     if args.resume_classification and args.resume_dense_stereo:
         ap.error("--resume-classification cannot be combined with --resume-dense-stereo")
-    if args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification or args.resume_dense_stereo:
+    args.cloud_options = _cloud_options(args)
+    finished = finished_cloud(Path(args.outdir).resolve()) if args.resume_classification else None
+    if args.resume_classification and finished is None and (Path(args.outdir) / FINISHED_CLOUD).is_file():
+        print("The noted cloud of the earlier run is not complete or belongs to other cameras; it is classified again.")
+    if finished is not None:  # only the splat and the exports are left
+        args.class_set = finished.get("class_set") or args.class_set
+        _AUTO_DXF_REQUEST.update(class_set=args.class_set)
+    elif args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification or args.resume_dense_stereo:
         _use_scene(args, Path(args.outdir).resolve().parent)
 
     progress = ProgressTracker(Path(args.progress_file)) if args.progress_file else None
@@ -4717,6 +4840,11 @@ def main():
     summary.times = step_times.load(outdir.parent, summary.started_at.isoformat())
     if exchanged:
         summary.times.publish()
+    if finished is not None:
+        _continue_after_cloud(args, outdir, summary, progress, finished)
+        return
+    if not (args.reclassify or args.refine_from_cache):  # those forget it when they start to change the cloud
+        forget_finished_cloud(outdir)
     if args.refine_from_cache:
         _refine_from_cache(args, outdir, report_dir, summary, progress, classified_output)
         return
@@ -5387,37 +5515,7 @@ def main():
     export_classes = _join_outside(args, outdir, classified_output, summary)
     write_result_record(classified_output, dense_dir, summary.settings.get("depth_prior"))
     clear_outdated(outdir, "classified")
-    _splat_stage(args, summary, progress, dense_dir)
-    if args.skip_export:
-        if progress:
-            progress.finish()
-            progress.update(100, "Complete")
-        _compact_completed_project(outdir, summary)
-        summary.write("Completed")
-        print(f"Finished. Classified point cloud ready for manual export: {classified_output}")
-        return
-
-    # 9) Export a standards-compliant LAS file with RGB and class IDs.
-    las_script = Path(__file__).resolve().parent / "export_las.py"
-    if progress:
-        progress.update(98, "Exporting LAS")
-    run([sys.executable, str(las_script),
-         "--input", str(classified_output),
-         "--output", str(outdir / "classified.las"),
-         "--classes-json", export_classes,
-         "--class-set", args.class_set,
-         "--source-crs", args.source_crs,
-         "--target-crs", args.export_crs,
-         *(["--georeference", str(georeference_path)] if georeference_path.is_file() else [])],
-        summary=summary, stage="LAS export")
-    if progress:
-        progress.finish()
-        progress.update(100, "Complete")
-
-    _compact_completed_project(outdir, summary)
-    summary.write("Completed")
-    print(f"\nFinished. Classified point cloud: {classified_output}")
-    print(f"LAS with class IDs: {outdir / 'classified.las'}")
+    _finish_run(args, outdir, summary, progress, dense_dir, classified_output, export_classes)
 
 
 _AUTO_DXF_REQUEST: dict | None = None
@@ -5611,7 +5709,8 @@ def _only_complete_run(args):
 
     if (args.reclassify or args.refine_from_cache or args.resume_after_control_points or args.resume_classification
             or args.resume_dense_stereo):
-        record_run(Path(args.outdir), "refinement" if args.refine_from_cache else "classification"
+        record_run(Path(args.outdir), "refinement" if args.refine_from_cache else "splat"
+                   if args.resume_classification and finished_cloud(Path(args.outdir).resolve()) else "classification"
                    if args.reclassify or args.resume_classification else "dense_cloud")
         yield
         return
@@ -5638,9 +5737,13 @@ def _only_complete_run(args):
 
 
 def run_cli() -> None:
-    with _only_complete_run(_argument_parser().parse_args()):
+    args = _argument_parser().parse_args()
+    products = Path(args.outdir).resolve()
+    with _only_complete_run(args):
+        supersede_finished_cloud(products, not (args.resume_classification and finished_cloud(products)))
         main()
         run_auto_dxf_stage()
+        forget_finished_cloud(products)  # nothing is left to continue
 
 
 if __name__ == "__main__":

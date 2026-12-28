@@ -100,6 +100,7 @@ class StepTimes:
         self.aligning = False
         self._running: dict[str, Any] | None = None
         self._timed, self._aligned = 0.0, False
+        self._earlier_rest = 0.0  # of the run whose finished cloud this one takes over
         if stopped := data.get("running"):  # its process died without a word
             self._keep_part(stopped.get("stage"), _number(stopped.get("seen")) - _number(stopped.get("started")))
 
@@ -157,6 +158,11 @@ class StepTimes:
                        if entry.get("run") == self.run or PHASES.index(group_of(name)[1]) < first}
         self._store()
 
+    def take_over_cloud(self) -> None:
+        """The run goes on behind the finished cloud: what an earlier one needed up to there stays."""
+        self.replaced_from("splat")
+        self._earlier_rest = self.seconds(OTHER_PROCESSING)
+
     def start_alignment(self) -> None:
         """The times of the present one stay until :meth:`publish`."""
         known = {**self.stages, **self.new}  # the last attempt, else the present alignment, filled the database
@@ -179,6 +185,7 @@ class StepTimes:
         """What lies between the measured steps."""
         rest, self._running = total - self._timed, None
         if rest >= 1:
+            rest, self._earlier_rest = rest + self._earlier_rest, 0.0
             self.record(OTHER_ALIGNMENT if self._aligned else OTHER_PROCESSING, rest, evidence="total of the run without its measured steps")
         self._store()
 
@@ -228,10 +235,13 @@ def from_metrics(project: Path) -> StepTimes:
     for number, run in enumerate(runs):
         stages, settings = run.get("stage_seconds") or {}, run.get("settings") or {}
         times.run, times._timed, times._aligned = str(run.get("run_id") or run.get("started_at") or number), 0.0, False
+        times._earlier_rest = 0.0
         if "Sparse reconstruction" in stages or "Scan import" in stages:
             times.start_alignment()
             times.continues_database(False)  # nothing in the reports says so
             times.publish()
+        elif settings.get("cloud_taken_over"):
+            times.take_over_cloud()
         elif settings.get("refined_from_cache"):
             times.replaced_from("refinement")
         elif settings.get("reclassified") or settings.get("classification_resumed"):

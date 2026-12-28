@@ -10,15 +10,14 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
 from samcloud.acquisition.scan import is_scan
+from samcloud.core.complete_file import complete as _complete
 from samcloud.core.outdated import is_outdated
-from samcloud.core.processes import pid_reused, recorded_run
+from samcloud.core.processes import RUN_RECORD, finished_cloud, pid_reused, recorded_run
 from samcloud.core.sparse_model import resolve_sparse_model
-from samcloud.engine.ply_io import _PLY_TYPES
 from samcloud.scan import status as scan_status
 
 # Estimator stages of each workflow phase.
@@ -53,41 +52,6 @@ def _epoch(value: Any) -> float:
         return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(str(value)).timestamp()
     except ValueError:
         return 0.0
-
-
-@lru_cache(maxsize=256)
-def _whole(path: Path, _modified_ns: int, size: int) -> bool:
-    """Whether a PLY or LAS file holds every point its header names (an interrupted export does not)."""
-    with path.open("rb") as file:
-        if path.suffix == ".las":
-            header = file.read(255)
-            if len(header) < 227 or header[:4] != b"LASF":
-                return False
-            count = int.from_bytes(header[247:255] if header[25] >= 4 else header[107:111], "little")
-            start, length = int.from_bytes(header[96:100], "little"), int.from_bytes(header[105:107], "little")
-            return count > 0 and size >= start + count * length
-        if file.readline().strip() != b"ply":
-            return False
-        count = length = 0
-        element = ""
-        for line in iter(file.readline, b""):
-            words = line.decode("ascii", errors="replace").split()
-            if words[:1] == ["end_header"]:
-                return count > 0 and size >= file.tell() + count * length
-            if words[:1] == ["element"]:
-                element = words[1]
-                count = int(words[2]) if element == "vertex" else count
-            elif words[:1] == ["property"] and element == "vertex":
-                length += int(_PLY_TYPES[words[1]][1:])
-    return False
-
-
-def _complete(path: Path) -> bool:
-    try:
-        stat = path.stat()
-        return _whole(path, stat.st_mtime_ns, stat.st_size)
-    except (OSError, ValueError, KeyError, IndexError):
-        return False
 
 
 def _alive(directory: Path) -> tuple[float, int] | None:
@@ -186,12 +150,71 @@ def _found(project: Mapping[str, Any], directory: Path) -> set[str]:
     return found
 
 
+def job_alive(directory: Path | str) -> bool:
+    """Whether a DXF/IFC, surroundings or splat job still writes into this project, also one whose pipeline is gone."""
+    from samcloud.splat.meta import load_splat_status
+
+    products = Path(directory) / "products"
+    for folder, started in (("dxf", "started"), ("environment", "started_at")):
+        record = scan_status.read_json(products / folder / "job_status.json")
+        try:
+            import psutil  # here, so that the app opens without it
+
+            pid = int(record.get("pid") or 0)
+            if record.get("state") == "running" and pid > 0 and psutil.pid_exists(pid) and not pid_reused(pid, record.get(started)):
+                return True
+        except (ImportError, TypeError, ValueError):
+            pass
+    return (load_splat_status(directory) or {}).get("state") == "running"
+
+
+def stopped_after_cloud(directory: Path | str) -> dict[str, Any] | None:
+    """The note of a run that stopped after its cloud was classified and filtered: it continues with the splat and the exports.
+    ``superseded`` in it: another run started since, but ended before it changed the cloud."""
+    note = finished_cloud(Path(directory) / "products")
+    return note if note is not None and run_alive(Path(directory)) is None else None
+
+
+def steps_of_finished_cloud(stored: Mapping[str, Any], directory: Path) -> dict[str, Any]:
+    """The workflow once the cloud is classified and filtered."""
+    report = scan_status.read_json(Path(directory) / "reports" / "control_points_report.json")
+    used = stored.get("control_points") in ("running", "completed") or (report.get("gate") or {}).get("passed") is True
+    return {**stored, **dict.fromkeys(("alignment", "dense_cloud", "classification", "refinement"), "completed"),
+            "control_points": "completed" if used else "skipped"}
+
+
+def _without_dead_run(project: Mapping[str, Any], stored: dict[str, Any], directory: Path) -> dict[str, Any]:
+    """The stored steps of a run that is gone (crash, restart of the computer or of the app) but finished the cloud."""
+    working = [phase for phase in PHASE_ORDER if stored.get(phase) in _ACTIVE]
+    exporting = stored.get("export") == "running" and (directory / "products" / RUN_RECORD).is_file()  # the export left its record
+    if is_scan(project) or not (working or exporting):
+        return stored
+    note = stopped_after_cloud(directory) if working else None
+    if working and (note is None or note.get("superseded")):
+        # or it came to its end while nobody watched it
+        metrics = scan_status.read_json(directory / "reports" / "run_metrics.json")
+        started = _epoch((project.get("processing") or {}).get("started_at") or 0)
+        products = directory / "products"
+        if not (metrics.get("status") == "Completed" and 0 < started <= _epoch(metrics.get("finished_at"))
+                and _complete(products / "classified" / "classified.ply") and not is_outdated(products, "classified")):
+            return stored
+    if run_alive(directory) is not None:
+        return stored
+    shown = steps_of_finished_cloud(stored, directory) if working else dict(stored)
+    if exporting:
+        shown["export"] = "not_started"
+    return shown
+
+
 def shown_workflow(project: Mapping[str, Any] | None, directory: Path | str | None) -> dict[str, Any]:
     """The stored workflow; a step that is ``not_started`` there but has a valid result is ``completed``.
 
-    What the app stored has priority: from the first step on that runs, waits or failed, nothing is derived.
+    What the app stored has priority: from the first step on that runs, waits or failed, nothing is derived. Only the steps
+    of a run that is gone and had finished its cloud are not left as running or failed.
     """
     stored = dict((project or {}).get("workflow") or {})
+    if directory is not None:
+        stored = _without_dead_run(project or {}, stored, Path(directory))
     phases = [phase for phase in PHASE_ORDER if phase in stored]
     busy = next((index for index, phase in enumerate(phases) if stored[phase] in _ACTIVE), len(phases))
     open_steps = {phase for phase in phases[:busy] if stored[phase] == "not_started"}

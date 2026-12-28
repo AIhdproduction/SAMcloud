@@ -773,6 +773,24 @@ def _products(b: _Builder) -> Section:
     return b.finish()
 
 
+def _drawing_steps(details: list[dict[str, Any]], times: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows of the DXF/IFC, whose sum is the time the overview shows. The files of the export jobs hold the steps of the
+    last job only, so they are listed when they are about all of it; otherwise the stages of the run (a scan) are."""
+    whole = times["groups"].get(step_times.DXF)
+    if whole is None:  # not made, or being made
+        return []
+    known = sum(step["seconds"] or 0.0 for step in details)
+    if not whole / 2 <= known <= whole + 1:
+        details = [{"name": name, "seconds": round(seconds, 1)} for name, seconds in times["stages"][step_times.DXF].items()]
+        known = sum(step["seconds"] for step in details)
+    if whole - known >= 1:
+        rest = next((step for step in details if step["name"] == "DXF/IFC"), None)
+        if rest is None:
+            details.append(rest := {"name": "DXF/IFC", "seconds": 0.0})
+        rest["seconds"] = round(rest["seconds"] + whole - known, 1)
+    return details
+
+
 def _runtimes(b: _Builder) -> Section:
     processing = _dict(b.processing())
     run_metrics = b.run_metrics()
@@ -782,22 +800,20 @@ def _runtimes(b: _Builder) -> Section:
                  for group, stages in times["stages"].items() if group not in (step_times.DXF, step_times.OTHER) for name, seconds in stages.items()]
     else:
         steps = [{"name": name, "seconds": _num(value)} for name, value in _dict(_dict(run_metrics).get("stage_seconds")).items()]
-    dxf = None if times and step_times.DXF in times["running"] else b.json("reports/dxf_run_metrics.json")  # not of a storey done already
-    for name, value in _dict(_dict(dxf).get("step_seconds")).items():
-        steps.append({"name": name, "seconds": _num(value)})
+    drawings = [{"name": name, "seconds": _num(value)}
+                for name, value in _dict(_dict(b.json("reports/dxf_run_metrics.json")).get("step_seconds")).items()]
     environment = b.json("products/environment/environment_report.json")
-    for name, value in _dict(_dict(environment).get("steps")).items():
-        steps.append({"name": f"environment: {name}", "seconds": _num(_dict(value).get("seconds"))})
+    drawings += [{"name": f"environment: {name}", "seconds": _num(_dict(value).get("seconds"))}
+                 for name, value in _dict(_dict(environment).get("steps")).items()]
+    steps += _drawing_steps(drawings, times) if times else drawings
     hardware = _dict(processing.get("hardware")) or None
     if hardware:
         b.run = True
     else:
         dataset = _dict(b.json("reports/dataset_report.json"))
         hardware = _dict(dataset.get("hardware")) or None
-    if times:
-        rest = times["total_seconds"] - sum(step["seconds"] or 0.0 for step in steps)
-        if rest >= 1:
-            steps.append({"name": "Other steps", "seconds": round(rest, 1)})
+    if times and (rest := times["groups"].get(step_times.OTHER)):
+        steps.append({"name": "Other steps", "seconds": round(rest, 1)})
     b.derived = bool(steps)
     b.has = bool(steps) or bool(hardware)
     b.data = {"steps": steps, "total_seconds": times["total_seconds"] if times else _num(_dict(run_metrics).get("total_seconds")),
