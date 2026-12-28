@@ -36,6 +36,7 @@ from samcloud.app.workflow_results import (
     PHASE_ORDER as _PHASE_ORDER,
     PHASE_STAGES as _PHASE_STAGES,
     drawings_older_than_cloud,
+    job_alive,
     run_alive,
     shown_workflow,
     stopped_after_cloud,
@@ -289,16 +290,29 @@ def _render_wrong_places(project_directory: Path) -> None:
             ui.label(t("home.wrong_places", count=count)).classes("text-sm text-amber-4")
 
 
-def _render_continue(project: dict, directory: Path) -> None:
+def _render_continue(project: dict, directory: Path, note: dict) -> None:
     """A run that stopped after its cloud was finished: continue with what is left, with or without the splat."""
+    if job_alive(directory):  # its last job goes on alone
+        ui.label(t("processing.error.export_job_running")).classes("text-amber-4 text-sm q-mt-md").style("max-width: 80%").mark("continue-wait")
+
+        def follow() -> None:
+            if not job_alive(directory):
+                ui.navigate.reload()
+
+        ui.timer(2.0, follow)
+        return
+    changed = state.processing.settings_changed_since_cloud(directory, note)
     splat = splat_settings(project)
     open_splat = splat["enabled"] and not stays(directory, splat["quality"])
     left = [*([t("splat.title")] if open_splat else []), *(["DXF/IFC"] if auto_dxf_requested(project.get("settings")) else [])]
-    ui.label(t("home.workspace.continue_hint", steps=", ".join(left) or t("home.workspace.continue_finish"))).classes(
+    hint = "home.workspace.continue_hint_earlier" if note.get("superseded") else "home.workspace.continue_hint"
+    ui.label(t(hint, steps=", ".join(left) or t("home.workspace.continue_finish"))).classes(
         "sam-muted text-sm q-mt-md").style("max-width: 80%").mark("continue-hint")
+    if changed:
+        ui.label(t("home.workspace.continue_settings_changed")).classes("text-amber-4 text-sm q-mt-sm").style("max-width: 80%").mark("continue-changed")
     with ui.row().classes("q-mt-md gap-2 justify-center"):
-        ui.button(t("home.workspace.continue_processing"), icon="play_arrow", on_click=lambda: _continue_after_cloud()).classes(
-            "sam-button-primary").mark("continue-run")
+        label = t("home.workspace.continue_old_cloud" if changed else "home.workspace.continue_processing")
+        ui.button(label, icon="play_arrow", on_click=lambda: _continue_after_cloud()).classes("sam-button-primary").mark("continue-run")
         if open_splat:
             ui.button(t("home.workspace.continue_without_splat"), icon="skip_next", on_click=lambda: _continue_after_cloud(without_splat=True)).props(
                 "outline").classes("sam-button-secondary").tooltip(t("home.workspace.continue_without_splat_tooltip")).mark("continue-without-splat")
@@ -353,10 +367,14 @@ def _render_project_workspace(project: dict | None) -> None:
         mode = workflow.get("control_points_mode", "none")
         if processing_active:
             ui.label(t("home.workspace.processing_running")).classes("sam-muted text-sm q-mt-md")
-        if processing_active or _workflow_is_active(workflow):
+        active = processing_active or _workflow_is_active(workflow)
+        note = None if processing_active or is_scan(project) else stopped_after_cloud(state.active_project_directory)
+        if note is not None and note.get("superseded"):  # the state shown is the one of the run after it
+            _render_continue(project, state.active_project_directory, note)
+        if active:
             _render_processing_progress(project)
-        elif not is_scan(project) and stopped_after_cloud(state.active_project_directory):
-            _render_continue(project, state.active_project_directory)
+        elif note is not None and not note.get("superseded"):
+            _render_continue(project, state.active_project_directory, note)
         elif workflow.get("control_points") == "waiting":
             ui.button(
                 t("home.workspace.continue_processing"),

@@ -151,6 +151,10 @@ overview shows **Continue processing**, which goes on with the splat, the export
 which switches the splat off first. On the command line `--resume-classification` does the same (`products/finished_cloud.json`
 notes the state); `--reclassify` classifies again.
 
+The note holds paths relative to the project and is only used while the cloud is whole and fits the cameras. If settings or classes of the
+cloud changed since, the overview says that they only apply after a new classification and offers to continue with the present cloud.
+While a DXF/IFC, surroundings or splat job of the stopped run is still at work, the project stays locked and continuing has to wait.
+
 A splat belongs to one dense reconstruction; new classes or filters do not make it outdated. After a new one `load_splat_meta` and `load_splat_status` return
 `outdated: true`: its coordinates no longer fit the point cloud, so it can still be looked at but is not the current
 result. A replaced photo (for example a person made unrecognisable) is found by the next run, which then trains again

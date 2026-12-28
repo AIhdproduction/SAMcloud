@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psutil
@@ -25,7 +26,8 @@ from samcloud.app import processing, splat_jobs
 from samcloud.app.pages import home, projects as projects_page
 from samcloud.app.state import state as app_state
 from samcloud.app.workflow_results import run_alive, shown_workflow, stopped_after_cloud
-from samcloud.core.processes import FINISHED_CLOUD
+from samcloud.classification.custom import project_classes_path
+from samcloud.core.processes import FINISHED_CLOUD, finished_cloud, note_finished_cloud
 from samcloud.engine import step_times
 from samcloud.splat.settings import read_splat_settings, write_splat_settings
 from test_workflow_results import _finished, _ply
@@ -225,7 +227,10 @@ def test_an_earlier_crash_offers_nothing(project, pipeline_process, monkeypatch)
     settings["stop"] = "SAM3 classification"
     app_state.processing.start_pipeline(project)  # it cannot start: the photos are missing
     launched[-1].wait(timeout=60)
-    assert _steps(project) == ["scene"] and stopped_after_cloud(project)
+    assert _steps(project) == ["scene"]
+    _wait(lambda: _stored(project)["workflow"]["alignment"] in ("failed", "running"), project)
+    assert set(shown_workflow(_stored(project), project).values()) & {"failed", "running"}  # not finished: the new run did nothing
+    assert stopped_after_cloud(project)["superseded"]
     (project / "products/dense/images/a.jpg").write_bytes(b"image")
     app_state.processing._jobs.clear()
     app_state.processing.start_pipeline(project)
@@ -259,6 +264,98 @@ def test_a_dead_las_export_leaves_no_locked_project(project, monkeypatch) -> Non
     _kill(sleeper)
     _restart_app(monkeypatch)
     assert shown_workflow(_stored(project), project)["export"] == "not_started" and not projects_page._project_is_processing(project)
+
+
+def _job(project: Path, kind: str, pid: int) -> None:
+    folder, name, started = {"dxf": ("dxf", "job_status.json", "started"), "environment": ("environment", "job_status.json", "started_at"),
+                             "splat": ("splat", "splat_status.json", "started_at")}[kind]
+    path = project / "products" / folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc).isoformat()
+    record = {"state": "running", "pid": pid, "pid_started_at": psutil.Process(pid).create_time(), started: now, "updated_at": now}
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", ["dxf", "environment", "splat"])
+def test_a_job_that_outlives_its_run_keeps_the_project_locked(project, kind) -> None:
+    (project / "products" / FINISHED_CLOUD).write_text(json.dumps({"cloud": "classified/classified.ply"}), encoding="utf-8")
+    job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        _job(project, kind, job.pid)
+        assert projects_page._project_is_processing(project)
+        for start in (app_state.processing.continue_after_cloud, app_state.processing.start_pipeline, app_state.processing.reclassify):
+            with pytest.raises(ValueError, match="still running"):
+                start(project)
+    finally:
+        _kill(job)
+    assert not projects_page._project_is_processing(project) and stopped_after_cloud(project)  # free again by itself
+
+
+def test_the_note_of_a_copied_project_names_the_copy(tmp_path) -> None:
+    original, copy = tmp_path / "original", tmp_path / "copy"
+    for root in (original, copy):
+        (root / "products/dense").mkdir(parents=True)
+        (root / "products/scan_cad").mkdir()
+        (root / "products/scan_cad/classes.json").write_text("{}", encoding="utf-8")
+        _ply(root / "products/classified/classified.ply", time.time())
+    products = original / "products"
+    note = {"cloud": "classified/classified.ply", "dense_dir": str(products / "dense"), "export_classes": str(products / "scan_cad/classes.json"),
+            "settings": {"classified_output": str(products / "classified/classified.ply"), "list": [str(products / "dense")]}}
+    note_finished_cloud(products, note)
+    text = (products / FINISHED_CLOUD).read_text(encoding="utf-8")
+    assert "original" not in text
+    (copy / "products" / FINISHED_CLOUD).write_text(text, encoding="utf-8")
+    found = finished_cloud(copy / "products")
+    target = copy.resolve() / "products"
+    assert Path(found["dense_dir"]) == target / "dense" and Path(found["export_classes"]) == target / "scan_cad/classes.json"
+    assert Path(found["settings"]["classified_output"]) == target / "classified/classified.ply"
+    # paths of another project are not used
+    (copy / "products" / FINISHED_CLOUD).write_text(json.dumps(note), encoding="utf-8")
+    found = finished_cloud(copy / "products")
+    assert found["dense_dir"] is None and found["export_classes"] is None
+    (copy / "products" / FINISHED_CLOUD).write_text(json.dumps({"cloud": "../../original/products/classified/classified.ply"}), encoding="utf-8")
+    assert finished_cloud(copy / "products") is None
+
+
+def _change(project: Path, section: str, **values) -> None:
+    document = _stored(project)
+    document["settings"].setdefault(section, {}).update(values)
+    app_state.projects.save(project, document)
+
+
+def test_changed_settings_are_told_and_the_old_ones_stay(project, pipeline_process, monkeypatch) -> None:
+    _crash(project, pipeline_process, monkeypatch, "Splat", restart=True)
+    changed = lambda: app_state.processing.settings_changed_since_cloud(project, stopped_after_cloud(project))  # noqa: E731
+    assert not changed()
+    before = _stored(project)
+    for section, values in (("classification", {"background_threshold": 0.7}), ("classification", {"min_votes": 5}),
+                            ("classification", {"class_set": "indoor", "scene": "indoor"}), ("refinement", {"surface_fusion": False}),
+                            ("refinement", {"depth_fill": False})):
+        _change(project, section, **values)
+        assert changed(), (section, values)
+        app_state.projects.save(project, before)
+    write_splat_settings(project, enabled=False)
+    assert not changed()  # the splat is not part of the cloud
+    classes = json.loads(project_classes_path(project).read_text(encoding="utf-8"))
+    (project / "config").mkdir(exist_ok=True)
+    (project / "config/classes.json").write_text(json.dumps({**classes, "note": "x"}), encoding="utf-8")
+    assert changed()
+    _change(project, "classification", background_threshold=0.7)
+    app_state.processing.continue_after_cloud(project)
+    _wait(lambda: _stored(project)["workflow"]["refinement"] == "completed", project)
+    log = (project / "reports/pipeline.log").read_text(encoding="utf-8")
+    assert "These settings changed since the cloud was made" in log and "background_threshold" in log
+    assert _steps(project).count("SAM3 classification") == 1
+
+
+def test_a_cut_cloud_is_classified_again_on_the_command_line(project, pipeline_process, monkeypatch) -> None:
+    _crash(project, pipeline_process, monkeypatch, "Splat", restart=True)
+    before = len(_steps(project))
+    _ply(project / "products/classified/classified.ply", time.time(), written=2)
+    (project / "products/dense/images/a.jpg").write_bytes(b"image")
+    run = subprocess.run([sys.executable, str(project / "driver.py"), str(project), "-", "--outdir", str(project / "products"), "--resume-classification",
+                          "--skip-export"], cwd=processing.PROJECT_ROOT, env=_environment(), capture_output=True, text=True, timeout=60)
+    assert _steps(project)[before:][:3] == ["scene", "SAM3 classification", "refine"], run.stdout[-2000:] + run.stderr[-2000:]
 
 
 # ---- the page ----
@@ -300,3 +397,30 @@ async def test_the_overview_offers_to_continue(project, monkeypatch, language, b
         (project / "products" / FINISHED_CLOUD).rename(project / "gone.json")
         await user.open("/")
         await user.should_not_see(marker="continue-run")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("language, wait, old, told, earlier", [
+    ("en", "is still running", "Continue with the present point cloud", "only apply after a new classification", "of an earlier run"),
+    ("de", "läuft noch", "Mit der bisherigen Punktwolke fortsetzen", "erst nach einer neuen Klassifizierung", "eines früheren Laufs")])
+async def test_the_overview_tells_why_it_waits_and_what_changed(project, monkeypatch, language, wait, old, told, earlier) -> None:
+    use_language(monkeypatch, language)
+    document = _stored(project)
+    document["workflow"].update(alignment="failed", dense_cloud="queued", classification="queued", refinement="queued")
+    app_state.projects.save(project, document)
+    note = {"cloud": "classified/classified.ply", "options": {"min_votes": 77}, "superseded": True}
+    (project / "products" / FINISHED_CLOUD).write_text(json.dumps(note), encoding="utf-8")
+    job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        _job(project, "dxf", job.pid)
+        async with user_simulation(root=lambda: None) as user:
+            ui.page("/")(_route)
+            await user.open("/")
+            await user.should_see(wait)
+            await user.should_not_see(marker="continue-run")
+            _kill(job)
+            await user.open("/")
+            for text in (old, told, earlier):
+                await user.should_see(text)
+    finally:
+        _kill(job)

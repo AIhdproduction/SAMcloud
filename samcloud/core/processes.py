@@ -61,8 +61,18 @@ def record_run(products: Path, phase: str, pid: int | None = None) -> None:
         pass
 
 
-def note_finished_cloud(products: Path, note: dict[str, Any]) -> None:
-    """From here on a stopped run continues with the splat and the exports. ``note["cloud"]`` is relative to ``products``."""
+IN_PROJECT = "<project>/"  # how the note writes a path of the project, so that it also fits a copy
+
+
+def _paths(value: Any, change: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _paths(item, change) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_paths(item, change) for item in value]
+    return change(str(value)) if isinstance(value, (str, Path)) else value
+
+
+def _write_note(products: Path, note: dict[str, Any]) -> None:
     path = Path(products) / FINISHED_CLOUD
     temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
@@ -72,15 +82,48 @@ def note_finished_cloud(products: Path, note: dict[str, Any]) -> None:
         print(f"WARNING: The finished cloud could not be noted; a stopped run would classify again: {error}", flush=True)
 
 
+def note_finished_cloud(products: Path, note: dict[str, Any]) -> None:
+    """From here on a stopped run continues with the splat and the exports. ``note["cloud"]`` is relative to ``products``."""
+    project = Path(products).resolve().parent
+
+    def relative(text: str) -> str:
+        path = Path(text)
+        return IN_PROJECT + path.relative_to(project).as_posix() if path.is_absolute() and path.is_relative_to(project) else text
+
+    _write_note(products, _paths(note, relative))
+
+
 def finished_cloud(products: Path) -> dict[str, Any] | None:
-    """The note of a run that stopped after its cloud was finished, while that cloud is there and fits the cameras."""
-    products = Path(products)
+    """The note of a run that stopped after its cloud was finished, while that cloud is whole and fits the cameras.
+
+    The paths in it are absolute again. ``dense_dir`` and ``export_classes`` are None when they do not lie in this project."""
+    from samcloud.core.complete_file import complete
+
+    products = Path(products).resolve()
+    project = products.parent
     try:
         note = json.loads((products / FINISHED_CLOUD).read_text(encoding="utf-8"))
-        usable = (products / note["cloud"]).stat().st_size > 0
+        cloud = (products / note["cloud"]).resolve()
     except (OSError, KeyError, TypeError, ValueError):
         return None
-    return note if usable and not is_outdated(products, "classified") and not is_outdated(products, "dense") else None
+    if not cloud.is_relative_to(products) or not complete(cloud) or is_outdated(products, "classified") or is_outdated(products, "dense"):
+        return None
+    note = _paths(note, lambda text: str(project / text[len(IN_PROJECT):]) if text.startswith(IN_PROJECT) else text)
+    for name in ("dense_dir", "export_classes"):
+        path = Path(note.get(name) or project.parent).resolve()
+        note[name] = str(path) if path.is_relative_to(project) and path.exists() else None
+    return note
+
+
+def supersede_finished_cloud(products: Path, superseded: bool = True) -> None:
+    """Another run starts: until it changes the cloud the note stays, but the state of the project is the one of that run."""
+    path = Path(products) / FINISHED_CLOUD
+    try:
+        note = json.loads(path.read_text(encoding="utf-8"))
+        if bool(note.get("superseded")) != superseded:
+            _write_note(products, {**note, "superseded": superseded})
+    except (OSError, AttributeError, ValueError):
+        pass
 
 
 def forget_finished_cloud(products: Path) -> None:

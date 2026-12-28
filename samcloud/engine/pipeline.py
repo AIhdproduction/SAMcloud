@@ -56,7 +56,7 @@ from samcloud.colmap.matching import cuda_usable
 from samcloud.colmap.gravity import align_camera_model, align_sparse_model
 from samcloud.colmap.plane_fill import fill_classified_cloud
 from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, effective_config_file, load_global_config, write_config_overlay_report
-from samcloud.core.processes import finished_cloud, forget_finished_cloud, note_finished_cloud
+from samcloud.core.processes import FINISHED_CLOUD, finished_cloud, forget_finished_cloud, note_finished_cloud, supersede_finished_cloud
 from samcloud.core.licence_status import FEATURES_RECORD, RESULT_RECORD, copy_features_record, write_result_record
 from samcloud.core.project_manager import ProjectManager
 from samcloud.core.outdated import cameras_replaced, cameras_unfinished, clear_outdated, is_outdated, mark_outdated
@@ -4452,6 +4452,39 @@ def _finish_classification(
     _finish_run(args, outdir, summary, progress, dense_dir, classified_output, export_classes)
 
 
+# What the user chooses for the classified and filtered cloud.
+CLOUD_OPTIONS = (
+    "class_set", "min_votes", "sam_tile_size", "sam_tile_min_overlap", "classification_mode", "classification_engine",
+    "background_threshold", "query_threshold", "threshold_sweep", "instances_enabled", "no_instances", "instance_query_threshold",
+    "instance_mask_threshold", "instance_min_mask_pixels", "instance_merge_overlap", "instance_min_shared_points", "instance_min_views",
+    "instance_min_points", "instance_split_radius_m", "instance_attach_radius_m", "depth_check_normals", "depth_check_normal_tol",
+    "depth_fill", "surface_fusion", "depth_model", "depth_usage", "geometry_refinement")
+
+
+def _cloud_options(args) -> dict:
+    options = {name: getattr(args, name, None) for name in CLOUD_OPTIONS}
+    options["depth_usage"] = options["depth_usage"] or load_global_config("colmap.yml").get("depth_prior", {}).get("usage")
+    try:
+        classes = json.loads(Path(args.classes_json).read_text(encoding="utf-8"))
+        options["classes"] = hashlib.sha256(json.dumps(classes, sort_keys=True).encode()).hexdigest()
+    except (AttributeError, OSError, TypeError, ValueError):
+        options["classes"] = None
+    return options
+
+
+def changed_cloud_options(arguments: list[str], finished: dict, *, given_only: bool = False) -> list[str]:
+    """Options of the command line ``arguments`` the finished cloud was not made with; ``given_only``: without those that
+    have their default, because whoever continues a run by hand does not repeat all of them."""
+    parser = _argument_parser()
+    args, made = parser.parse_args(arguments), finished.get("options") or {}
+    now = _cloud_options(args)
+    if made.get("class_set") == "auto" and now["class_set"] == finished.get("scene"):  # decided from the pictures, now fixed
+        now["class_set"] = "auto"
+    standard = _cloud_options(parser.parse_args(["--outdir", args.outdir]))
+    return [name for name, value in now.items()
+            if name in made and value != made[name] and not (given_only and value == standard[name])]
+
+
 def _finish_run(
     args, outdir: Path, summary: RunSummary, progress: "ProgressTracker | None", dense_dir: Path, classified_output: Path,
     export_classes: str,
@@ -4462,7 +4495,8 @@ def _finish_run(
         if classified_output.is_relative_to(outdir):
             note_finished_cloud(outdir, {
                 "cloud": classified_output.relative_to(outdir).as_posix(), "dense_dir": str(dense_dir), "class_set": args.class_set,
-                "export_classes": str(export_classes), "run_id": summary.started_at.strftime("%Y%m%d_%H%M%SZ"),
+                "export_classes": str(export_classes), "options": getattr(args, "cloud_options", None),
+                "scene": "both" if getattr(args, "combined", False) else args.class_set, "run_id": summary.started_at.strftime("%Y%m%d_%H%M%SZ"),
                 "dense_points_fused": getattr(summary, "dense_points_fused", None), "settings": summary.settings})
 
     note()
@@ -4494,6 +4528,15 @@ def _continue_after_cloud(args, outdir: Path, summary: RunSummary, progress: "Pr
     summary.settings = {**(finished.get("settings") or {}), "cloud_taken_over": finished.get("run_id")}
     if finished.get("dense_points_fused") is not None:
         summary.dense_points_fused = finished["dense_points_fused"]
+    summary.settings["classified_output"] = str(outdir / finished["cloud"])
+    changed = changed_cloud_options(sys.argv[1:], finished, given_only=True)
+    if changed:
+        print("WARNING: These settings changed since the cloud was made and do not apply to it; use --reclassify for them: "
+              + ", ".join(changed))
+    for name, value in (finished.get("options") or {}).items():
+        if name in CLOUD_OPTIONS and name != "class_set":
+            setattr(args, name, value)  # what the cloud was made with
+    args.cloud_options, args.combined = finished.get("options"), finished.get("scene") == "both"
     _with_times(summary, "take_over_cloud")
     if progress:
         images, capture_type = _photo_count(outdir), getattr(args, "capture_type", None)
@@ -4691,7 +4734,10 @@ def main():
         ap.error("--resume-classification cannot be combined with --resume-after-control-points")
     if args.resume_classification and args.resume_dense_stereo:
         ap.error("--resume-classification cannot be combined with --resume-dense-stereo")
+    args.cloud_options = _cloud_options(args)
     finished = finished_cloud(Path(args.outdir).resolve()) if args.resume_classification else None
+    if args.resume_classification and finished is None and (Path(args.outdir) / FINISHED_CLOUD).is_file():
+        print("The noted cloud of the earlier run is not complete or belongs to other cameras; it is classified again.")
     if finished is not None:  # only the splat and the exports are left
         args.class_set = finished.get("class_set") or args.class_set
         _AUTO_DXF_REQUEST.update(class_set=args.class_set)
@@ -5691,10 +5737,13 @@ def _only_complete_run(args):
 
 
 def run_cli() -> None:
-    with _only_complete_run(_argument_parser().parse_args()):
+    args = _argument_parser().parse_args()
+    products = Path(args.outdir).resolve()
+    with _only_complete_run(args):
+        supersede_finished_cloud(products, not (args.resume_classification and finished_cloud(products)))
         main()
         run_auto_dxf_stage()
-        forget_finished_cloud(Path(_argument_parser().parse_args().outdir).resolve())  # nothing is left to continue
+        forget_finished_cloud(products)  # nothing is left to continue
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from samcloud.acquisition.video import effective_image_directory
 from samcloud.app import splat_jobs
 from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import catalogue, t
-from samcloud.app.workflow_results import shown_workflow, stopped_after_cloud
+from samcloud.app.workflow_results import job_alive, steps_of_finished_cloud, stopped_after_cloud
 from samcloud.classification.custom import project_classes_path
 from samcloud.colmap.depth_prior import project_depth_model
 from samcloud.core.configuration import load_global_config
@@ -26,7 +26,7 @@ from samcloud.core.project_manager import apriltags_enabled
 from samcloud.core.storage import ensure_text_model, storage_settings
 from samcloud.engine.auto_dxf import auto_dxf_enabled
 from samcloud.core.outdated import is_outdated
-from samcloud.core.processes import record_run
+from samcloud.core.processes import record_run, supersede_finished_cloud
 from samcloud.pointcloud.georeference import ensure_project_georeference
 from samcloud.scan_cad.project import is_combined as has_inside_and_outside
 
@@ -44,6 +44,13 @@ def _project_control_points_mode(project: dict[str, Any]) -> str:
     if mode not in {"none", "after_alignment", "automatic", "auto"}:
         raise ValueError("invalid control-point mode")
     return mode
+
+
+def _require_no_job(project_directory: Path) -> None:
+    """Called before every job that changes the cloud or its cameras: nothing else may read or write them meanwhile."""
+    splat_jobs.require_no_run(project_directory)
+    if job_alive(project_directory):
+        raise ValueError(t("processing.error.export_job_running"))
 
 
 def optimize_control_points(project_directory: Path, project: dict[str, Any]) -> bool:
@@ -121,7 +128,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.job_running"))
-        splat_jobs.require_no_run(project_directory)
+        _require_no_job(project_directory)
         project = self._state.projects.load(project_directory)
         if not (project_directory / "control_points" / "detections.json").is_file():
             raise ValueError(t("processing.error.detections_missing"))
@@ -163,7 +170,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
-        splat_jobs.require_no_run(project_directory)
+        _require_no_job(project_directory)
         splat_jobs.require_idle()
 
         project = self._state.projects.load(project_directory)
@@ -193,6 +200,7 @@ class ProcessingManager:
         })
         self._state.projects.save(project_directory, project)
 
+        supersede_finished_cloud(project_directory / "products")
         command = self._pipeline_command(project_directory, project, mode)
         log_path = project_directory / "reports" / "pipeline.log"
         try:
@@ -302,7 +310,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
-        splat_jobs.require_no_run(project_directory)
+        _require_no_job(project_directory)
         splat_jobs.require_idle()
         if load_manifest(project_directory) is None:
             raise ValueError(t("processing.error.no_cache"))
@@ -314,6 +322,7 @@ class ProcessingManager:
             "progress": {"percent": 93, "stage": "Improving and filtering", "detail": ""},
         })
         self._state.projects.save(project_directory, project)
+        supersede_finished_cloud(project_directory / "products")
         command = [*self._pipeline_command(project_directory, project, "none"), "--refine-from-cache"]
         try:
             process = self._launch(command, project_directory / "reports" / "pipeline.log")
@@ -333,14 +342,14 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
-        splat_jobs.require_no_run(project_directory)
+        _require_no_job(project_directory)
         splat_jobs.require_idle()
         if not stopped_after_cloud(project_directory):
             raise ValueError(t("processing.error.nothing_to_continue"))
         if without_splat:
             write_splat_settings(project_directory, enabled=False)
         project = self._state.projects.load(project_directory)
-        workflow = project["workflow"] = {**shown_workflow(project, project_directory), "refinement": "running"}
+        workflow = project["workflow"] = {**steps_of_finished_cloud(project.get("workflow") or {}, project_directory), "refinement": "running"}
         project.setdefault("processing", {}).update({
             "last_error": "", "started_at": datetime.now(timezone.utc).isoformat(), "completed_at": "",
             "progress": {"percent": 98, "stage": "Improving and filtering", "detail": ""},
@@ -354,17 +363,25 @@ class ProcessingManager:
             project["processing"]["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
+        supersede_finished_cloud(project_directory / "products", False)
         record_run(project_directory / "products", "splat", getattr(process, "pid", None))  # until it does so itself
         with self._lock:
             self._jobs[project_directory] = process
         Thread(target=self._watch_pipeline, args=(project_directory, "refine", process), daemon=True).start()
+
+    def settings_changed_since_cloud(self, project_directory: Path, note: dict[str, Any]) -> bool:
+        """Whether the project asks for another classified cloud than the one of the stopped run."""
+        from samcloud.engine.pipeline import changed_cloud_options
+
+        project = self._state.projects.load(project_directory)
+        return bool(changed_cloud_options(self._pipeline_command(project_directory, project, "none")[3:], note))
 
     def reclassify(self, project_directory: Path) -> None:
         """Re-run only the classification (and step 6) on the finished dense cloud with the current settings."""
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
-        splat_jobs.require_no_run(project_directory)
+        _require_no_job(project_directory)
         splat_jobs.require_idle()
         if not reclassification_available(project_directory):
             raise ValueError(t("processing.error.dense_not_kept"))
@@ -379,6 +396,7 @@ class ProcessingManager:
             "progress": {"percent": 87, "stage": "Reclassifying", "detail": ""},
         })
         self._state.projects.save(project_directory, project)
+        supersede_finished_cloud(project_directory / "products")
         command = [*self._pipeline_command(project_directory, project, "none"), "--reclassify"]
         try:
             process = self._launch(command, project_directory / "reports" / "pipeline.log")
@@ -396,7 +414,7 @@ class ProcessingManager:
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
             raise ValueError(t("processing.error.already_running"))
-        splat_jobs.require_no_run(project_directory)
+        _require_no_job(project_directory)
         splat_jobs.require_idle()
         project = self._state.projects.load(project_directory)
         if project.get("workflow", {}).get("control_points") != "waiting":
@@ -424,6 +442,7 @@ class ProcessingManager:
         workflow.update({"control_points": "running", "dense_cloud": "running", "classification": "queued", "refinement": "queued"})
         project.setdefault("processing", {}).update({"last_error": "", "started_at": datetime.now(timezone.utc).isoformat(), "completed_at": "", "progress": {"percent": 57, "stage": "Applying control points", "detail": ""}})
         self._state.projects.save(project_directory, project)
+        supersede_finished_cloud(project_directory / "products")
         command = self._pipeline_command(project_directory, project, "none", resume_after_control_points=True)
         try:
             process = self._launch(command, project_directory / "reports" / "pipeline.log")
