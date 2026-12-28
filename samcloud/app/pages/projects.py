@@ -566,18 +566,10 @@ def render() -> None:
                 "auto-dxf-switch"
             )
 
-            def update_auto_dxf_visibility() -> None:
-                """DXF/IFC need SAM3: hide the switch while FlurSeg is the effective engine."""
-                engine_value, _ = creation_engine_and_auto_dxf(
-                    class_set.value, classification_engine.value, True
-                )
-                auto_dxf.set_visibility(engine_value != "flurseg")
-
-            class_set.on_value_change(lambda _: update_auto_dxf_visibility())
-            classification_engine.on_value_change(
-                lambda _: update_auto_dxf_visibility()
-            )
-            update_auto_dxf_visibility()
+            def engine_and_auto_dxf() -> tuple[str, bool]:
+                # A scan always uses SAM3, even after switching from a FlurSeg photo project.
+                engine = "sam3" if capture_type.value == SCAN else classification_engine.value
+                return creation_engine_and_auto_dxf(class_set.value, engine, auto_dxf.value)
 
             depth_model = ui.select(
                 dict(CREATION_DEPTH_MODELS),
@@ -612,7 +604,7 @@ def render() -> None:
                 ai_credentials = ai_creds.load_ai_credentials()
             except Exception:  # noqa: BLE001
                 ai_credentials = {}
-            with ui.card().classes("w-full gap-2").mark("create-ai-card"):
+            with ui.card().classes("w-full gap-2").mark("create-ai-card") as ai_card:
                 ui.label(t("projects.create.ai_title")).classes(
                     "text-base font-medium"
                 ).mark("create-ai-title")
@@ -784,6 +776,15 @@ def render() -> None:
                         lambda event: focus_field.set_class_set({"auto": None, "both": "indoor"}.get(event.value, event.value))
                     )
 
+            def update_auto_dxf_visibility() -> None:
+                engine, enabled = engine_and_auto_dxf()
+                auto_dxf.set_visibility(engine != "flurseg")
+                ai_card.set_visibility(enabled)
+
+            for control in (capture_type, class_set, classification_engine, auto_dxf):
+                control.on_value_change(update_auto_dxf_visibility)
+            update_auto_dxf_visibility()
+
             with ui.card().classes("w-full") as storage_card:
                 ui.label(t("projects.create.storage")).classes("text-base font-medium")
                 storage_switches = {
@@ -926,6 +927,11 @@ def render() -> None:
             recordings.on_value_change(lambda _: update_source_fields())
             update_source_fields()
 
+            def run_options() -> dict[str, Any]:
+                engine, enabled = engine_and_auto_dxf()
+                return {"class_set": class_set.value or "auto", "auto_dxf": enabled,
+                        "engine": engine, "splat": bool(splat_switch.value)}
+
             preflight_panel = PreflightPanel(
                 capture_type=capture_type,
                 image_directory=image_directory,
@@ -934,9 +940,7 @@ def render() -> None:
                 storage_switches=storage_switches,
                 projects_directory=lambda: state.projects.projects_directory,
                 video_path=video_path,
-                run_options=lambda: {"class_set": class_set.value or "auto", "auto_dxf": bool(auto_dxf.value),
-                                     "engine": creation_engine_and_auto_dxf(class_set.value, classification_engine.value)[0],
-                                     "splat": bool(splat_switch.value)},
+                run_options=run_options,
                 run_controls=(class_set, classification_engine, auto_dxf, splat_switch),
             )
             auto_dxf.on_value_change(lambda _: scan_form.show_estimate() if capture_type.value == SCAN else None)
@@ -976,11 +980,7 @@ def render() -> None:
                         raise ValueError(t("projects.create.select_capture_type"))
                     if class_set.value is None:
                         raise ValueError(t("projects.create.select_class_set"))
-                    engine_value, auto_dxf_value = creation_engine_and_auto_dxf(
-                        class_set.value,
-                        classification_engine.value,
-                        bool(auto_dxf.value),
-                    )
+                    engine_value, auto_dxf_value = engine_and_auto_dxf()
                     ai_choice = {
                         "provider": str(create_ai_provider.value or "").strip(),
                         "model": selected_model(),
@@ -1033,7 +1033,11 @@ def render() -> None:
                         write_splat_settings(project_directory, enabled=True, quality=splat_quality.value,
                                              trainer=splat_trainer.value)
                     if focus_field is not None:
-                        project_focus.save(project_directory, focus_field.value())
+                        try:
+                            project_focus.save(project_directory, focus_field.value())
+                        except (OSError, ValueError):
+                            if auto_dxf_value:
+                                raise
                     state.open_project(project_directory)
                     ui.notify(t("projects.create.created", name=project_directory.name))
                     ui.navigate.to("/")
