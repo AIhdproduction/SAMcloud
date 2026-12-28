@@ -929,7 +929,7 @@ def _step_scene(project, out, cfg, cache):
     _dump(cache / "scene.pkl", {"scene": scene, "dxf": dxf, "qa": qa}); return {"elements": len(scene.elements)}
 
 
-def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False, provider=None, model=None, fresh=False):
+def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False, provider=None, model=None, fresh=False, progress=None):
     """Automatic AI review of the site scene (``samcloud.dxf.ai_review``), between ``scene`` and ``export``.
 
     Never raises: an inactive, unavailable, failing or timed-out review only gives a report, and the export uses the
@@ -958,7 +958,7 @@ def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False,
             report["line"] = format_summary_line(report)
         else:
             report = run_review_step(project, "site", "outdoor", ai_review=ai_review, provider=provider, model=model, logger=log,
-                                     fresh=fresh)
+                                     fresh=fresh, progress=progress)
             record_in_run_summary(project, [str(report.get("line") or "")])
         if (int(report.get("applied_edits") or 0) > 0 or int(report.get("undone_edits") or 0) > 0
                 or int(report.get("auto_applied_edits") or 0) > 0):  # auto-stage edits reach the scene too
@@ -1533,14 +1533,30 @@ def _apply_boundary(name: str, out: Path, cache: Path) -> dict | None:
     return dict(counts) if name in ("pavement", "vegetation", "site") else None
 
 
+def _ai_progress(out: Path, forward):
+    """Progress of the AI in the outdoor chain: ``ai_progress.json`` for the page (:func:`env_job.environment_job_status`),
+    then ``forward`` of the caller."""
+    def progress(fraction, text):
+        try:
+            _json(out / "ai_progress.json", {"fraction": round(float(fraction), 4), "text": str(text or ""), "updated_at": time.time()})
+        except OSError as exc:  # only shown
+            LOGGER.info("AI progress not written: %s", exc)
+        if forward is not None:
+            forward(fraction, text)
+
+    return progress
+
+
 def run_environment(project_dir, *, out_dir=None, config=None, steps=None, resume=True, cad_only=False, ai_review=None,
-                    ai_provider=None, ai_model=None, ai_review_fresh=False) -> dict:
+                    ai_provider=None, ai_model=None, ai_review_fresh=False, progress=None) -> dict:
     """Run the resumable outdoor chain (:func:`_run_environment`) with the AI co-decision of the run
     (:func:`samcloud.assistant.advisor.codecide_run`: on with the AI review, never for a ``cad_only`` rebuild unless
-    ``ai_review`` is True; the geometry scripts fall back to their own rules without it)."""
+    ``ai_review`` is True; the geometry scripts fall back to their own rules without it).  ``progress(fraction, text)``
+    hears what the AI does."""
     from samcloud.assistant.advisor import codecide_run
 
-    cache = (Path(out_dir) if out_dir else Path(project_dir) / "products" / "environment") / "cache"
+    out = Path(out_dir) if out_dir else Path(project_dir) / "products" / "environment"
+    cache, progress = out / "cache", _ai_progress(out, progress)
     frame: dict = {}
 
     def load_frame():  # the photos need the load frame; read once, only when a question has photos
@@ -1554,13 +1570,14 @@ def run_environment(project_dir, *, out_dir=None, config=None, steps=None, resum
     from samcloud.dxf.ai_review import pin_run_model
 
     ai_provider, ai_model = pin_run_model(project_dir, codecide, ai_provider, ai_model)
-    with codecide_run(project_dir, "site", ai_review=codecide, provider=ai_provider, model=ai_model, log=print, frame=load_frame):
+    with codecide_run(project_dir, "site", ai_review=codecide, provider=ai_provider, model=ai_model, log=print, frame=load_frame,
+                      tick=lambda text: progress(0.0, text)):
         return _run_environment(project_dir, out_dir=out_dir, config=config, steps=steps, resume=resume, cad_only=cad_only, ai_review=ai_review,
-                                ai_provider=ai_provider, ai_model=ai_model, ai_review_fresh=ai_review_fresh)
+                                ai_provider=ai_provider, ai_model=ai_model, ai_review_fresh=ai_review_fresh, progress=progress)
 
 
 def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resume=True, cad_only=False, ai_review=None,
-                     ai_provider=None, ai_model=None, ai_review_fresh=False) -> dict:
+                     ai_provider=None, ai_model=None, ai_review_fresh=False, progress=None) -> dict:
     """Run the resumable outdoor chain; failures are recorded and independent steps continue.
 
     ``cad_only`` (used after AI-assistant edits, typically with ``steps="scene,export,qa"``) makes the export step write
@@ -1625,7 +1642,8 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
         try:
             if name == "ai_review":
                 outputs=_step_ai_review(project,out,cfg,cache,ai_review=ai_review,cad_only=cad_only,provider=ai_provider,model=ai_model,
-                                        fresh=ai_review_fresh)
+                                        fresh=ai_review_fresh, progress=progress)
+                if progress is not None: progress(1.0, "")
             else:
                 outputs=_step_report(project,out,cfg,cache,state) if name=="report" else (_step_export(project,out,cfg,cache,cad_only=True) if name=="export" and cad_only else HANDLERS[name](project,out,cfg,cache))
             if name in ("terrain", "pavement", "tin", "vegetation", "site"):

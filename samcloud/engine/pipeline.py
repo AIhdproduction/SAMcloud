@@ -5663,15 +5663,17 @@ def run_auto_dxf_stage() -> None:
         result = None
         error = None
         try:
-            from samcloud.engine.auto_dxf import STAGE_TEXT, _write_progress, pipeline_run_completed
+            from samcloud.engine.auto_dxf import REVIEW_DETAIL, STAGE_TEXT, _write_progress, pipeline_run_completed
             if not pipeline_run_completed(request["project_dir"], request["started"]):
                 return
             from samcloud.drone.run_environment import run_environment
             # finished steps count only for the same cloud, coordinates and settings (the AI review costs quota)
             inputs, record = _environment_inputs(request["project_dir"])
-            _write_progress(request["progress_file"] and Path(request["progress_file"]), STAGE_TEXT)
+            progress_file = request["progress_file"] and Path(request["progress_file"])
+            _write_progress(progress_file, STAGE_TEXT)
             same = record.is_file() and record.read_text(encoding="utf-8").strip() == inputs
-            result = run_environment(request["project_dir"], steps=None, resume=same)
+            result = run_environment(request["project_dir"], steps=None, resume=same,
+                                     progress=lambda _fraction, text: _write_progress(progress_file, STAGE_TEXT, REVIEW_DETAIL if text else ""))
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text(inputs, encoding="utf-8")
             if not same:

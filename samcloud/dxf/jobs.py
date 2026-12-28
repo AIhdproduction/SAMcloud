@@ -1203,7 +1203,18 @@ def run_all(
     started_at = datetime.now(timezone.utc).isoformat()
     from samcloud.assistant import limit_wait
 
-    started_clock, waited_before = time.monotonic(), limit_wait.waited()
+    started_clock, waited_before = limit_wait.working_clock(), limit_wait.waited()
+    shown: dict[str, Any] = {"fraction": 0.0, "stage": "Starting"}
+
+    def report(fraction: float, stage: str) -> None:
+        shown.update(fraction=fraction, stage=stage)
+        progress(fraction, stage)
+
+    def waiting(text: str) -> None:
+        """The co-decision waits for the usage limit: keep the step, show ``text`` ("" = it goes on)."""
+        step, dash, _ = str(shown["stage"]).partition(" – ")
+        progress(shown["fraction"], (f"{step}{dash}{text}" if dash else text) if text else shown["stage"])
+
     step_seconds: dict[str, float] = {}
     review: dict[str, Any] = {}
     status = "failed"
@@ -1216,10 +1227,11 @@ def run_all(
                                               ai_provider, ai_model)
         # AI co-decision inside the geometry scripts of this run (on with the AI review; the scripts' rules are the fallback)
         with codecide_run(project_dir, str(level_id or "site"), ai_review=True if ai_review_fresh and ai_review is None else ai_review,
-                          provider=ai_provider, model=ai_model, log=logger.info, cancel_check=cancel.is_cancelled) as advisor:
+                          provider=ai_provider, model=ai_model, log=logger.info, cancel_check=cancel.is_cancelled,
+                          tick=waiting) as advisor:
             if ai_second_pass:
                 _load_advisor_answers(project_dir, advisor, logger)
-            _run_all_steps(project_dir, las_path, level_id, progress, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
+            _run_all_steps(project_dir, las_path, level_id, report, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
                            language=language, ai_review=False if ai_second_pass == "reviewed" else ai_review, ai_provider=ai_provider, ai_model=ai_model, review=review,
                            ai_review_fresh=ai_review_fresh, refresh_levels=refresh_levels)
             _save_advisor_answers(project_dir, advisor, logger)
@@ -1235,7 +1247,7 @@ def run_all(
             "status": status,
             "started_at": started_at,
             "finished_at": datetime.now(timezone.utc).isoformat(),
-            "total_seconds": round(time.monotonic() - started_clock - waited, 3),
+            "total_seconds": round(limit_wait.working_clock() - started_clock, 3),
             **({"limit_wait_seconds": round(waited, 1)} if waited else {}),
             "step_seconds": step_seconds,
         }

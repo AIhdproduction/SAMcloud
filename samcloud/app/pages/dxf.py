@@ -1088,7 +1088,8 @@ class DxfPage:
         if not review_open and self.queue_after_splat((action, level_id), force, self.follow_up_exports(action, level_id)):
             return
         try:
-            self.controller.start_job(action, level_id, force=force, **({"review_open": True} if review_open else {}))
+            with export_queue.one_run(self.shared, new=True):
+                self.controller.start_job(action, level_id, force=force, **({"review_open": True} if review_open else {}))
         except (ValueError, RuntimeError) as error:
             ui.notify(str(error), type="negative")
             return
@@ -1111,6 +1112,7 @@ class DxfPage:
         self.assistant_queue = steps + [other for other in self.assistant_queue if other not in steps]
         self.assistant_outcome = export_queue.no_outcome()
         self.shared.forced = step if force else None
+        self.shared.limit_run = ""
         self.show_waiting()
         return True
 
@@ -1396,6 +1398,7 @@ class DxfPage:
         self.assistant_queue = steps
         if self.assistant_jobs_running():
             return True  # started when the running job ends
+        self.shared.limit_run = ""
         if export_queue.waits_for_splat(self.shared):
             self.show_waiting()
             return True
@@ -1859,7 +1862,7 @@ class DxfPage:
         card = self.controller.compute_card_rows(None)
         status = card["status"]
         waiting = not status["running"] and export_queue.waits_for_splat(self.shared)
-        signature = repr((card["rows"], card["qa"], status["state"], waiting))
+        signature = repr((card["rows"], card["qa"], status["state"], waiting, status.get("activity")))
         if signature == self.env_signature:
             return
         self.env_signature = signature
@@ -1870,9 +1873,10 @@ class DxfPage:
             done = sum(
                 1 for item in steps if item["status"] in ("done", "failed", "skipped")
             )
-            self.env_stage.set_text(
-                t("dxf.compute.env_progress", done=done, total=len(steps))
-            )
+            text = t("dxf.compute.env_progress", done=done, total=len(steps))
+            if status.get("activity"):
+                text += f" · {_stage_label(status['activity'])}"
+            self.env_stage.set_text(text)
         elif waiting:
             self.env_stage.set_text(self.waiting_text())
         elif status["state"] == "finished":
@@ -1920,7 +1924,8 @@ class DxfPage:
         if not review_open and self.queue_after_splat((export_queue.ENV_ACTION_PREFIX, None), rerun_all, []):
             return
         try:
-            self.controller.start_environment_job(rerun_all, **({"review_open": True} if review_open else {}))
+            with export_queue.one_run(self.shared, new=True):
+                self.controller.start_environment_job(rerun_all, **({"review_open": True} if review_open else {}))
         except (ValueError, RuntimeError) as error:
             ui.notify(str(error), type="negative")
             return

@@ -206,7 +206,8 @@ def environment_job_status(project_dir: Path | str) -> dict[str, Any]:
 
     Keys: ``state`` (idle / running / finished / failed), ``running``, ``pid``, ``started_at``, ``finished_at``,
     ``rerun_all``, ``error``, ``steps`` (one ``{name, status, seconds, error}`` per chain step; status is done / failed /
-    skipped / running / pending), ``progress`` (0..1) and ``qa``.
+    skipped / running / pending), ``progress`` (0..1), ``activity`` (what the AI of the running job does now, "" = nothing) and
+    ``qa``.
     """
     project = Path(project_dir)
     record, running = _current_job(project)
@@ -241,10 +242,18 @@ def environment_job_status(project_dir: Path | str) -> dict[str, Any]:
         seconds = item.get("seconds")
         steps.append({"name": name, "status": status, "seconds": float(seconds) if isinstance(seconds, (int, float)) else None,
                       "error": error})
+    activity = ""
+    if running:
+        said = _read_json(environment_dir(project) / "ai_progress.json", {}) or {}
+        try:
+            if float(said["updated_at"]) >= datetime.fromisoformat(str(record["started_at"])).timestamp():
+                activity = str(said.get("text") or "")
+        except (KeyError, TypeError, ValueError):
+            pass
     finished_count = sum(1 for item in steps if item["status"] in _TERMINAL)
     return {
         "state": state, "running": running, "pid": record.get("pid"), "started_at": record.get("started_at"),
         "finished_at": record.get("finished_at"), "rerun_all": bool(record.get("rerun_all")),
         "error": record.get("error"), "steps": steps, "progress": finished_count / len(ENVIRONMENT_STEPS),
-        "qa": qa_summary(project),
+        "activity": activity, "qa": qa_summary(project),
     }

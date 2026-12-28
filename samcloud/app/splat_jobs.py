@@ -25,6 +25,7 @@ from samcloud.app import export_queue
 from samcloud.app.i18n import t, translate_or
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.app.workflow_results import run_alive, shown_workflow
+from samcloud.assistant import limit_wait
 from samcloud.splat import trainer
 from samcloud.splat.meta import cancel_run, ended, load_splat_meta, load_splat_status, splat_directory, write_json
 from samcloud.splat.settings import read_splat_settings, splat_settings, write_splat_settings
@@ -144,6 +145,14 @@ def require_idle() -> None:
     project_dir = running_project()
     if project_dir is not None:
         raise ValueError(t("splat.error.blocks_other_jobs", project=project_dir.name))
+
+
+def waiting_hint() -> str:
+    """Why a requested splat has not started: another job computes, or keeps the card while its AI waits for its limit."""
+    waits = [entry for project_dir in _projects() if (entry := limit_wait.current(project_dir))]
+    if waits:
+        return t("splat.waiting_hint_limit", time=limit_wait.clock_text(max(float(entry["resume_at"]) for entry in waits)))
+    return t("splat.waiting_hint")
 
 
 def busy() -> bool:

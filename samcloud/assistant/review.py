@@ -936,6 +936,13 @@ def _summarize_arguments(arguments: Any) -> str:
     return text if len(text) <= 160 else text[:157] + "..."
 
 
+def _now() -> float:
+    """The clock of the time limit and the stall guard: neither a wait for the usage limit nor a sleeping computer counts."""
+    from samcloud.assistant.limit_wait import working_clock
+
+    return working_clock(time.monotonic())
+
+
 class _DeadlineProvider:
     """Wraps a provider: no request starts after the deadline (``inf`` = none), every request's timeout ends at the
     deadline, and every request, answer and tool call updates ``heartbeat["t"]`` (the stall guard watches it).  The
@@ -956,7 +963,7 @@ class _DeadlineProvider:
             heartbeat
             if heartbeat is not None
             else {
-                "t": time.monotonic(),
+                "t": _now(),
                 "phase": "model",
                 "tool": "",
                 "args_summary": "",
@@ -971,7 +978,7 @@ class _DeadlineProvider:
         args_summary: str | None = None,
     ) -> None:
         """Update the heartbeat: always the timestamp, and only the extras that were given."""
-        self._heartbeat["t"] = time.monotonic()
+        self._heartbeat["t"] = _now()
         if phase is not None:
             self._heartbeat["phase"] = phase
         if tool is not None:
@@ -988,13 +995,13 @@ class _DeadlineProvider:
         limit = self._qa_keepalive_s if limit_s is None else max(0.0, float(limit_s))
         previous = self._heartbeat.get("phase", "model")
         stop = threading.Event()
-        started = time.monotonic()
+        started = _now()
 
         def tick() -> None:
             while not stop.wait(KEEPALIVE_TICK_S):
-                if self.abandoned or time.monotonic() - started > limit:
+                if self.abandoned or _now() - started > limit:
                     return
-                self._heartbeat["t"] = time.monotonic()
+                self._heartbeat["t"] = _now()
 
         self.beat(phase)
         ticker = threading.Thread(target=tick, name="ai-review-keepalive", daemon=True)
@@ -1037,7 +1044,7 @@ class _DeadlineProvider:
         from samcloud.app.i18n import t
         from samcloud.assistant.providers.base import ProviderTimeout
 
-        remaining = self._deadline - time.monotonic()
+        remaining = self._deadline - _now()
         if self.abandoned or remaining <= 0.2:
             raise ProviderTimeout(t("assistant.settings.error.timeout", seconds=0))
         return remaining
@@ -1376,7 +1383,7 @@ def _run_watched(
         except BaseException as error:  # noqa: BLE001 - handed to the caller
             box["error"] = error
 
-    heartbeat["t"] = time.monotonic()
+    heartbeat["t"] = _now()
     heartbeat["phase"] = "model"
     heartbeat["tool"] = ""
     heartbeat["args_summary"] = ""
@@ -1385,12 +1392,12 @@ def _run_watched(
     thread = threading.Thread(target=worker, name="ai-review-turn", daemon=True)
     thread.start()
     forwarded_beat = heartbeat["t"]
-    forwarded_at = time.monotonic()
+    forwarded_at = _now()
     while True:
         thread.join(POLL_S)
         if not thread.is_alive():
             break
-        now = time.monotonic()
+        now = _now()
         if (
             on_alive is not None
             and heartbeat["t"] > forwarded_beat
@@ -2019,7 +2026,7 @@ def run_review(
     from datetime import datetime, timezone
 
     project = Path(project_dir)
-    started = time.monotonic()
+    started = _now()
     focus = project_focus.load(project)
     report = ReviewReport(
         scope=str(scope),
@@ -2083,7 +2090,7 @@ def run_review(
                                        getattr(learning, "_domain", None))
     _edit_stats(project, str(scope), str(kind), report)
     _k8_after(learning, project, str(scope), report, log)
-    report.seconds = time.monotonic() - started - report.limit_wait_seconds
+    report.seconds = _now() - started
     report.elements_unchecked = max(0, report.elements_total - report.elements_checked)
     try:
         plan = (
@@ -2312,11 +2319,11 @@ def _visual_after(visual: Any, report: ReviewReport, log: Callable[[str], None])
             report.realism_photo_after = round(float(result.score), 2)
         from samcloud.assistant import photo_compare
 
-        summary_started = time.monotonic()
+        summary_started = _now()
         with review_visual.LOCK:
             report.photo_agreement_after = photo_compare.agreement_summary(state, limit=0).get("agreement")
             photo_compare.write_summary(state, report.scope)  # per-element agreement for the processing protocol
-        report.prestep_seconds["photo_agreement_summary"] = round(time.monotonic() - summary_started, 1)
+        report.prestep_seconds["photo_agreement_summary"] = round(_now() - summary_started, 1)
         changed = {
             entry["id"]
             for entry in report.elements
@@ -2510,7 +2517,7 @@ def _review(
     lap_at = {"t": started}
 
     def lap(name: str) -> None:
-        now = time.monotonic()
+        now = _now()
         report.prestep_seconds[name] = round(now - lap_at["t"], 1)
         lap_at["t"] = now
 
@@ -2832,7 +2839,7 @@ def _review(
                             + (f", {probed['error']}" if probed.get("error") else ""))
         report.shape_probes = sorted(probed["results"])
         lap("shape_probes")
-    report.prestep_seconds["total"] = round(time.monotonic() - started, 1)
+    report.prestep_seconds["total"] = round(_now() - started, 1)
     log(
         "pre-steps before the first model call: "
         + ", ".join(f"{key} {value:.1f} s" for key, value in report.prestep_seconds.items())
@@ -2997,13 +3004,11 @@ def _review(
     answered = False
 
     def wait_for_limit(value: Any) -> bool:
-        """True when the used-up limit of the subscription was waited for: the time limit moves by the waiting time."""
-        nonlocal deadline
+        """True when the used-up limit of the subscription was waited for (:func:`_now` stands still)."""
         result = limit_wait.wait(project, getattr(value, "limit_reset", None), scope=scope, log=log,
                                  tick=lambda text: step(last_fraction[0], text))
         if result is None:
             return False
-        deadline += result.seconds
         report.limit_wait_seconds += result.seconds
         report.limit_waits.append({"resets_at": datetime.fromtimestamp(result.resets_at).astimezone().isoformat(timespec="minutes"),
                                    "seconds": round(result.seconds, 1), "outcome": result.outcome})
@@ -3035,7 +3040,7 @@ def _review(
         """
         nonlocal answered
         heartbeat: dict[str, Any] = {
-            "t": time.monotonic(),
+            "t": _now(),
             "phase": "model",
             "tool": "",
             "args_summary": "",
@@ -3051,7 +3056,7 @@ def _review(
                 LOGGER.info("%s", message)
                 log(message)
                 time.sleep(delay)
-            remaining = deadline - time.monotonic()
+            remaining = deadline - _now()
             turn_settings.max_tool_calls = int(tool_calls)
             # A turn after a turn whose edits raised the score gets more edit / photo calls (within the hard cap)
             guard = getattr(learning, "guard", None)
@@ -3067,7 +3072,7 @@ def _review(
             turn_settings.agent_timeout_s = max(
                 10.0, min(stall_s * AGENT_SESSION_FACTOR, remaining)
             )
-            heartbeat["t"] = time.monotonic()
+            heartbeat["t"] = _now()
             heartbeat["phase"] = "model"
             heartbeat["tool"] = ""
             heartbeat["args_summary"] = ""
@@ -3205,7 +3210,7 @@ def _review(
         realism_state is not None
         and realism_state.state.result is not None
         and realism_state.state.result.hotspots
-        and deadline - time.monotonic() - final_reserve >= MIN_TURN_S
+        and deadline - _now() - final_reserve >= MIN_TURN_S
     ):
         from samcloud.assistant import prompts_review
         from samcloud.assistant.review_tools_visual import scene_overview_enabled
@@ -3343,18 +3348,18 @@ def _review(
         if fatal is not None:  # the visual pass already ended with a fatal provider error
             break
         if (priority is not None and not lean_plan.lean
-                and lean_plan.should_switch(len(batches) - index + 1, deadline - time.monotonic() - final_reserve)):
+                and lean_plan.should_switch(len(batches) - index + 1, deadline - _now() - final_reserve)):
             # The rest does not fit the time left at the measured pace: lean batches instead of none
             rest = [row for part in batches[index - 1:] for row in part if str(row["id"]) not in checked]
             batches[index - 1:] = lean_plan.lean_batches(rest, batch_size, priority, make_batches, kind,
-                                                         deadline - time.monotonic() - final_reserve)
+                                                         deadline - _now() - final_reserve)
             lean_plan.switched_at = index
             log(f"time budget: {len(rest)} elements left, pace {lean_plan.pace() or 0:.0f} s per batch -> "
                 f"{len(batches) - index + 1} lean batches ({lean_plan.photos} photos, text overview)")
             if index > len(batches):
                 break
             batch = batches[index - 1]
-        if deadline - time.monotonic() - final_reserve < MIN_TURN_S:
+        if deadline - _now() - final_reserve < MIN_TURN_S:
             stop_reason = "limit"
             break
         if report.batches >= max_turns:
@@ -3379,7 +3384,7 @@ def _review(
         # stall guard (or the optional time limit): record the stall, then retry the batch ONCE as two halves
         report.notes.append(f"batch {index} stalled")
         log(f"batch {index}: no answer / tool call, retrying once at half size")
-        if deadline - time.monotonic() - final_reserve < MIN_TURN_S:
+        if deadline - _now() - final_reserve < MIN_TURN_S:
             stop_reason = "limit"
             break
         if len(live) < 2:
@@ -3388,7 +3393,7 @@ def _review(
         halves = ((live[:keep], f"{index}.1"), (live[keep:], f"{index}.2"))
         stop_outer = False
         for part, label in halves:
-            if deadline - time.monotonic() - final_reserve < MIN_TURN_S:
+            if deadline - _now() - final_reserve < MIN_TURN_S:
                 stop_reason = "limit"
                 stop_outer = True
                 break
@@ -3423,7 +3428,7 @@ def _review(
                             handled_targets=targets_used, still_missing=still)
         guard = getattr(learning, "guard", None)
         for candidate in todo:
-            if deadline - time.monotonic() < MIN_TURN_S / 4:
+            if deadline - _now() < MIN_TURN_S / 4:
                 candidate.status, candidate.note = "skipped", "time limit of the review"
                 continue
             base_now = domain.load_base()
@@ -3468,7 +3473,7 @@ def _review(
         photo_phase_enabled(settings, kind, photos)
         and fatal is None
         and not stop_reason
-        and deadline - time.monotonic() - final_reserve >= MIN_TURN_S
+        and deadline - _now() - final_reserve >= MIN_TURN_S
     ):
         step(0.93, "photo candidates")
         phase = _start_photo_phase(project, scope, domain, cloud, missing, learning, settings, log)
@@ -3477,7 +3482,7 @@ def _review(
         (clusters or missing or phase_block)
         and fatal is None
         and not stop_reason
-        and deadline - time.monotonic() - final_reserve >= MIN_TURN_S
+        and deadline - _now() - final_reserve >= MIN_TURN_S
         and (not token_budget or report.total_tokens < token_budget)
     ):
         lean_clusters = 0 < budget["context_tokens"] < LEAN_REVIEW_WINDOW
@@ -3512,7 +3517,7 @@ def _review(
             candidate.answer or candidate.status != "proposed" for candidate in phase.candidates):
         # The inventory turn did not run (time / token limit of a slow local model): the candidates are system
         # turns that need no model call, so they are applied as measured (the same for every provider)
-        if deadline - time.monotonic() >= MIN_TURN_S / 4:
+        if deadline - _now() >= MIN_TURN_S / 4:
             _photo_phase_apply(phase, None)
     if phase is not None:
         for candidate in phase.proposed():  # the inventory turn did not run (time / token limit, fatal error)
@@ -3523,7 +3528,7 @@ def _review(
             holder["photo_phase"] = phase  # linked again after the guard's end rules (run_review)
 
     # open final turn over the whole storey / site (same tools, same QA)
-    time_left = deadline - time.monotonic() >= MIN_TURN_S
+    time_left = deadline - _now() >= MIN_TURN_S
     if (
         fatal is None
         and not stop_reason
@@ -3543,7 +3548,7 @@ def _review(
             kind, scope, entries, todo, dossier_texts, realism_state, report, compact_visual
         )
         for number, part in enumerate(parts, start=1):
-            if fatal is not None or deadline - time.monotonic() < MIN_TURN_S:
+            if fatal is not None or deadline - _now() < MIN_TURN_S:
                 break
             if token_budget and report.total_tokens >= token_budget:
                 break
@@ -3690,7 +3695,7 @@ def _review(
             return result
 
         def gate_time() -> bool:
-            return (deadline - time.monotonic() >= MIN_TURN_S
+            return (deadline - _now() >= MIN_TURN_S
                     and (not token_budget or report.total_tokens < token_budget))
 
         run_gate_repair(guard, gate_ask, settings=settings, log=log, can_continue=gate_time, kind=kind,

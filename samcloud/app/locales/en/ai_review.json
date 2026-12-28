@@ -94,7 +94,7 @@
   "progress_final": "AI: final check …",
   "progress_waiting": "The AI waits for the Claude usage limit and goes on at {time} …",
   "limit_wait": {
-    "notice": "The Claude usage limit is reached. The AI waits and goes on with the open objects automatically at {time}. The changes so far are saved.",
+    "notice": "The Claude usage limit is reached. The AI waits and goes on with the open objects automatically at {time}. The changes so far are saved. A Gaussian splat starts only when this computation is finished.",
     "stop": "Do not wait, export what is there",
     "stopping": "The waiting is being ended, what is there is exported …",
     "over": "Nothing is waiting any more."

@@ -29,8 +29,9 @@ import os
 from pathlib import Path
 import re
 import threading
-import time
 from typing import Any, Callable, Iterator, Sequence
+
+from samcloud.core import awake
 
 LOGGER = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ class Advisor:
 
     def __init__(self, project_dir: Path | str, scope: str, settings: Any, provider: Any, *, model: str = "",
                  log: Callable[[str], None] | None = None, frame: Any = None,
-                 cancel_check: Callable[[], bool] | None = None) -> None:
+                 cancel_check: Callable[[], bool] | None = None, tick: Callable[[str], None] | None = None) -> None:
         self.project_dir = Path(project_dir)
         self.scope = str(scope or "site")
         self.settings = settings
@@ -103,6 +104,7 @@ class Advisor:
         self.model = str(model or "")
         self.log = log
         self.cancel_check = cancel_check  # of the job: ends a wait for the usage limit
+        self.tick = tick  # progress of the job: the text while it waits for the usage limit, "" afterwards
         self.frame = frame  # outdoor LocalFrame (or a callable returning it): site photos of local coordinates
         self.z_hint: tuple[float, float] | None = None  # height range of the building being modelled (set by the script)
         self.max_questions = max(0, int(getattr(settings, "co_decide_max_questions", 60) or 0))
@@ -212,20 +214,20 @@ class Advisor:
                 return None
             while True:
                 remaining = max(1.0, min(self.question_s, self.total_s - self.spent_s))
-                started = time.monotonic()
+                started = awake.clock()
                 try:
                     text, usage = self._call(prompt, images, remaining)
                     break
                 except Exception as caught:  # noqa: BLE001 - provider error / timeout: fallback
                     error = caught
-                self.spent_s += time.monotonic() - started
+                self.spent_s += awake.clock() - started
                 if self._wait_for_limit(error):
                     continue  # the same question again
                 kind = "timeout" if isinstance(error, (FutureTimeout, TimeoutError)) or "timeout" in type(error).__name__.lower() else "error"
                 self._record(topic, question, options, default, fallback=f"{kind}: {type(error).__name__}: {error}"[:300],
-                             seconds=time.monotonic() - started, photos=len(images))
+                             seconds=awake.clock() - started, photos=len(images))
                 return None
-            seconds = time.monotonic() - started
+            seconds = awake.clock() - started
             self.spent_s += seconds
             cost = self._add_cost(usage)
             answer = _parse_answer(text, options)
@@ -243,7 +245,9 @@ class Advisor:
         from samcloud.assistant import limit_wait
 
         result = limit_wait.wait(self.project_dir, limit_wait.reset_of(error), scope=self.scope, log=self.log or LOGGER.info,
-                                 cancelled=self.cancel_check)
+                                 tick=self.tick, cancelled=self.cancel_check)
+        if result is not None and self.tick is not None:
+            self.tick("")
         return result is not None and result.resumed
 
     def _cost_block(self, prompt: str, images: list[bytes]) -> str | None:
@@ -357,7 +361,8 @@ class Advisor:
 
 def build_advisor(project_dir: Path | str, scope: str, *, ai_review: bool | None = None, provider: str | None = None,
                   model: str | None = None, log: Callable[[str], None] | None = None, frame: Any = None,
-                  cancel_check: Callable[[], bool] | None = None) -> tuple[Advisor | None, str]:
+                  cancel_check: Callable[[], bool] | None = None,
+                  tick: Callable[[str], None] | None = None) -> tuple[Advisor | None, str]:
     """(advisor, "") when the co-decision is on for this run, else (None, reason).  Never raises."""
     try:
         forced = _flag(os.environ.get(ENV_CODECIDE))
@@ -389,7 +394,8 @@ def build_advisor(project_dir: Path | str, scope: str, *, ai_review: bool | None
         adapter = get_provider(name, settings, creds)
         if name == "claude_code":
             adapter.allow_extra_usage = False
-        return Advisor(project_dir, scope, settings, adapter, model=chosen, log=log, frame=frame, cancel_check=cancel_check), ""
+        return Advisor(project_dir, scope, settings, adapter, model=chosen, log=log, frame=frame, cancel_check=cancel_check,
+                       tick=tick), ""
     except Exception as error:  # noqa: BLE001 - no advisor: every script decides as before
         return None, f"{type(error).__name__}: {error}"
 
@@ -397,10 +403,10 @@ def build_advisor(project_dir: Path | str, scope: str, *, ai_review: bool | None
 @contextmanager
 def codecide_run(project_dir: Path | str, scope: str, *, ai_review: bool | None = None, provider: str | None = None,
                  model: str | None = None, log: Callable[[str], None] | None = None, frame: Any = None,
-                 cancel_check: Callable[[], bool] | None = None) -> Iterator[Advisor | None]:
+                 cancel_check: Callable[[], bool] | None = None, tick: Callable[[str], None] | None = None) -> Iterator[Advisor | None]:
     """Make the run's advisor :func:`current` for the block; afterwards write its report and log its summary line."""
     advisor, reason = build_advisor(project_dir, scope, ai_review=ai_review, provider=provider, model=model, log=log, frame=frame,
-                                    cancel_check=cancel_check)
+                                    cancel_check=cancel_check, tick=tick)
     if advisor is None:
         LOGGER.info("advisor: AI co-decision off (%s)", reason)
         yield None

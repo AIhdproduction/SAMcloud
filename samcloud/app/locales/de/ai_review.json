@@ -94,7 +94,7 @@
   "progress_final": "KI: Schlussprüfung …",
   "progress_waiting": "KI wartet auf das Claude-Limit, weiter um {time} …",
   "limit_wait": {
-    "notice": "Das Claude-Limit ist erreicht. Die KI wartet und macht um {time} automatisch mit den offenen Objekten weiter. Bisherige Änderungen sind gesichert.",
+    "notice": "Das Claude-Limit ist erreicht. Die KI wartet und macht um {time} automatisch mit den offenen Objekten weiter. Bisherige Änderungen sind gesichert. Ein Gaussian Splat startet erst, wenn diese Berechnung fertig ist.",
     "stop": "Nicht warten, Bisheriges exportieren",
     "stopping": "Das Warten wird beendet, das Bisherige wird exportiert …",
     "over": "Es wird nicht mehr gewartet."

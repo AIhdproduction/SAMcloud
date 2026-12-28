@@ -9,7 +9,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,23 +20,29 @@ import pytest
 
 from assistant_synthetic import LEVEL_ID, make_project
 from samcloud.app.components.limit_wait import limit_wait_notice
+from samcloud.app import splat_jobs
 from samcloud.app.pages import home
 from samcloud.app.pages.dxf import _stage_label
 from samcloud.assistant import advisor as advisor_module
 from samcloud.assistant import limit_wait, review
 from samcloud.assistant.advisor import Advisor
+from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers import claude_code
 from samcloud.assistant.providers.base import ConnectionResult, RateLimited
 from samcloud.assistant.settings import AssistantSettings
+from samcloud.core import awake
+from samcloud.drone import env_job, run_environment
 from samcloud.dxf import ai_review, jobs
 from samcloud.dxf.cancel import CancelToken, Cancelled
+from samcloud.dxf.job_runner import DxfJobRunner
 from samcloud.engine import auto_dxf
 from test_ai_account_limit import LimitProvider, _review
 from test_ai_model_choice_project import _relink_samcloud_packages  # noqa: F401 - fixture after simulated pages
 from test_ai_review_stall_retry import _six_ids
 from test_apriltag_gui import _element, _page_user
-from test_assistant_agent import say
+from test_assistant_agent import call, say
 from test_assistant_review import verdict
+from test_dxf_views import HeldJobs, _page, _project, _storeys, held  # noqa: F401 - held is a fixture
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 HOUR = 3600.0
@@ -60,6 +68,7 @@ class Clock:
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     monkeypatch.setattr(limit_wait, "_PROCESS_RUN", "test-run")
     monkeypatch.setattr(limit_wait, "_done_s", 0.0)
+    monkeypatch.setattr(limit_wait, "_done_awake_s", 0.0)
     monkeypatch.delenv(limit_wait.RUN_ENV, raising=False)
     return Clock(monkeypatch)
 
@@ -160,6 +169,32 @@ def test_the_review_goes_on_with_the_open_elements_after_the_reset(tmp_path: Pat
     assert report.seconds < 10 * 60 and report.time_limit_s < 4 * HOUR  # the limit alone would have been over
     line = ai_review.format_summary_line(report.to_dict())
     assert "4 h" in line and ("limit" in line.lower())
+
+
+def test_a_change_from_before_the_limit_is_there_exactly_once_after_the_wait(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    project = make_project(tmp_path, with_cloud=True)
+    ids, path = ["W005", "W001", "W002", "W003", "W004", "O001"], assistant_dir(project, LEVEL_ID) / "edits.json"
+    batches = review.make_batches
+    seen: list[Any] = []
+    clock.at[HOUR] = lambda: seen.append(json.loads(path.read_text(encoding="utf-8"))["edits"])
+    script = [call("set_wall_thickness", target="W005", thickness_m=0.15, reason="fit_surface measures 0.15 m"),
+              verdict((ids[0], "fixed", "thickness measured 0.15"), *[(item, "ok", "") for item in ids[1:3]]),
+              limit(4 * HOUR), verdict(*[(item, "ok", "") for item in ids[3:]])]
+
+    def in_my_order(rows: Any, size: int, kind: str) -> Any:
+        known = {str(row["id"]): row for row in rows}
+        return [[known[item] for item in ids[:3]], [known[item] for item in ids[3:]]] if set(ids) <= set(known) else batches(rows, size, kind)
+
+    def setattr_(*args: Any, **options: Any) -> None:  # the helper takes the rows in their own order
+        monkeypatch.setattr(*((review, "make_batches", in_my_order) if args[:2] == (review, "make_batches") else args), **options)
+
+    report, _ = _review(project, SimpleNamespace(setattr=setattr_), script)
+    after = json.loads(path.read_text(encoding="utf-8"))["edits"]
+    assert len(report.limit_waits) == 1 and report.limit_waits[0]["outcome"] == "resumed"
+    assert len(seen[0]) == 1 and seen[0][0]["status"] == "active"  # saved while it waits
+    assert [item["id"] for item in after] == [seen[0][0]["id"]] == report.edit_ids and after[0]["status"] == "active"
+    assert report.geometry_fixed == 1 and not set(ids) & set(report.open_elements)
 
 
 def test_without_a_near_reset_the_review_stops_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
@@ -288,6 +323,203 @@ def test_the_expected_end_moves_by_the_wait(tmp_path: Path, clock: Clock) -> Non
     assert limit_wait.seconds_since(tmp_path, started) == pytest.approx(2 * HOUR + 120, abs=90)
     assert limit_wait.seconds_since(tmp_path, time.time() + 1) == 0
     assert home._remaining_seconds({"export_until": started + 100}, started + HOUR, HOUR) == pytest.approx(100)
+
+
+# ------------------------------------------------------------------------------------------------- the export queue
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_the_storeys_of_the_export_queue_are_one_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs, clock: Clock, manual: bool) -> None:  # noqa: F811
+    project = _project(tmp_path)
+    _storeys(project, "level_2", "level_3")
+    page, waits, stop = _page(project, monkeypatch), [], []
+    start = DxfJobRunner.start
+
+    def job(runner: DxfJobRunner, *args: Any, **options: Any) -> None:
+        start(runner, *args, **options)
+        monkeypatch.setattr(limit_wait, "_PROCESS_RUN", f"process {len(held.calls)}")  # every job is a process of its own
+        if stop:
+            clock.at.clear()
+            clock.at[clock.offset] = lambda: limit_wait.request_stop(project)
+        for _ in range(2):
+            waits.append(limit_wait.wait(project, reset(600)))
+
+    monkeypatch.setattr(DxfJobRunner, "start", job)
+    storeys = [("run_all", name) for name in (LEVEL_ID, "level_2", "level_3")]
+
+    def request() -> None:
+        waits.clear()
+        if manual:  # the button starts the first one itself, the queue has the others
+            page.start(*storeys[0])
+            page.shared.queue = storeys[1:]
+        else:
+            page.request_exports(list(storeys))
+        for _ in storeys:
+            held.end()
+            page.poll()
+        assert page.shared.queue == [] and limit_wait.RUN_ENV not in os.environ
+
+    request()
+    assert [item is not None for item in waits] == [True, True, True, False, False, False]
+    stop.append(True)
+    request()  # the next request waits again, until the user does not want to: then no storey waits any more
+    assert [getattr(item, "outcome", None) for item in waits] == ["stopped", None, None, None, None, None]
+    stop.clear()
+    clock.at.clear()
+    request()
+    assert waits[0].resumed and len(held.calls) == 9
+
+
+def test_the_drawings_and_the_outdoor_zone_of_a_run_share_their_waits(tmp_path: Path, clock: Clock) -> None:
+    script = "import sys, time; from samcloud.assistant import limit_wait as w; w.MARGIN_S = 0\nprint(w.wait(sys.argv[1], time.time() - 1) is not None)"
+    site = tmp_path / "products" / "scan_cad" / "outdoor"
+    seen: list[bool] = []
+
+    def surroundings(*_args: Any) -> None:
+        done = subprocess.run([sys.executable, "-c", script, str(site)], capture_output=True, text=True, env=dict(os.environ))
+        seen.append(done.stdout.split()[-1] == "True")
+
+    @limit_wait.one_run()  # as run_auto_dxf and the drawings of a scan
+    def stage() -> None:
+        clock.at[clock.offset] = lambda: limit_wait.request_stop(tmp_path)
+        assert limit_wait.wait(tmp_path, reset(HOUR)).outcome == "stopped"
+        surroundings()
+
+    stage()
+    surroundings()
+    assert seen == [False, True]
+
+
+# ------------------------------------------------------------------------------------------------- a sleeping computer
+
+
+def _step(monkeypatch: pytest.MonkeyPatch, work: Any) -> dict[str, Any]:
+    monkeypatch.setattr(ai_review, "check_active", lambda *_a, **_k: (True, ""))
+    monkeypatch.setattr(ai_review, "run_auto_tools", lambda *_a, **_k: None)
+    monkeypatch.setattr(review, "run_review", work)
+    return ai_review.run_review_step(Path("."), LEVEL_ID, "indoor", provider="openai", model="fake", reexport=False, poll_seconds=0.01)
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_a_sleeping_computer_is_no_silence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, waiting: bool) -> None:
+    monkeypatch.setattr(ai_review, "review_timeout", lambda _settings: 600.0)  # neither guard counts the sleep
+
+    def work(*_args: Any, **options: Any) -> Any:
+        options["progress"](0.1, "batch 1/2")
+        time.sleep(0.05)
+        if waiting:
+            def night(_seconds: float) -> None:
+                clock.offset += 3 * HOUR
+                threading.Event().wait(0.2)  # the watching thread looks first after waking up
+
+            monkeypatch.setattr(limit_wait, "_sleep", night)
+            assert limit_wait.wait(tmp_path, reset(2 * HOUR), tick=lambda text: options["progress"](0.1, text)).resumed
+        else:
+            clock.offset += 8 * HOUR
+            time.sleep(0.2)
+        return review.ReviewReport(status="no_changes")
+
+    result = _step(monkeypatch, work)
+    assert result["status"] == "no_changes" and result["seconds"] < 60, result
+
+
+def test_a_real_standstill_is_still_found(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    monkeypatch.setattr(ai_review, "review_timeout", lambda _settings: None)
+    ended = threading.Event()
+
+    def work(*_args: Any, **options: Any) -> Any:
+        options["progress"](0.1, "batch 1/2")
+        clock.offset += 8 * HOUR  # slept, and hangs afterwards while the computer runs
+        for _ in range(400):
+            awake.clock()
+            clock.offset += 10.0
+            if ended.wait(0.005):
+                break
+        return review.ReviewReport(status="no_changes")
+
+    result = _step(monkeypatch, work)
+    ended.set()
+    assert result["status"] == "failed" and "hang guard" in result["reason"] and result["last_activity"] == "batch 1/2"
+    assert ai_review.STALL_SECONDS <= result["last_activity_age_s"] < ai_review.STALL_SECONDS + 600
+
+
+def test_the_guards_of_a_turn_do_not_count_the_sleep(clock: Clock) -> None:
+    def turn() -> str:
+        time.sleep(0.05)
+        clock.offset += 8 * HOUR
+        threading.Event().wait(review.POLL_S * 2 + 0.2)
+        return "answer"
+
+    assert review._run_watched(turn, {"t": 0.0}, 600.0, review._now() + 900.0) == (True, "answer")
+    assert claude_code._run_coroutine(lambda: asyncio.to_thread(turn), 60.0) == "answer"
+
+
+# ------------------------------------------------------------------------------------------------- progress while waiting
+
+
+def test_the_co_decision_shows_the_wait_in_the_step_of_the_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    provider = LimitProvider([limit(HOUR), say(json.dumps({"choice": "arc", "confidence": 0.9, "reason": "x"}))])
+    monkeypatch.setattr(advisor_module, "build_advisor", lambda project, scope, **options: (Advisor(
+        project, scope, AssistantSettings(), provider, model="fake-model", cancel_check=options["cancel_check"], tick=options["tick"]), ""))
+    monkeypatch.setattr(ai_review, "pin_run_model", lambda *_a: (None, None))
+    shown: list[tuple[float, str]] = []
+
+    def steps(*args: Any, timings: dict[str, float], **_options: Any) -> None:
+        def draw(report: Any) -> None:
+            report(0.5, "drawing")
+            assert advisor_module.current().ask("corner", "round?", ["sharp", "arc"]) == "arc"
+
+        jobs._run_workflow_steps([("Clean plan", draw, False)], args[3], args[4], args[5], timings)
+
+    monkeypatch.setattr(jobs, "_run_all_steps", steps)
+    jobs.run_all(tmp_path, tmp_path / "x.las", LEVEL_ID, lambda *args: shown.append(args), CancelToken(), jobs.logging.getLogger("x"))
+    texts = [text for _fraction, text in shown]
+    waits = [item for item in shown if "waiting for the Claude usage limit until " in item[1]]
+    assert len(waits) >= HOUR / limit_wait.TICK_S and {item[0] for item in waits} == {0.5}  # job_status.json stays fresh
+    assert waits[0][1].startswith("Step 1/1: Clean plan – ") and "waiting for" not in _stage_label(waits[0][1])
+    assert texts[texts.index(waits[-1][1]) + len([t for t in texts if t == waits[-1][1]])] == "Step 1/1: Clean plan – drawing"
+
+
+def test_the_start_page_does_not_take_a_waiting_job_for_dead(tmp_path: Path, clock: Clock) -> None:
+    status = tmp_path / "products" / "dxf" / "job_status.json"
+    status.parent.mkdir(parents=True)
+    status.write_text(json.dumps({"action": "run_all", "state": "running", "fraction": 0.4}), encoding="utf-8")
+    old = time.time() - HOUR
+    os.utime(status, (old, old))
+    assert home._dxf_ifc_step(tmp_path)["status"] != "running"
+    seen: list[Any] = []
+    clock.at[600.0] = lambda: seen.append(home._dxf_ifc_step(tmp_path))
+    limit_wait.wait(tmp_path, reset(HOUR))
+    assert seen == [{"status": "running", "percent": 40.0}]
+
+
+def test_the_outdoor_chain_passes_the_progress_of_the_ai_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    out, heard, seen = tmp_path / "products" / "environment", [], []
+    (out / "cache").mkdir(parents=True)
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    monkeypatch.setattr(env_job, "_current_job", lambda _project: ({"state": "running", "started_at": started}, True))
+
+    def step(*_args: Any, progress: Any = None, **_options: Any) -> dict[str, Any]:
+        clock.at[600.0] = lambda: seen.append(env_job.environment_job_status(tmp_path)["activity"])
+        limit_wait.wait(tmp_path, reset(HOUR), tick=lambda text: progress(0.3, text))
+        return {"status": "ok", "line": ""}
+
+    monkeypatch.setattr(ai_review, "run_review_step", step)
+    progress = run_environment._ai_progress(out, lambda *args: heard.append(args))
+    run_environment._step_ai_review(tmp_path, out, {}, out / "cache", progress=progress)
+    assert seen[0].startswith("waiting for the Claude usage limit until ") and heard[0] == (0.3, seen[0])
+    progress(1.0, "")
+    assert env_job.environment_job_status(tmp_path)["activity"] == ""
+
+
+def test_a_waiting_splat_names_the_limit_as_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    monkeypatch.setattr(splat_jobs, "_projects", lambda: {tmp_path})
+    usual, seen = splat_jobs.waiting_hint(), []
+    clock.at[600.0] = lambda: seen.append((splat_jobs.waiting_hint(), limit_wait.clock_text(limit_wait.current(tmp_path)["resume_at"])))
+    limit_wait.wait(tmp_path, reset(HOUR))
+    assert seen[0][0] != usual and seen[0][1] in seen[0][0] and "Claude" in seen[0][0]
+    assert splat_jobs.waiting_hint() == usual
 
 
 # ------------------------------------------------------------------------------------------------- the provider

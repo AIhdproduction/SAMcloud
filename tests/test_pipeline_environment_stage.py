@@ -39,8 +39,11 @@ def test_outdoor_stage_runs_environment_and_records_steps(tmp_path: Path, monkey
     progress = _write_completed_run(project)
     progress.write_text(json.dumps({"percent": 100, "stage": "Complete"}), encoding="utf-8")
     calls: list[tuple[Path, dict[str, Any]]] = []
+    heard: list[dict[str, Any]] = []
 
     def fake_run(project_dir: Path, **kwargs: Any) -> dict[str, Any]:
+        kwargs.pop("progress")(0.3, "waiting for the Claude usage limit until 07:12")
+        heard.append(json.loads(progress.read_text(encoding="utf-8")))
         calls.append((project_dir, kwargs))
         return {"out_dir": str(project / "products" / "environment"), "steps": {
             "terrain": {"status": "done"}, "export": {"status": "done"},
@@ -54,6 +57,7 @@ def test_outdoor_stage_runs_environment_and_records_steps(tmp_path: Path, monkey
     pipeline.run_auto_dxf_stage()
 
     assert calls == [(project, {"steps": None, "resume": False})]  # finished steps belong to an older cloud
+    assert heard[0]["detail"] == "AI review" and heard[0]["updated_at"] > 0  # the run shows that its AI is alive
     metrics = json.loads((project / "reports" / "run_metrics.json").read_text(encoding="utf-8"))
     assert metrics["stage_seconds"]["Umgebungsmodell"] >= 0
     assert metrics["settings"]["environment_model"]["steps"] == {"terrain": "done", "export": "done"}
@@ -89,6 +93,7 @@ def test_reclassification_forces_environment_rerun(tmp_path: Path, monkeypatch: 
     calls: list[dict[str, Any]] = []
 
     def fake_run(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs.pop("progress")
         calls.append(kwargs)
         return {"steps": {"semantics": {"status": "done"}}}
 

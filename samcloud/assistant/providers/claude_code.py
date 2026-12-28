@@ -63,6 +63,7 @@ from samcloud.assistant.providers.base import (
     claude_context_length,
     claude_max_output,
 )
+from samcloud.core import awake
 
 LOGGER = logging.getLogger(__name__)
 
@@ -572,7 +573,7 @@ def _new_clock() -> dict[str, Any]:
 def _paused_s(clock: dict[str, Any] | None, now: float | None = None) -> float:
     if not clock:
         return 0.0
-    now = time.monotonic() if now is None else now
+    now = awake.clock() if now is None else now
     since = clock.get("since")
     return float(clock.get("paused") or 0.0) + (now - since if since is not None else 0.0)
 
@@ -581,10 +582,10 @@ async def _wait_excluding_pauses(coro: Any, timeout: float, clock: dict[str, Any
     """``asyncio.wait_for(coro, timeout)`` whose clock stops while the caller's followup runs (see :func:`_new_clock`).
     Raises :class:`asyncio.TimeoutError` (the task is cancelled) when the model / tool time exceeds ``timeout``."""
     task = asyncio.ensure_future(coro)
-    start = time.monotonic()
+    start = awake.clock()
     try:
         while True:
-            now = time.monotonic()
+            now = awake.clock()
             remaining = start + timeout + _paused_s(clock, now) - now
             if remaining <= 0:
                 raise asyncio.TimeoutError
@@ -618,10 +619,10 @@ def _run_coroutine(
 
     thread = threading.Thread(target=worker, name="claude-code-run", daemon=True)
     thread.start()
-    start = time.monotonic()
+    start = awake.clock()
     limit = max(1.0, float(timeout)) + THREAD_GRACE_S
     while thread.is_alive():
-        now = time.monotonic()
+        now = awake.clock()
         left = start + limit + _paused_s(clock, now) - now
         if left <= 0:
             break
@@ -1073,7 +1074,7 @@ class ClaudeCodeProvider(BaseProvider):
                     message = None
                     if followup is not None and run.stop_reason == "end_turn":
                         # the followup is SAMcloud's QA (minutes on a large drone site): not counted as session time
-                        clock["since"] = time.monotonic()
+                        clock["since"] = awake.clock()
                         try:
                             message = await asyncio.to_thread(followup, run.text)
                         finally:

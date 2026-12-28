@@ -15,9 +15,12 @@ changes it); the account is only shown on the screen and never written to a log,
 
 When the 5-hour limit of the Claude subscription is used up during a run and its reset is known and at most 5 h 15 min away,
 the AI review (every storey and the surroundings) and the AI co-decision **wait** until two minutes after the reset and go on
-with what is open; the changes so far stay. A run waits at most three times. The waiting time counts towards no time limit and
+with what is open; the changes so far stay. A run waits at most three times; everything the DXF page queues for one request
+(all its storeys) is one run. The waiting time counts towards no time limit and
 no learned duration; the summary line and the report name it separately (`limit_wait_seconds`, `limit_waits`). The start page
 and the DXF page show until when it waits and offer "Do not wait, export what is there": the run then goes on without the AI.
+A Gaussian splat does not start in the meantime, because the waiting computation needs the graphics card again; its page says so.
+If the computer sleeps, while waiting or while the AI works, that time is neither silence nor used-up review time.
 A weekly limit, an unknown or a more distant reset is not waited for. Automatic runs never use paid extra usage: when the
 `claude` program reports it, the session is stopped at once and treated like a used-up limit.
 

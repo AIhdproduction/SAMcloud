@@ -11,11 +11,13 @@ runs) with the number they last showed and reload when it changed - also when a 
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from samcloud.app.i18n import t, translate_or
+from samcloud.assistant import limit_wait
 from samcloud.drone import env_job
 
 LOGGER = logging.getLogger(__name__)
@@ -114,6 +116,7 @@ class PageState:
     forced: Step | None = None  # the waiting step that recomputes everything, also what is up to date
     manual: str | None = None  # manual step the queue waits for; the queue is dropped when it fails
     step: Step | None = None  # the running job when the app started it itself
+    limit_run: str = ""  # all jobs of one request of the user are one run for the waits for the AI usage limit
     running: bool = False  # a job was running at the last look
     tick_error: str = ""  # last error of ``tick``, logged once
     runs: int = 0  # finished runs; every page compares it with the number it last showed
@@ -204,6 +207,16 @@ def record_exports(state: PageState, steps: list[Step], error: str | None) -> No
                     state.failed[(view, storey)] = error
 
 
+@contextmanager
+def one_run(state: PageState, *, new: bool = False) -> Iterator[None]:
+    """Start a job inside: it belongs to the run of the queue, so "wait at most three times" and "do not wait" hold for all
+    its storeys.  ``new``: the user asked for something new."""
+    if new or not state.limit_run:
+        state.limit_run = limit_wait.new_run()
+    with limit_wait.one_run(state.limit_run):
+        yield
+
+
 def job_started(state: PageState, action: str, level: str | None = None) -> None:
     """A page started this job itself."""
     state.step, state.running = (action, level), True
@@ -275,6 +288,8 @@ def _finish_run(state: PageState) -> None:
                 state.outcome["plan_stale"] = bool((controller.last_export() or {}).get("plan_stale"))
             if not state.queue:
                 state.outcome["state"] = "done"
+    if not state.queue:
+        state.limit_run = ""
     if step[0] == "run_all" and job_state == "done":
         controller.set_plan_variant("ortho")
     state.last = {"action": step[0], "state": job_state, "ours": ours is not None, "warning": detail if job_state == "done" else ""}
@@ -300,13 +315,16 @@ def start_next(state: PageState) -> bool:
             from samcloud.app import splat_jobs  # it imports this module
 
             splat_jobs.require_no_run(controller.project_dir)
-            env_job.start_environment_job(controller.project_dir, force, steps=environment[0] or None, cad_only=environment[1])
+            with one_run(state):
+                env_job.start_environment_job(controller.project_dir, force, steps=environment[0] or None, cad_only=environment[1])
         elif action == "export":
             # the panel only exists in the ortho view: the assistant export always writes the ortho plan and
             # exports a stale cached plan as it is (``--assistant``)
-            controller.start_job(action, level, assistant=True)
+            with one_run(state):
+                controller.start_job(action, level, assistant=True)
         else:
-            controller.start_job(action, level, **({"force": True} if force else {}))
+            with one_run(state):
+                controller.start_job(action, level, **({"force": True} if force else {}))
     except (ValueError, RuntimeError, OSError) as error:
         reason = t("dxf_ui.errors.environment_running") if environment is not None and isinstance(error, RuntimeError) else error
         message = t("assistant.panel.export_start_failed", error=reason)

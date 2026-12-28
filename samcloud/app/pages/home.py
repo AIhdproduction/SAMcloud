@@ -178,7 +178,8 @@ def _dxf_ifc_step(project_directory: Path | None) -> dict:
     except (OSError, ValueError):
         job, job_age = {}, 0.0
     # A crashed job would leave "running" behind forever, so only a recently updated status counts.
-    if isinstance(job, dict) and job.get("action") == "run_all" and job.get("state") == "running" and job_age < 1800:
+    if isinstance(job, dict) and job.get("action") == "run_all" and job.get("state") == "running" and (
+            job_age < 1800 or limit_wait.current(project_directory)):
         return {"status": "running", "percent": max(0.0, min(100.0, float(job.get("fraction") or 0.0) * 100.0))}
     problems = scan_status.problems(project_directory, "dxf")
     if drawing := problems.get("DXF/IFC"):  # drawings of an earlier run or of the other storeys do not hide it

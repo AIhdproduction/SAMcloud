@@ -4,7 +4,7 @@
 :func:`reset_of` says when an error is worth waiting for: a subscription limit with a known reset that is not the weekly
 one.  :func:`wait` waits until shortly after it when it is at most :data:`MAX_WAIT_S` away, at most :data:`MAX_WAITS`
 times per run.  One run = everything inside :func:`one_run` (several storeys and the surroundings, each in its own
-process), else this process.  Nothing here ever uses paid extra usage.
+process; the export queue of the app), else this process.  Nothing here ever uses paid extra usage.
 
 ``reports/limit_wait.json`` of the project (the capture itself for its outdoor zone) holds the waits of the last run and,
 while a process waits, what it waits for: the app shows it (:func:`current`) and :func:`request_stop` ends the wait, after
@@ -26,6 +26,8 @@ import time
 from typing import Any, Callable, Iterator
 import uuid
 
+from samcloud.core import awake
+
 LOGGER = logging.getLogger(__name__)
 
 MAX_WAIT_S = 5 * 3600 + 15 * 60.0  # a reset further away is not waited for
@@ -41,8 +43,10 @@ _sleep = time.sleep
 _LOCK = threading.Lock()  # one wait at a time in this process
 _PROCESS_RUN = uuid.uuid4().hex
 _ABORT = threading.Event()
-_done_s = 0.0
+_done_s = 0.0  # finished waits, by time.monotonic()
 _since: float | None = None
+_done_awake_s = 0.0  # the same by awake.clock(), for working_clock
+_since_awake: float | None = None
 
 
 @dataclass
@@ -67,9 +71,10 @@ def waited() -> float:
     return _done_s + (time.monotonic() - since if since is not None else 0.0)
 
 
-def working_clock() -> float:
-    """``time.monotonic()`` that stands still while this process waits."""
-    return time.monotonic() - waited()
+def working_clock(reading: float | None = None) -> float:
+    """``time.monotonic()`` (or ``reading`` of it) that stands still while this process waits or the computer sleeps."""
+    now, since = awake.clock(reading), _since_awake
+    return (now if since is None else since) - _done_awake_s
 
 
 def reset_of(error: Any) -> float | None:
@@ -94,13 +99,18 @@ def clock_text(moment: float) -> str:
 # ------------------------------------------------------------------------------------------------- run and files
 
 
+def new_run() -> str:
+    return uuid.uuid4().hex
+
+
 @contextmanager
-def one_run() -> Iterator[None]:
-    """Everything inside, also in child processes, is one run (also usable as a decorator)."""
+def one_run(run_id: str | None = None) -> Iterator[None]:
+    """Everything inside, also in child processes, is one run (also usable as a decorator).  ``run_id`` (:func:`new_run`)
+    ties together what is started one after another."""
     if os.environ.get(RUN_ENV):
         yield
         return
-    os.environ[RUN_ENV] = uuid.uuid4().hex
+    os.environ[RUN_ENV] = run_id or new_run()
     try:
         yield
     finally:
@@ -219,7 +229,7 @@ def wait(project: Path | str, resets_at: float | None, *, scope: str = "", log: 
          tick: Callable[[str], None] | None = None, cancelled: Callable[[], bool] | None = None) -> Wait | None:
     """Wait until shortly after ``resets_at``.  None: not waited (no reset, too far away, :data:`MAX_WAITS` used up, or the
     user ended a wait of this run before).  ``tick(text)`` gets the progress text at the start and every :data:`TICK_S`."""
-    global _done_s, _since
+    global _done_s, _since, _done_awake_s, _since_awake
     if not near(resets_at):
         return None
     assert resets_at is not None
@@ -243,7 +253,7 @@ def wait(project: Path | str, resets_at: float | None, *, scope: str = "", log: 
             f"{MAX_WAITS}); then it goes on with what is open")
         _free_gpu(log)
         outcome, next_tick = "resumed", begin
-        _since = begin
+        _since, _since_awake = begin, awake.clock()
         try:
             while time.time() < resume_at:
                 if _ABORT.is_set() or (cancelled is not None and cancelled()):
@@ -262,6 +272,7 @@ def wait(project: Path | str, resets_at: float | None, *, scope: str = "", log: 
         finally:
             seconds = time.monotonic() - begin
             _done_s, _since = _done_s + seconds, None
+            _done_awake_s, _since_awake = _done_awake_s + awake.clock() - _since_awake, None
             waits.append({"scope": str(scope), "since": since, "resets_at": resets_at, "seconds": round(seconds, 1),
                           "outcome": outcome})
             _write(path, json.dumps({"run": _run_id(), "waits": waits, "waiting": None}))
@@ -271,5 +282,5 @@ def wait(project: Path | str, resets_at: float | None, *, scope: str = "", log: 
         return Wait(outcome, seconds, resets_at)
 
 
-__all__ = ["MAX_WAITS", "MAX_WAIT_S", "Wait", "abort", "clock_text", "current", "near", "one_run", "request_stop", "reset_of",
+__all__ = ["MAX_WAITS", "MAX_WAIT_S", "Wait", "abort", "clock_text", "current", "near", "new_run", "one_run", "request_stop", "reset_of",
            "run_waited", "seconds_since", "wait", "waited", "working_clock"]

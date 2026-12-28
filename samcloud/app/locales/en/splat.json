@@ -9,6 +9,7 @@
   "cancel": "Cancel",
   "waiting": "Waiting for the graphics card",
   "waiting_hint": "Another computation is still running. The splat starts by itself afterwards, as long as SAMcloud stays open.",
+  "waiting_hint_limit": "Another computation is not finished: its AI waits for the Claude usage limit and goes on at {time}. The graphics card stays reserved for it until it is finished. The splat starts by itself afterwards, as long as SAMcloud stays open.",
   "running_hint": "You can leave this page, the computation goes on. Other computations on the graphics card are blocked until it ends.",
   "failed": "The computation failed",
   "cancelled": "The last computation was cancelled.",
