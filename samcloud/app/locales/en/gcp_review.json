@@ -1,6 +1,17 @@
 {
   "title": "Control and check point review",
   "marks": {
+    "found": "The photos have no usable GPS. SAMcloud found {matched} of {total} control points in the photos itself. Mean difference to the control point file: {metres} m.",
+    "sure": "The arrangement fits clearly.",
+    "unsure": "This is uncertain. Please check carefully that the right target is shown for every point.",
+    "no_check": "With only 3 points there is no check.",
+    "missing": "Not found although several photos show the place: {names}.",
+    "decide": "Look at the photos of the points on the control point page, then click “Correct, continue” or “Not correct”.",
+    "others": "Further proposals: {count}.",
+    "refused": "There is no further proposal.",
+    "not_found": "SAMcloud found no targets in the photos that fit the control points.",
+    "no_proposal": "No proposal is waiting for an answer.",
+    "check_steps": "How to check: select a point in the table and look at the photos. Green flag: target that was found. Yellow cross: position from the control point file. Wrong place: click the photo, then click exactly on the right centre. Leave a point out: clear its “Active” box. You can click more points in the photos marked as suggestion.",
     "intro": "The photos have no usable GPS. Mark at least 3 control points in at least 2 photos each (better 4 or more points in 3 to 5 photos each), then SAMcloud continues.",
     "progress": "Finished: {ready} of {needed} points.",
     "one_more": "1 more photo is needed for: {names}.",
@@ -11,6 +22,8 @@
     "steps": "How it works: 1. Select a point in the table. 2. Click a photo. 3. In the whole photo, click roughly on the point. 4. In the enlarged part, click exactly on its centre. As soon as 3 points are marked, SAMcloud suggests where the others are."
   },
   "html": {
+    "accept": "Correct, continue",
+    "refuse": "Not correct",
     "whole_photo": "Show whole photo",
     "loading": "Loading control points.",
     "optimize": "Optimize",
@@ -30,6 +43,7 @@
     "col_tag_mm": "Tag size mm"
   },
   "js": {
+    "refused": "Proposal refused.",
     "not_marked": "not marked yet",
     "suggested": "suggestion, please click",
     "click_near": "Click roughly on the point, then this place is enlarged.",

@@ -292,6 +292,10 @@ def validate_detections(data: object) -> dict[str, dict[str, object]]:
                 predicted_images.add(image)
         if "reason" in entry:
             normalised["reason"] = str(entry["reason"])
+        if entry.get("proposed"):  # found without help, waiting for the user or confirmed
+            normalised["proposed"] = True
+        if entry.get("residual_m") is not None:
+            normalised["residual_m"] = _finite_number(entry["residual_m"], "residual_m")
         images: set[str] = set()
         observations = entry.get("observations", [])
         if not isinstance(observations, list):

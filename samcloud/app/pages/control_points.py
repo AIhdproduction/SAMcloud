@@ -81,8 +81,8 @@ def render() -> None:
         if project_directory is None or project is None:
             ui.label(t("control_points.no_project"))
             return
-        if marks_text(project_directory):
-            ui.label(t("gcp_review.marks.intro")).classes("text-amber-4").mark("marks-needed")
+        if missing := marks_text(project_directory):
+            ui.label(missing).classes("text-amber-4").mark("marks-needed")
         control_directory = project_directory / "control_points"
         csv_path, observations_path = control_directory / "control_points.csv", control_directory / "observations.json"
         settings = project.setdefault("settings", {}).setdefault("control_points", {})

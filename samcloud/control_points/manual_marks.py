@@ -41,8 +41,9 @@ class MarkedSeed(NamedTuple):
 
 
 def marks_of(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """Active clicks of one point."""
-    return [item for item in entry.get("observations", []) if item.get("source") == "manual" and item.get("enabled", True)]
+    """Active clicks of one point; where SAMcloud proposed the point also the targets it found."""
+    return [item for item in entry.get("observations", [])
+            if item.get("enabled", True) and (item.get("source") == "manual" or entry.get("proposed"))]
 
 
 def usable_marks(detections: dict[str, dict[str, Any]]) -> dict[str, int]:
@@ -60,9 +61,48 @@ def unmarked_detections(points: Any, existing: dict[str, dict[str, Any]]) -> dic
         result[str(row.name)] = {
             "role": str(row.role), "enabled": not off, "status": "disabled" if off else "needs_review",
             "disabled_by_reviewer": off, "triangulated_model_xyz": None,
-            "observations": [dict(item) for item in old.get("observations", []) if item.get("source") == "manual"],
+            "observations": [dict(item) for item in old.get("observations", []) if item.get("source") == "manual" or old.get("proposed")],
         }
+        if old.get("proposed"):
+            result[str(row.name)]["proposed"] = True
     return result
+
+
+def _some_marks(entry: dict[str, Any], *, limit: int = 10) -> list[dict[str, Any]]:
+    """Clicks first, then targets found in photos spread over the flight; ten place a point as well as eighty."""
+    marks = marks_of(entry)
+    clicks = [item for item in marks if item.get("source") == "manual"]
+    found = [item for item in marks if item.get("source") != "manual"]
+    room = max(0, limit - len(clicks))
+    if len(found) > room:
+        found = [found[int(index)] for index in np.linspace(0, len(found) - 1, room)] if room else []
+    return clicks + found
+
+
+def settle_corrections(reconstruction: Any, detections: dict[str, dict[str, Any]], *, limit_px: float = 25.0) -> None:
+    """A click far from the proposed target means another place: the targets found for this point are dropped."""
+    for entry in detections.values():
+        if not entry.get("proposed"):
+            continue
+        clicks = [item for item in entry["observations"] if item.get("source") == "manual" and item.get("enabled", True)]
+        found = [item for item in _some_marks(entry) if item.get("source") != "manual"]
+        if not clicks or not found:
+            continue
+        agrees = False
+        try:
+            xyz = triangulate_observations(reconstruction, found, inlier_px=MARK_INLIER_PX)[0]
+        except ValueError:
+            xyz = None
+        for item in clicks if xyz is not None else []:
+            image = reconstruction.find_image_with_name(str(item["image"]))
+            uv = None if image is None else project_point(image, reconstruction.camera(image.camera_id), xyz, margin_px=float("inf"))
+            agrees = uv is not None and bool(np.hypot(uv[0] - item["u"], uv[1] - item["v"]) <= limit_px)
+            if not agrees:
+                break
+        if not agrees:
+            entry["observations"] = [item for item in entry["observations"] if item.get("source") == "manual"]
+            entry.pop("proposed", None)
+            entry.pop("residual_m", None)
 
 
 def seed_from_marks(reconstruction: Any, points: Any, detections: dict[str, dict[str, Any]], crs: str, *, local: bool) -> MarkedSeed:
@@ -73,7 +113,7 @@ def seed_from_marks(reconstruction: Any, points: Any, detections: dict[str, dict
     marked, failed = {}, []
     for name in ready:
         try:
-            marked[name] = triangulate_observations(reconstruction, marks_of(detections[name]), inlier_px=MARK_INLIER_PX)[0]
+            marked[name] = triangulate_observations(reconstruction, _some_marks(detections[name]), inlier_px=MARK_INLIER_PX)[0]
         except ValueError:
             failed.append(name)
     if len(marked) < MIN_MARKED_POINTS:
@@ -93,6 +133,8 @@ def seed_from_marks(reconstruction: Any, points: Any, detections: dict[str, dict
         raise MarksNeeded("mismatch", list(marked))
     if fit["outliers"]:
         raise MarksNeeded("mismatch", fit["outliers"])
+    for name, residual in fit["residuals_m"].items():
+        detections[name]["residual_m"] = residual
     return MarkedSeed(fit["matrix"], references, targets, marked)
 
 
@@ -106,6 +148,13 @@ def predict_from_marks(reconstruction: Any, seed: MarkedSeed, detections: dict[s
         xyz = np.linalg.solve(linear, seed.references[name] - shift)
         found = ((image.name, project_point(image, reconstruction.camera(image.camera_id), xyz, margin_px=0.0)) for image in images)
         entry["predictions"] = [{"image": str(image), "u": uv[0], "v": uv[1]} for image, uv in found if uv is not None]
+        expected = {item["image"]: item for item in entry["predictions"]}
+        for item in entry["observations"]:
+            for key in ("reprojected_u", "reprojected_v", "reprojection_px"):
+                item.pop(key, None)
+            if (place := expected.get(item["image"])) is not None:
+                item.update(reprojected_u=place["u"], reprojected_v=place["v"],
+                            reprojection_px=float(np.hypot(place["u"] - item["u"], place["v"] - item["v"])))
 
 
 def drop_contradicting_detections(reconstruction: Any, seed: MarkedSeed, detections: dict[str, dict[str, Any]], *, limit_px: float = 25.0) -> None:

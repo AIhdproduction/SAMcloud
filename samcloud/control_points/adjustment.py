@@ -155,16 +155,25 @@ def robust_helmert(
     }
 
 
-def helmert_start_usable(helmert: dict[str, Any] | None, plausible_count: int, horizontal_xy: np.ndarray) -> tuple[bool, str]:
+def helmert_start_usable(
+    helmert: dict[str, Any] | None, plausible_count: int, horizontal_xy: np.ndarray, *, unit_m: float = 1.0,
+) -> tuple[bool, str]:
     """Accept a Helmert start only from enough, clearly non-collinear inliers.
 
     ``horizontal_xy`` are the inliers' horizontal survey coordinates (E, N). The second-to-first singular value ratio
     of their centred cloud is the across-to-along width of the layout; below 0.2 the rotation about the long axis
     rests on a strip under a fifth of its length, so decimetre target errors already tilt the model by degrees.
+    Three checkpoints fit almost any similarity; they count when all of them agree closely and the GPS confirms the
+    result: nearly the same scale and no visible rotation. ``unit_m`` is the length of a model unit.
     """
     if helmert is None:
         return False, "fewer than three agreeing checkpoints"
     needed = max(4, -(-plausible_count // 2))
+    if len(helmert["inliers"]) == plausible_count == 3:
+        scale, turned, rms = helmert.get("scale", 0.0), helmert.get("rotation_deg", 180.0), helmert.get("rms_m", math.inf) * unit_m
+        if abs(scale - 1.0) > HELMERT_THREE_SCALE or turned > HELMERT_THREE_ROTATION_DEG or rms > HELMERT_THREE_RMS_M:
+            return False, f"three checkpoints do not agree well enough (scale {scale:.4f}, rotation {turned:.2f} deg, RMS {rms:.2f} m)"
+        needed = 3
     if len(helmert["inliers"]) < needed:
         return False, f"{len(helmert['inliers'])} inliers, at least {needed} needed"
     xy = np.asarray(horizontal_xy, dtype=float)
@@ -176,6 +185,9 @@ def helmert_start_usable(helmert: dict[str, Any] | None, plausible_count: int, h
 
 
 HELMERT_MIN_SPREAD_RATIO = 0.2
+HELMERT_THREE_SCALE = 0.02
+HELMERT_THREE_ROTATION_DEG = 3.0
+HELMERT_THREE_RMS_M = 0.3
 
 
 def run_gcp_bundle_adjustment(

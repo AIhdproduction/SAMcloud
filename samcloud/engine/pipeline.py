@@ -66,7 +66,12 @@ from samcloud.engine.fine_terms import LABELS_NAME, SOURCE_NAME, attach_fine_ter
 from samcloud.engine.instances import SOURCE_NAME as INSTANCES_SOURCE_NAME, attach_instances, snapshot_instances
 from samcloud.engine.extract_gps import dji_rtk_fix_counts, rtk_request_check, spread_m, unusable_gps
 from samcloud.control_points.georeference import coordinates_to_ecef, enu_rotation_at_ecef, gcp_georeference_from_ecef, georeference_from_control_points, save_control_point_report
-from samcloud.control_points.manual_marks import MIN_MARKED_PHOTOS, MarksNeeded, drop_contradicting_detections, seed_from_marks, unmarked_detections
+from samcloud.control_points.manual_marks import (
+    MARK_FIT_M, MIN_MARKED_PHOTOS, MarksNeeded, drop_contradicting_detections, predict_from_marks, seed_from_marks, unmarked_detections,
+)
+from samcloud.control_points.target_proposal import (
+    active_solution, apply_solution, find_candidates, load_proposals, match_metric_candidates, proposal_key, propose, save_proposals,
+)
 from samcloud.control_points.model_transform import transform_text_model
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, load_detections, load_observations, read_apriltag_coordinates, read_control_points, save_detections, save_observations
 from samcloud.control_points.apriltags import (
@@ -2177,6 +2182,8 @@ RTK_MAX_CAMERA_RESIDUAL_M = 0.5
 STANDARD_GPS_CHECKPOINT_TOLERANCE_M = 5.0
 # Inlier limit of the checkpoint Helmert start for standard GPS (residual deformation of a GPS-only model).
 HELMERT_INLIER_M = 1.0
+# Camera positions farther off (heights that jump between two flights) would pull the model away from the control points.
+GPS_PRIOR_MAX_RESIDUAL_M = 5.0
 
 
 def _reject_unusable_gps(gps_ref_path: Path) -> dict | None:
@@ -2262,7 +2269,6 @@ def _automatic_control_points(
             if point.get("status") == "ok" and point.get("model_xyz") is not None
         },
     )
-    del reconstruction
     if gps_height_offset_m is not None:
         detection_statistics["gps_height_offset_m"] = gps_height_offset_m
     initial_translation = None if prediction_shift is None else -prediction_shift
@@ -2276,7 +2282,7 @@ def _automatic_control_points(
     # from checkpoints still take precedence in the shared adjustment).
     if start_enu is not None and np.linalg.norm(start_enu) > 0.05:
         initial_translation = -np.linalg.solve(model_to_enu, start_enu)
-    helmert = None
+    helmert, use_pose_priors = None, True
     if not rtk:
         # Standard GPS models are shifted, tilted and scaled against the survey; a height-only start leaves the
         # adjustment metres off. A similarity from the plausible checkpoints replaces it (>= 3 points).
@@ -2287,20 +2293,44 @@ def _automatic_control_points(
         }
         helmert = robust_helmert(plausible, references, inlier_m=HELMERT_INLIER_M / scale)
         inlier_enu = [model_to_enu @ references[name] for name in (helmert or {}).get("inliers", [])]
-        usable, reason = helmert_start_usable(helmert, len(plausible), np.asarray(inlier_enu).reshape(-1, 3)[:, :2])
+        usable, reason = helmert_start_usable(helmert, len(plausible), np.asarray(inlier_enu).reshape(-1, 3)[:, :2], unit_m=scale)
         if helmert is not None and not usable:
             print(f"Helmert start not used ({reason}); keeping the height-only start.")
             height_datum["helmert_rejected"] = {**{k: v for k, v in helmert.items() if k != "matrix"}, "reason": reason}
             helmert = None
+        if helmert is None:
+            # The predicted windows found too little (height or position far off): points marked by hand, else the whole photos.
+            helmert = _helmert_from_marks(reconstruction, points, references, control_points_dir, control_points_crs, scale)
+            by_hand = helmert is not None
+            found = (helmert, {}) if by_hand else _targets_with_gps(reconstruction, points, references, model_to_enu, paths)
+            if found is not None:
+                helmert, whole_photo = found
+                detections = _detections_from_search(
+                    reconstruction, helmert, whole_photo, references, roles, paths, settings, scale,
+                    load_detections(control_points_dir / "detections.json"),
+                )
+                if not camera_residual_m <= GPS_PRIOR_MAX_RESIDUAL_M:
+                    use_pose_priors = False
+                    print(f"The GPS of the photos contradicts itself by {camera_residual_m:.1f} m; only the control points place the model.")
+                height_datum = {**_whole_photo_datum(helmert, references, model_to_enu, by_hand=by_hand), "rtk_requested": rtk or rtk_ignored,
+                                "rtk_ignored": rtk_ignored, "camera_residual_m": height_datum["camera_residual_m"]}
         if helmert is not None:
             initial_translation = helmert["matrix"]
+            if len(helmert["inliers"]) == 3:
+                height_datum["no_check"] = True
+                height_datum["message"] += " Nur 3 Passpunkte halten das Modell: ohne Kontrolle."
+                print("WARNING: Only 3 control points place the model; without a fourth one there is no check.")
             print(
                 f"Helmert start: {len(helmert['inliers'])} checkpoints, scale {helmert['scale']:.5f}, rotation "
                 f"{helmert['rotation_deg']:.3f} deg, residual RMS {helmert['rms_m'] * scale:.3f} m"
                 + (f", outliers {', '.join(helmert['outliers'])}" if helmert["outliers"] else "") + "."
             )
             height_datum["helmert"] = {key: value for key, value in helmert.items() if key != "matrix"}
-            height_datum["start_reason"] = "Helmert-Transformation (7 Parameter) aus den plausiblen Checkpoints als Startwert"
+            height_datum["start_reason"] = "Helmert-Transformation (7 Parameter) aus den " + (
+                "von Hand markierten Passpunkten" if height_datum.get("marked_by_hand") else
+                "in den ganzen Bildern gefundenen Passpunkten" if height_datum.get("whole_photo_search") else "plausiblen Checkpoints"
+            ) + " als Startwert"
+    del reconstruction
     if summary is not None:
         summary.settings["height_datum"] = height_datum
     return _finish_control_point_adjustment(
@@ -2308,10 +2338,109 @@ def _automatic_control_points(
         detections, detection_statistics, references,
         {str(name): ecef[index] for index, name in enumerate(points["name"].astype(str))},
         [str(name) for name in points.loc[points["role"] == "pass", "name"]],
-        rtk=rtk, use_pose_priors=True, quick_correction=quick_correction, ecef_to_model_linear=rotation.T / scale,
+        rtk=rtk, use_pose_priors=use_pose_priors, quick_correction=quick_correction, ecef_to_model_linear=rotation.T / scale,
         initial_translation=initial_translation, height_datum=height_datum,
         summary=summary,
     )
+
+
+def _helmert_from_marks(
+    reconstruction, points, references: dict[str, np.ndarray], control_points_dir: Path, crs: str, scale: float,
+) -> dict | None:
+    """Similarity model -> survey from at least three points marked by hand, None without them."""
+    marks = {name: {**entry, "proposed": False} for name, entry in load_detections(control_points_dir / "detections.json").items()
+             if name in references}
+    try:
+        seed = seed_from_marks(reconstruction, points, marks, crs, local=_is_local_crs(crs))
+    except MarksNeeded:
+        return None
+    return robust_helmert(seed.marked, references, inlier_m=MARK_FIT_M / scale)
+
+
+def _targets_with_gps(
+    reconstruction, points, references: dict[str, np.ndarray], model_to_enu: np.ndarray, paths: dict[str, Path],
+) -> tuple[dict, dict[str, list[dict]]] | None:
+    """Similarity model -> survey from targets found in the whole photos; the GPS limits scale, direction and position."""
+    survey = {name: model_to_enu @ xyz for name, xyz in references.items()}
+    if len(survey) < 3:
+        return None
+    try:
+        candidates = find_candidates(reconstruction, paths)
+        metric = [item._replace(xyz=model_to_enu @ item.xyz) for item in candidates]
+        solutions = match_metric_candidates(reconstruction, metric, survey, model_to_enu)
+    except Exception as error:  # noqa: BLE001 - a help for a run that would go on without it
+        print(f"WARNING: The search for targets in the photos failed: {type(error).__name__}: {error}")
+        return None
+    if not solutions or not solutions[0].safe:
+        print("Targets in the whole photos: no arrangement fits the control points clearly" + (
+            f" (best: {len(solutions[0].pairs)} of {len(survey)} points, not certain)." if solutions else "."))
+        return None
+    best = solutions[0]
+    print(f"Targets in the whole photos: {len(best.pairs)} of {len(survey)} control points found.")
+    # The solution is metric; the adjustment starts in model units, survey = A references.
+    inverse = np.linalg.inv(model_to_enu)
+    linear = inverse @ best.matrix[:, :3] @ model_to_enu
+    size = float(np.cbrt(np.linalg.det(model_to_enu)))
+    factor = float(np.cbrt(np.linalg.det(linear)))
+    turned = float(np.degrees(np.arccos(np.clip((np.trace(linear / factor) - 1.0) / 2.0, -1.0, 1.0))))
+    residuals = {name: value / size for name, value in best.residuals.items()}
+    shift = inverse @ best.matrix[:, 3]
+    return {
+        "matrix": np.column_stack((linear, shift)), "scale": factor, "rotation_deg": turned,
+        "translation": [float(value) for value in shift], "inlier_m": max(residuals.values()),
+        "inliers": sorted(best.pairs), "outliers": [], "residuals_m": residuals,
+        "rms_m": float(np.sqrt(np.mean(np.square(list(residuals.values()))))),
+    }, {name: candidates[index].observations for name, index in best.pairs.items()}
+
+
+def _detections_from_search(
+    reconstruction, helmert: dict, found: dict[str, list[dict]], references: dict[str, np.ndarray], roles: dict[str, str],
+    paths: dict[str, Path], settings: dict, scale: float, existing: dict[str, dict],
+) -> dict[str, dict]:
+    """Targets of the whole-photo search; the other points are looked for once more where they now have to be."""
+    linear, shift = helmert["matrix"][:, :3], helmert["matrix"][:, 3]
+    open_points = {name: np.linalg.solve(linear, xyz - shift) for name, xyz in references.items() if name not in found}
+    detections = automatic_detection(
+        reconstruction, open_points, roles, paths, settings, MARKED_PREDICTION_STD_M / scale, MARKED_PREDICTION_STD_M / scale,
+        existing=existing,
+    )[0] if open_points else {}
+    result = {}
+    for name in references:
+        if name not in found:
+            result[name] = detections[name]
+            xyz = result[name].get("triangulated_model_xyz")
+            if xyz is not None and np.linalg.norm(np.asarray(xyz) - open_points[name]) * scale > MARK_FIT_M:
+                for item in result[name]["observations"]:
+                    item["enabled"] = item["source"] == "manual"
+            continue
+        old = existing.get(name, {})
+        manual = [dict(item) for item in old.get("observations", []) if item.get("source") == "manual"]
+        clicked, off = {item["image"] for item in manual}, bool(old.get("disabled_by_reviewer", False))
+        result[name] = {
+            "role": roles[name], "enabled": not off, "status": "disabled" if off else "needs_review", "disabled_by_reviewer": off,
+            "triangulated_model_xyz": None,
+            "observations": manual + [dict(item) for item in found[name] if item["image"] not in clicked],
+        }
+    return result
+
+
+def _whole_photo_datum(
+    helmert: dict, references: dict[str, np.ndarray], model_to_enu: np.ndarray, *, by_hand: bool = False,
+) -> dict:
+    """Report entry like :func:`_height_datum`: how far the GPS model lay from the control points."""
+    linear, shift = helmert["matrix"][:, :3], helmert["matrix"][:, 3]
+    offsets = np.asarray([
+        model_to_enu @ (np.linalg.solve(linear, references[name] - shift) - references[name]) for name in helmert["inliers"]])
+    offset = np.median(offsets, axis=0)
+    return {
+        "offset_enu_m": [float(value) for value in offset], "height_offset_m": float(offset[2]),
+        "height_spread_m": float(np.std(offsets[:, 2])), "inlier_count": len(offsets), "outliers": {}, "start_enu_m": None,
+        "whole_photo_search": not by_hand, "marked_by_hand": by_hand,
+        "message": (f"{len(offsets)} Passpunkte von Hand markiert." if by_hand else
+                    f"Passpunkte in den ganzen Bildern gesucht: {len(offsets)} gefunden.") + f" Eingegebene Passpunkt-Höhen und GPS-Höhen "
+                   f"der Bilder weichen um {-offset[2]:+.2f} m ab, die Lage um {float(np.hypot(*offset[:2])):.2f} m – korrigiert, "
+                   "Modell auf die Passpunkte eingepasst.",
+    }
 
 
 # Search window around a point predicted from the marked ones (the model may be bent by some decimetres).
@@ -2322,9 +2451,11 @@ def _marked_control_points(
     model_path: Path, images_dir: Path, control_points_dir: Path, crs: str, settings: dict, report_path: Path,
     *, summary: RunSummary | None = None,
 ) -> Path | None:
-    """Photos without usable GPS: the points marked by hand place the model, then the usual search and adjustment.
+    """Photos without usable GPS: SAMcloud looks for the control points itself and shows what it found.
 
-    Until they do, every point waits in ``detections.json`` and the report says what is missing (``manual_marks``).
+    After the user has confirmed the proposal or marked points by hand, these place the model and the usual search and
+    adjustment follow. Until then every point waits in ``detections.json`` and the report says what is missing
+    (``manual_marks``).
     """
     import pycolmap
 
@@ -2335,22 +2466,54 @@ def _marked_control_points(
     reconstruction = pycolmap.Reconstruction(model_path)
     marks = {"reason": None, "names": [], "images": sorted(
         str(reconstruction.image(image_id).name) for image_id in reconstruction.reg_image_ids())}
+    proposals = load_proposals(control_points_dir)
+    if proposals is not None and proposals.get("key") != proposal_key(points, reconstruction):
+        proposals = None  # other photos or coordinates
+        apply_solution(detections, None)
     try:
+        if proposals is not None and active_solution(proposals) is not None and not proposals.get("confirmed"):
+            raise MarksNeeded("unconfirmed")
         seed = seed_from_marks(reconstruction, points, detections, crs, local=local)
     except MarksNeeded as needed:
+        if needed.reason == "few" and proposals is None:
+            try:
+                proposals = propose(reconstruction, points, crs, local=local, image_paths=_image_path_map(images_dir))
+            except Exception as error:  # noqa: BLE001 - the search is a help; marking by hand still works
+                print(f"WARNING: The search for targets in the photos failed: {type(error).__name__}: {error}")
+            else:
+                save_proposals(control_points_dir, proposals)
+                solution = active_solution(proposals)
+                apply_solution(detections, solution)
+                if solution is not None:
+                    needed = MarksNeeded("unconfirmed")
+                    try:  # fills in where every point lies in the photos
+                        predict_from_marks(reconstruction, seed_from_marks(reconstruction, points, detections, crs, local=local), detections)
+                    except MarksNeeded:
+                        pass
         save_detections(detections_path, detections)
         marks.update(reason=needed.reason, names=needed.names)
         save_control_point_report(report_path, {
             "gate": {"passed": False, "reasons": ["manual seeds needed"]}, "points": [], "manual_marks": marks})
-        print(f"The photos have no usable GPS; control points have to be marked by hand ({needed}).")
+        print("The photos have no usable GPS; the control points found in the photos wait for confirmation."
+              if needed.reason == "unconfirmed" else
+              f"The photos have no usable GPS; control points have to be marked by hand ({needed}).")
         return None
     metric = pycolmap.Reconstruction(reconstruction)
     metric.transform(pycolmap.Sim3d(seed.matrix))
     roles = dict(zip(points["name"].astype(str), points["role"].astype(str), strict=True))
+    # What the search over the whole photos found stays; only the other points are looked for around their prediction.
+    open_references = {name: xyz for name, xyz in seed.references.items() if not detections[name].get("proposed")}
     found, statistics = automatic_detection(
-        metric, seed.references, roles, _image_path_map(images_dir), settings,
+        metric, open_references, roles, _image_path_map(images_dir), settings,
         MARKED_PREDICTION_STD_M, MARKED_PREDICTION_STD_M, existing=detections,
-    )
+    ) if open_references else ({}, {})
+    for name, entry in found.items():
+        # Nobody has seen this find: off by more than the model can be bent it is another object.
+        xyz = entry.get("triangulated_model_xyz")
+        if name not in seed.marked and xyz is not None and np.linalg.norm(np.asarray(xyz) - seed.references[name]) > MARK_FIT_M:
+            for item in entry["observations"]:
+                item["enabled"] = False
+    found = {name: found.get(name, detections[name]) for name in seed.references}
     drop_contradicting_detections(reconstruction, seed, found)
     del reconstruction, metric
     result = _finish_control_point_adjustment(

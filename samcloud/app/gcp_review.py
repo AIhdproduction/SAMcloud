@@ -20,9 +20,10 @@ from samcloud.acquisition.video import effective_image_directory
 from samcloud.app.i18n import t
 from samcloud.control_points.apriltags import load_tag_detections
 from samcloud.control_points.manual_marks import (
-    MIN_MARKED_PHOTOS, MIN_MARKED_POINTS, MarksNeeded, predict_from_marks, seed_from_marks, usable_marks,
+    MIN_MARKED_PHOTOS, MIN_MARKED_POINTS, MarksNeeded, predict_from_marks, seed_from_marks, settle_corrections, usable_marks,
 )
 from samcloud.control_points.repository import load_detections, read_control_points, save_detections
+from samcloud.control_points.target_proposal import active_solution, apply_solution, load_proposals, save_proposals
 from samcloud.core.images import read_stored
 
 
@@ -127,7 +128,7 @@ def marker_payload(project_directory: Path) -> dict[str, object]:
                 "x_m": _finite_or_none(report_point.get("error_x_m")),
                 "y_m": _finite_or_none(report_point.get("error_y_m")),
                 "z_m": _finite_or_none(report_point.get("error_z_m")),
-                "total_m": _finite_or_none(report_point.get("error_3d_m", report_point.get("residual_m"))),
+                "total_m": _finite_or_none(report_point.get("error_3d_m", report_point.get("residual_m", entry.get("residual_m")))),
                 "reprojection_px": _finite_or_none(report_point.get("reprojection_rms_px")),
             },
             "projections": int(report_point.get("projections", len(entry.get("observations", [])))),
@@ -149,6 +150,12 @@ def marker_payload(project_directory: Path) -> dict[str, object]:
     payload = {"gate": report.get("gate", {"passed": False, "reasons": []}), "totals": report.get("totals", {}), "markers": markers}
     if marks := _manual_marks(report):
         payload.update(images=marks["images"], message=marks_text(project_directory), marks_ready=marks_ready(project_directory))
+        if proposal := proposal_state(project_directory):
+            payload["proposal"] = proposal
+            limit = max(0.1, 2.0 * proposal["rms_m"])
+            for marker in markers:
+                off = marker["errors"].get("total_m") if "errors" in marker else None
+                marker["light"] = "none" if off is None or not marker["enabled"] else "green" if off <= limit else "yellow"
     return _json_safe(payload)
 
 
@@ -175,7 +182,77 @@ def _marks_state(project_directory: Path) -> tuple[dict[str, Any], dict[str, int
 def marks_ready(project_directory: Path) -> bool:
     """Whether the points marked so far place the model."""
     marks, counts = _marks_state(Path(project_directory))
+    if proposal_state(project_directory):
+        return False  # what SAMcloud found itself is only used after the user has agreed
     return bool(marks) and not marks.get("reason") and sum(count >= MIN_MARKED_PHOTOS for count in counts.values()) >= MIN_MARKED_POINTS
+
+
+def proposal_state(project_directory: Path) -> dict[str, Any] | None:
+    """The control points SAMcloud found without help, as long as the user has neither confirmed nor refused them."""
+    project_directory = Path(project_directory)
+    marks, counts = _marks_state(project_directory)
+    proposals = load_proposals(project_directory / "control_points") if marks else None
+    solution = active_solution(proposals)
+    if solution is None or proposals.get("confirmed"):
+        return None
+    detections = load_detections(project_directory / "control_points" / "detections.json")
+    used = {name for name, count in counts.items() if count >= MIN_MARKED_PHOTOS}
+    residuals = [float(detections[name]["residual_m"]) for name in used if detections[name].get("residual_m") is not None]
+    return {
+        "safe": bool(solution.get("safe")) and marks.get("reason") in {None, "unconfirmed"} and len(used) > MIN_MARKED_POINTS,
+        "matched": len(used), "total": len(detections), "rms_m": float(np.sqrt(np.mean(np.square(residuals)))) if residuals else 0.0,
+        "missing": [name for name in solution.get("missing", []) if name not in used and not detections.get(name, {}).get("disabled_by_reviewer")],
+        "others": len(proposals["solutions"]) - int(proposals.get("active", 0)) - 1,
+    }
+
+
+def decide_proposal(project_directory: Path, accept: bool) -> None:
+    """Confirm the proposal, or refuse it: then the next one is shown, after the last one the points are marked by hand."""
+    project_directory = Path(project_directory)
+    directory = project_directory / "control_points"
+    with MARKS_LOCK:
+        proposal = proposal_state(project_directory)
+        if proposal is None:
+            raise ValueError(t("gcp_review.marks.no_proposal"))
+        proposals = load_proposals(directory)
+        if accept:
+            if proposal["matched"] < MIN_MARKED_POINTS or _marks_state(project_directory)[0].get("reason") not in {None, "unconfirmed"}:
+                raise ValueError(marks_text(project_directory))
+            proposals["confirmed"] = True
+            save_proposals(directory, proposals)
+        else:
+            proposals["active"] = int(proposals.get("active", 0)) + 1
+            detections = load_detections(directory / "detections.json")
+            apply_solution(detections, active_solution(proposals))
+            save_proposals(directory, proposals)
+            save_detections(directory / "detections.json", detections)
+    refresh_marks(project_directory)
+
+
+def withdraw_confirmation(project_directory: Path) -> None:
+    """The run could not go on after the confirmation: the question stays open."""
+    directory = Path(project_directory) / "control_points"
+    with MARKS_LOCK:
+        if (proposals := load_proposals(directory)) is not None:
+            save_proposals(directory, {**proposals, "confirmed": False})
+
+
+def _proposal_text(proposal: dict[str, Any], marks: dict[str, Any]) -> str:
+    lines = [t("gcp_review.marks.found", matched=proposal["matched"], total=proposal["total"], metres=f"{proposal['rms_m']:.2f}")]
+    if marks.get("reason") in {"inconsistent", "collinear", "mismatch"}:
+        lines.append(t(f"gcp_review.marks.{marks['reason']}", names=", ".join(marks.get("names") or [])))
+    elif proposal["matched"] < MIN_MARKED_POINTS:
+        lines.append(t("gcp_review.marks.progress", ready=proposal["matched"], needed=MIN_MARKED_POINTS))
+    else:
+        lines.append(t("gcp_review.marks.sure" if proposal["safe"] else "gcp_review.marks.unsure"))
+        if proposal["matched"] == MIN_MARKED_POINTS:
+            lines.append(t("gcp_review.marks.no_check"))
+    if proposal["missing"]:
+        lines.append(t("gcp_review.marks.missing", names=", ".join(proposal["missing"])))
+    lines.append(t("gcp_review.marks.decide"))
+    if proposal["others"] > 0:
+        lines.append(t("gcp_review.marks.others", count=proposal["others"]))
+    return " ".join(lines)
 
 
 def marks_text(project_directory: Path) -> str:
@@ -183,8 +260,13 @@ def marks_text(project_directory: Path) -> str:
     marks, counts = _marks_state(Path(project_directory))
     if not marks:
         return ""
+    if proposal := proposal_state(project_directory):
+        return _proposal_text(proposal, marks)
     ready = sum(count >= MIN_MARKED_PHOTOS for count in counts.values())
     lines = [t("gcp_review.marks.intro")]
+    proposals = load_proposals(Path(project_directory) / "control_points")
+    if proposals is not None and not proposals.get("confirmed") and ready < MIN_MARKED_POINTS:
+        lines.insert(0, t("gcp_review.marks.refused" if proposals["solutions"] else "gcp_review.marks.not_found"))
     if ready < MIN_MARKED_POINTS:
         lines.append(t("gcp_review.marks.progress", ready=ready, needed=MIN_MARKED_POINTS))
         started = [name for name, count in counts.items() if 0 < count < MIN_MARKED_PHOTOS]
@@ -214,11 +296,14 @@ def refresh_marks(project_directory: Path) -> None:
         if not _waits_for_marks(report):
             return
         detections = load_detections(detections_path)
+        model = project_directory / "products" / "sparse" / "pre_gcp"
         for entry in detections.values():
             entry.pop("predictions", None)
+            entry.pop("residual_m", None)
+        if any(entry.get("proposed") for entry in detections.values()):
+            settle_corrections(_marking_model(model, (model / "images.bin").stat().st_mtime_ns), detections)
         reason, names = "few", []
         if sum(count >= MIN_MARKED_PHOTOS for count in usable_marks(detections).values()) >= MIN_MARKED_POINTS:
-            model = project_directory / "products" / "sparse" / "pre_gcp"
             reconstruction = _marking_model(model, (model / "images.bin").stat().st_mtime_ns)
             project = yaml.safe_load((project_directory / "project.samcloud.yml").read_text(encoding="utf-8")) or {}
             crs = str((project.get("settings", {}).get("control_points") or {}).get("crs") or "EPSG:2056+5728")

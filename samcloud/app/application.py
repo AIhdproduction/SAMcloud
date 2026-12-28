@@ -20,7 +20,7 @@ from samcloud.app.dxf_review_canvas import review_background, review_payload
 from samcloud.bim import ui_data as bim_ui_data
 from samcloud.app.gcp_review import (
     MARKS_LOCK, apriltag_marker_payload, apriltag_warnings, image_crop, image_overview, marker_payload, refresh_marks,
-    resolve_project_image,
+    decide_proposal, resolve_project_image, withdraw_confirmation,
 )
 from samcloud.core.paths import ASSETS_DIRECTORY
 from samcloud.control_points.repository import (
@@ -423,6 +423,27 @@ def optimize_reviewed_control_points(payload: dict[str, object] | None = None):
     except (OSError, ValueError) as error:
         return JSONResponse({"error": str(error)}, status_code=409)
     return JSONResponse({"status": "started"}, status_code=202)
+
+
+@app.post("/api/control-points/proposal")
+def decide_control_point_proposal(payload: dict[str, object]):
+    """The user confirms the control points SAMcloud found (the run goes on) or refuses them (next proposal)."""
+    project_directory = state.active_project_directory
+    if project_directory is None:
+        return JSONResponse({"error": t("app.errors.no_project")}, status_code=404)
+    if not isinstance(payload, dict) or not isinstance(payload.get("accept"), bool):
+        return JSONResponse({"error": t("app.errors.invalid_body")}, status_code=400)
+    try:
+        decide_proposal(project_directory, payload["accept"])
+        if payload["accept"]:
+            try:
+                state.processing.continue_after_control_points(project_directory)
+            except (OSError, ValueError):
+                withdraw_confirmation(project_directory)
+                raise
+    except (OSError, ValueError) as error:
+        return JSONResponse({"error": str(error)}, status_code=409)
+    return JSONResponse({"status": "started" if payload["accept"] else "ok"}, status_code=202 if payload["accept"] else 200)
 
 
 @app.post("/api/control-points/continue")

@@ -1,6 +1,17 @@
 {
   "title": "Passpunkt- und Kontrollpunktprüfung",
   "marks": {
+    "found": "Die Bilder haben kein brauchbares GPS. SAMcloud hat {matched} von {total} Passpunkten selbst in den Bildern gefunden. Mittlere Abweichung zur Passpunkt-Datei: {metres} m.",
+    "sure": "Die Anordnung passt eindeutig.",
+    "unsure": "Das ist unsicher. Prüfe bitte genau, ob bei jedem Punkt die richtige Marke gezeigt wird.",
+    "no_check": "Mit nur 3 Punkten gibt es keine Kontrolle.",
+    "missing": "Nicht gefunden, obwohl die Stelle in mehreren Bildern liegt: {names}.",
+    "decide": "Schau dir auf der Passpunkte-Seite die Bilder zu den Punkten an und klicke dann auf „Stimmt, weiterrechnen“ oder „Stimmt nicht“.",
+    "others": "Weitere Vorschläge: {count}.",
+    "refused": "Es gibt keinen weiteren Vorschlag.",
+    "not_found": "SAMcloud hat in den Bildern keine Zielmarken gefunden, die zu den Passpunkten passen.",
+    "no_proposal": "Es gibt keinen Vorschlag, der auf eine Antwort wartet.",
+    "check_steps": "So prüfst du: Punkt in der Tabelle wählen und die Fotos ansehen. Grünes Fähnchen: gefundene Marke. Gelbes Kreuz: Lage nach der Passpunkt-Datei. Falsche Stelle: Foto anklicken und genau auf die richtige Mitte klicken. Punkt weglassen: Häkchen bei „Aktiv“ entfernen. Weitere Punkte kannst du in den Fotos mit „Vorschlag“ anklicken.",
     "intro": "Die Bilder haben kein brauchbares GPS. Markiere mindestens 3 Passpunkte in je mindestens 2 Bildern (besser 4 oder mehr Punkte in je 3 bis 5 Bildern), danach rechnet SAMcloud weiter.",
     "progress": "Fertig markiert: {ready} von {needed} Punkten.",
     "one_more": "Noch 1 Bild fehlt bei: {names}.",
@@ -11,6 +22,8 @@
     "steps": "So geht es: 1. Punkt in der Tabelle wählen. 2. Foto anklicken. 3. Im ganzen Foto ungefähr auf den Punkt klicken. 4. Im vergrösserten Ausschnitt genau auf die Mitte klicken. Sobald 3 Punkte markiert sind, zeigt SAMcloud Vorschläge für die übrigen."
   },
   "html": {
+    "accept": "Stimmt, weiterrechnen",
+    "refuse": "Stimmt nicht",
     "whole_photo": "Ganzes Foto zeigen",
     "loading": "Kontrollpunkte werden geladen.",
     "optimize": "Optimieren",
@@ -30,6 +43,7 @@
     "col_tag_mm": "Tag-Grösse mm"
   },
   "js": {
+    "refused": "Vorschlag verworfen.",
     "not_marked": "noch nicht markiert",
     "suggested": "Vorschlag, bitte anklicken",
     "click_near": "Klicke ungefähr auf den Punkt, dann wird die Stelle vergrössert.",
