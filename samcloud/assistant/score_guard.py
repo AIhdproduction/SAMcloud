@@ -441,7 +441,6 @@ class ScoreGuard:
         self.consistency_settings: Any = None
         self._consistency_keys: set[tuple[str, str]] | None = None
         self.consistency_rows: list[dict[str, Any]] = []
-        self._turn_records: list[dict[str, Any]] = []
         self.realism_drop = 0.03
         self._realism_scores: dict[str, float] = {}
         self.check_loop: list[dict[str, Any]] = []  # {turn, label, element, before, after} of every element taken back
@@ -821,15 +820,12 @@ class ScoreGuard:
         after = self._consistency_now(self._load())
         if after is None:
             return []
-        # an edit of a plan that is as built takes over what the export makes of it: one the export undid is no better
-        missed = [row for record in self._turn_records for row in record.get("not_built") or []]
-        new = sorted({key for key in after - self._consistency_keys if key[0] in touched}
-                     | {(str(row["element"]), str(row["what"])) for row in missed})
+        new = sorted(key for key in after - self._consistency_keys if key[0] in touched)
         if not new:
             self._consistency_keys = after
             return []
         rows = [row for row in (getattr(self, "_consistency_last", {}) or {}).get("mismatches") or []
-                if (str(row.get("element")), str(row.get("what"))) in set(new)] + missed
+                if (str(row.get("element")), str(row.get("what"))) in set(new)]
         self.consistency_rows.extend({**row, "turn": self.turn, "label": label} for row in rows)
         details = "; ".join(f"{element}: {what}" for element, what in new[:MAX_IDS])
         self._say(f"{label}: the export would deviate from the plan (DXF = IFC check): {details}")
@@ -969,7 +965,6 @@ class ScoreGuard:
 
         records = [history.edit(edit_id) for edit_id in new_ids]
         self._turn_touched = set(touched)
-        self._turn_records = records
         self._turn_added = added_elements(records)
         self._turn_accepted = {}
         try:

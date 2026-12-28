@@ -117,15 +117,23 @@ blocks carry the attributes `BRH` (sill height, Brüstungshöhe), `STH` (head
 height, Sturzhöhe) and `MULLIONS` (count); door blocks carry `H` (head height)
 and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
 
-## One plan for DXF, IFC and app
+## One source for DXF and IFC
 
-Where the scene builder has to adapt the plan (closing the wall shell, merging two pieces of one wall,
-moving an opening out of a wall join, splitting a room a wall runs through), `plan_model.json` takes over
-the built values (`samcloud/bim/as_built.py`) after the clean plan and before the DXF and IFC export. So the
-plan, the DXF and the IFC show the same elements with the same sizes; the detected values stay in the
-`detected_*` fields. Edits of the AI assistant are kept and can be undone as before; an edit the export
-cannot build is reported and taken back by the score guard of the AI review. A storey of an older project takes the
-values over at its next export.
+`plan_model.json` holds what was measured plus the accepted edits. An export never writes into it, so stored edits
+always find their elements and undo, redo and a recalculation give the same result with and without an export.
+Where the scene builder has to adapt the plan (closing the wall shell, merging two measurements of one wall, moving an
+opening out of a wall join), it does so once in `build_scene`; the IFC and the 2D DXF are both written from that scene
+and show the same elements with the same sizes.
+
+- A merge never gives a piece the thickness of another one that differs by more than 5 cm, and a wall does not grow over
+  a stretch where a thinner piece was measured.
+- A width or place set by an edit is built as set. A wall that ends inside such an opening is reported.
+- A part of less than `rooms.min_part_m2` (0.5 m2) that a wall cuts off a room is no room.
+
+Every export compares the scene with the plan (`samcloud/bim/as_built.py`). A departure of more than 2 cm or an element
+that is not built is a warning in `qa.json`, `export.json` and `last_export.json`. Measured wall thicknesses, openings
+and rooms may be adapted by up to 5 cm (never a size set by an edit); these adaptations are listed in `qa.json` under `plan_deviations.adapted`. After the AI review the
+finished DXF and IFC files are also compared with each other: outlines of walls, openings and rooms within 2 cm.
 
 ## IFC content
 

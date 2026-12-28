@@ -65,7 +65,7 @@ from samcloud.assistant.edits import (
     snapshot,
     wall_band,
 )
-from samcloud.bim.plan_model import BuildingPlan, PlanRoom, PlanWall
+from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, PlanRoom, PlanWall
 
 # ---------------------------------------------------------------------------------------------------------- limits
 MAX_NEW_WALL_LENGTH_M = 60.0
@@ -310,6 +310,7 @@ def _op_add_wall(ctx: _Context, op: EditOp) -> list[Change]:
         face_a=[[float(x), float(y)] for x, y in line + right * half] if with_faces else None,
         face_b=[[float(x), float(y)] for x, y in line - right * half] if with_faces else None,
         body_id=None, height_m=None if height is None else float(height),
+        edited_sizes=["thickness_m"] if op.params.get("thickness_m") is not None else [],
         height_source="storey" if height is None else "assistant",
     )
     band = wall_band(wall, upm)
@@ -561,6 +562,7 @@ def _op_move_opening_to_wall(ctx: _Context, op: EditOp) -> list[Change]:
     opening.axis_angle = float(angle % (2.0 * math.pi))
     opening.wall_thickness_m = float(wall.thickness_m)
     opening.host_wall_id = wall.id
+    opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or name == "center"]
     _check_in_host(plan, opening, 0.0)
     return [Change(opening.id, "opening", "moved", before, snapshot(plan, "opening", opening),
                    f"moved from wall {old_host} to wall {wall.id}")]

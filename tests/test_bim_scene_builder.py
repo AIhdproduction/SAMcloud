@@ -659,9 +659,10 @@ def test_a_bridged_facade_continues_in_its_longest_piece() -> None:
     plan.openings, plan.rooms, plan.furniture = [], [], []
     scene = build_scene(plan, config={"walls": {"closure": {"enabled": False}, "standard_thickness": {"enabled": False}}})
     facade = {e.tag: e.params for e in scene.elements.values() if e.kind == ElementKind.WALL and e.tag != "W050"}
-    assert set(facade) == {"W006"}  # one continuous face, no step
-    assert sorted((facade["W006"].start[0], facade["W006"].end[0])) == pytest.approx([2.0, 5.957], abs=0.01)
-    assert facade["W006"].thickness == pytest.approx(0.331)
+    ends = {name: sorted((wall.start[0], wall.end[0])) for name, wall in facade.items()}
+    assert ends["W006"][1] == pytest.approx(5.957, abs=0.01) and ends["W062"][0] == pytest.approx(2.0, abs=0.01)
+    assert ends["W006"][0] <= ends["W062"][1] + 0.01  # the gap is closed
+    assert facade["W006"].thickness == pytest.approx(0.331) and facade["W062"].thickness == pytest.approx(0.200, abs=0.005)  # each its own
 
 
 def test_no_wall_is_trimmed_to_a_sliver() -> None:
@@ -718,7 +719,7 @@ def test_equally_flush_pieces_beside_each_other_the_longest_wins(swapped: bool) 
 
     short, long = ("Y", "X") if swapped else ("X", "Y")
     inner = _Wall("P", np.array([3.2, -3.0]), np.array([3.2, -0.1]), 0.15, "interior", ["P"])
-    walls = [_raw_wall("F", 0.0, 3.0, 0.0, 0.30), _raw_wall(short, 3.4, 4.0, 0.05, 0.20), _raw_wall(long, 3.4, 5.0, 0.052, 0.20), inner]
+    walls = [_raw_wall("F", 0.0, 3.0, 0.0, 0.24), _raw_wall(short, 3.4, 4.0, 0.05, 0.20), _raw_wall(long, 3.4, 5.0, 0.052, 0.20), inner]
     joined = next(w for w in _bridge_exterior_t_gaps(walls, [], 1.0, load_scene_config(), SceneBuildReport(), {}) if w.id == "F")
     assert joined.members == ["F", long] and joined.p1[0] == pytest.approx(5.0)
 
@@ -726,10 +727,12 @@ def test_equally_flush_pieces_beside_each_other_the_longest_wins(swapped: bool) 
 def test_a_thick_pier_keeps_its_body_where_asked() -> None:
     from samcloud.bim.scene_builder import SceneBuildReport, _bridge_exterior_t_gaps, _Wall, load_scene_config
 
-    for limit, left in ((0.25, 3), (float("inf"), 2)):
+    for limit, closed in ((0.25, False), (float("inf"), True)):
         inner = _Wall("P", np.array([3.2, -3.0]), np.array([3.2, -0.1]), 0.15, "interior", ["P"])
         walls = [_raw_wall("F", 0.0, 3.0, 0.0, 0.20), _raw_wall("K", 3.4, 4.8, 0.05, 0.76), inner]
-        assert len(_bridge_exterior_t_gaps(walls, [], 1.0, load_scene_config(), SceneBuildReport(), {}, limit)) == left
+        built = {wall.id: wall for wall in _bridge_exterior_t_gaps(walls, [], 1.0, load_scene_config(), SceneBuildReport(), {}, limit)}
+        assert built["F"].thickness == pytest.approx(0.20) and built["K"].thickness == pytest.approx(0.76)  # closed or not
+        assert max(built["F"].p1[0], built["F"].p0[0]) == pytest.approx(3.4 if closed else 3.0)
 
 
 @pytest.mark.parametrize("names", [("A", "B", "Q"), ("Q", "B", "A")])
@@ -765,4 +768,6 @@ def test_a_partition_that_reaches_one_piece_only_joins_flush_faces_only(names: t
     outer = y if joined else -0.10  # the partition stands on the inner side; faces 0 cm or 17.5 cm apart
     walls = [_raw_wall(names[0], 0.0, 3.0, 0.0, 0.33), _raw_wall(names[1], 3.4, 4.5, outer, 0.20), inner]
     result = _bridge_exterior_t_gaps(walls, [], 1.0, load_scene_config(), SceneBuildReport(), {})
-    assert len(result) == (2 if joined else 3)
+    built = {wall.id: wall for wall in result}
+    assert max(built[names[0]].p0[0], built[names[0]].p1[0]) == pytest.approx(3.4 if joined else 3.0)  # the gap is closed or not
+    assert built[names[0]].thickness == pytest.approx(0.33) and built[names[1]].thickness == pytest.approx(0.20)

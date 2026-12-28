@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""DXF, IFC and plan model show the same elements with the same sizes: measured sizes count, and what the exporter has to
-adapt is taken over by the plan (:mod:`samcloud.bim.as_built`).  Synthetic plans, no GPU, no LLM."""
+"""DXF and IFC show the same elements with the same sizes: measured and edited sizes count, what the exporter has to adapt
+is derived at the export from one scene and never written into the plan (:mod:`samcloud.bim.as_built`), and where that
+scene departs from the plan the export says so.  Synthetic plans, no GPU, no LLM."""
 
 from __future__ import annotations
 
@@ -17,13 +18,13 @@ from shapely.geometry import Polygon
 from assistant_synthetic import LEVEL_ID, make_project
 from samcloud.assistant.domains.indoor import IndoorDomain
 from samcloud.assistant.edits import EditOp, Proposal, find_element
-from samcloud.assistant.export_consistency import mismatch_keys, model_consistency
+from samcloud.assistant.export_consistency import deviation_texts, drawn_against_built, files_consistency, mismatch_keys, model_consistency
 from samcloud.assistant.history import History, ensure_applied
 from samcloud.assistant.paths import assistant_dir, plan_model_path
 from samcloud.assistant.quality.model import Scorecard, weighted_score
 from samcloud.assistant.score_guard import ScoreGuard
-from samcloud.bim.as_built import as_built, as_built_level, as_built_plan, not_built
-from samcloud.bim.plan_model import SLIT_FILL, BuildingPlan, PlanFurniture, PlanOpening, PlanRoom, PlanWall, load_plan_model, save_plan_model
+from samcloud.bim.as_built import edited_elements
+from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, PlanOpening, PlanRoom, PlanWall, load_plan_model, save_plan_model
 from samcloud.bim.scene_builder import build_scene
 
 
@@ -108,75 +109,144 @@ def _cases() -> dict[str, BuildingPlan]:
     }
 
 
-@pytest.mark.parametrize("name", list(_cases()))
-def test_plan_and_export_agree_once_the_plan_is_as_built(name: str) -> None:
-    raw = _cases()[name]
-    plan, changes = as_built(raw)
-    assert changes and as_built_plan(plan) and not as_built_plan(raw)
-    assert _keys(plan) == set()
-    assert as_built(plan)[1] == []  # building it again changes nothing
-    again = BuildingPlan.from_dict(json.loads(json.dumps(plan.to_dict())))
-    assert as_built(again)[1] == []
-
-
-@pytest.mark.parametrize("name", ["a slit between two layers", "a door in a wall join", "a wall ends in the passage", "a wall through the room", "an opening beside its wall"])
-def test_these_plans_deviated_before(name: str) -> None:
-    assert _keys(_cases()[name])
-
-
-def test_plan_units_do_not_matter() -> None:
-    walls = [_wall("W005", (3, 0), (3, 4.3), 0.17)]
-    metres, _ = as_built(_flat(walls, [PlanOpening("O001", "door", [3.0, 0.56], 0.9, math.pi / 2, 0.17, host_wall_id="W005")]))
-    scaled, _ = as_built(_flat([_wall("W005", (3, 0), (3, 4.3), 0.17)], [PlanOpening("O001", "door", [3.0, 0.56], 0.9, math.pi / 2, 0.17, host_wall_id="W005")], scale=2.5))
-    assert np.allclose(np.asarray(metres.openings[0].center) * 2.5, scaled.openings[0].center, atol=1e-6)
-    assert _keys(scaled) == set() and [r.id for r in scaled.rooms] == [r.id for r in metres.rooms]
-
-
-def test_nothing_changes_where_nothing_has_to_be_adapted() -> None:
-    raw = _flat()
-    plan, changes = as_built(raw)
-    assert changes == []
-    assert [w.to_dict() for w in plan.walls] == [w.to_dict() for w in raw.walls]
-    assert [r.to_dict() for r in plan.rooms] == [r.to_dict() for r in raw.rooms]
-
-
 def test_real_openings_and_distances_stay() -> None:
     """Counter-examples: a wide opening without a wall end, a free-standing wall, a glass front and a gate stay as measured."""
     gate = PlanOpening("O001", "passage", [2.5, 0.0], 3.2, 0.0, 0.33, host_wall_id="W001")
     glass = PlanOpening("O002", "window", [5.0, 5.0], 4.6, 0.0, 0.33, host_wall_id="W003", sill_m=0.0, head_m=2.4, glazed=True)
-    plan, _ = as_built(_flat([_wall("W005", (3.0, 1.5), (3.0, 3.5), 0.13)], [gate, glass]))
-    found = {o.id: o for o in plan.openings}
-    assert found["O001"].width_m == pytest.approx(3.2) and found["O001"].center == pytest.approx([2.5, 0.0])
-    assert found["O002"].width_m == pytest.approx(4.6) and found["O002"].center == pytest.approx([5.0, 5.0])
-    free = next(w for w in plan.walls if w.id == "W005")
-    assert free.centreline == [[3.0, 1.5], [3.0, 3.5]] and free.thickness_m == pytest.approx(0.13)
+    result = model_consistency(_flat([_wall("W005", (3.0, 1.5), (3.0, 3.5), 0.13)], [gate, glass]))
+    assert {(row["element"], row["what"]) for row in [*result["mismatches"], *result["adapted"]] if row["element"] in ("O001", "O002", "W005")} == set()
 
 
-def test_the_room_a_wall_divides_becomes_two_rooms() -> None:
-    plan, _ = as_built(_cases()["a wall through the room"])
-    assert [room.id for room in plan.rooms] == ["R001", "R002"]
-    assert sum(room.area_m2 for room in plan.rooms) == pytest.approx((7.67 - 0.20) * 4.67, abs=0.01)
-    for room in plan.rooms:
-        assert Polygon(room.polygon["exterior"]).area == pytest.approx(room.area_m2, abs=1e-6)
+def _tagged(plan: BuildingPlan, name: str) -> Any:
+    return next(e.params for e in build_scene(plan).elements.values() if e.tag == name and e.kind.value in ("wall", "opening"))
 
 
-def test_the_measured_values_stay_in_the_plan() -> None:
-    raw = _cases()["a door in a wall join"]
-    plan, _ = as_built(raw)
-    assert plan.openings[0].detected_center == raw.openings[0].center
-    assert plan.openings[0].center != raw.openings[0].center
+# ------------------------------------------------------------------------------------------- no piece takes a foreign thickness
+def _area(plan: BuildingPlan) -> float:
+    from shapely.ops import unary_union
+
+    from samcloud.dxf.plan_sync import _wall_geometries
+
+    return unary_union([Polygon(g.footprint).buffer(0) for g in _wall_geometries(build_scene(plan)).values()]).area
 
 
-def test_the_opening_is_hosted_by_the_piece_it_lies_in() -> None:
-    """The door between two pieces of one wall names the short piece beside it; as built one of the pieces spans the door."""
-    from samcloud.bim.invariants import plan_violations
+def test_a_thin_piece_on_a_thick_one_keeps_its_own_thickness_where_it_goes_on() -> None:
+    """A 5 cm screen starts inside a 0.30 m wall and goes on for a metre; it was built 0.30 m thick all the way."""
+    walls = _built_walls(_flat([_wall("W005", (4, 1), (4, 2.4), 0.30), _wall("W006", (4, 1.6), (4, 3.0), 0.05, evidence="sheet")]))
+    assert walls["W005"].thickness == pytest.approx(0.30) and walls["W006"].thickness == pytest.approx(0.05)
+    assert max(point[1] for point in (walls["W005"].start, walls["W005"].end)) == pytest.approx(2.4, abs=0.02)
+    assert max(point[1] for point in (walls["W006"].start, walls["W006"].end)) == pytest.approx(3.0, abs=0.02)
 
-    door = PlanOpening("O001", "door", [4.0, 1.0], 0.9, math.pi / 2, 0.20, host_wall_id="W006")
-    plan, _ = as_built(_flat([_wall("W005", (4, 1.46), (4, 1.7), 0.20), _wall("W006", (4, 1.7), (4, 2.0), 0.20, evidence="door-fill"), _wall("W007", (4, 2.0), (4, 5), 0.20)], [door]))
-    host = next(wall for wall in plan.walls if wall.id == plan.openings[0].host_wall_id)
-    low, high = sorted(point[1] for point in host.centreline)
-    assert low - 0.01 <= 1.0 <= high + 0.01
-    assert not [row for row in plan_violations(plan) if row["rule"] == "wall_in_door"]
+
+def test_a_pillar_in_a_thin_wall_keeps_its_depth() -> None:
+    thin = [_wall("W005", (4, 0), (4, 5), 0.12)]
+    pillar = _wall("W006", (4.14, 2), (4.14, 2.5), 0.40)  # from x = 3.94 (the face of the wall) to 4.34
+    with_pillar = _flat([*thin, pillar])
+    assert _area(with_pillar) - _area(_flat(thin)) == pytest.approx(0.5 * 0.28, abs=0.005)
+    assert _built_walls(with_pillar)["W005"].thickness == pytest.approx(0.12)
+
+
+def test_pieces_beside_a_door_with_other_thickness_are_two_walls() -> None:
+    door = PlanOpening("O001", "door", [4.0, 1.75], 0.9, math.pi / 2, 0.05, host_wall_id="W005")
+    walls = _built_walls(_flat([_wall("W005", (4, 1), (4, 1.3), 0.05, evidence="sheet"), _wall("W006", (4, 2.2), (4, 4), 0.20)], [door]))
+    assert walls["W006"].thickness == pytest.approx(0.20)
+
+
+def test_a_thick_wall_does_not_grow_over_a_thin_piece() -> None:
+    """The stretch between two thick walls is closed by a thin one: it stays as thin as measured.  Without it the crack closes."""
+    thick = [_wall("W005", (4, 0), (4, 2), 0.36), _wall("W007", (3.0, 2.45), (7.6, 2.45), 0.12)]
+    thin = _wall("W006", (4.11, 2), (4.11, 2.39), 0.13)
+    end = lambda walls: max(point[1] for point in (walls["W005"].start, walls["W005"].end))  # noqa: E731
+    assert end(_built_walls(_flat([*thick, thin]))) == pytest.approx(2.0, abs=0.02)
+    assert end(_built_walls(_flat(thick))) == pytest.approx(2.39, abs=0.07)
+
+
+def test_a_sheet_beside_a_door_is_not_built_as_thick_as_the_wall_beyond() -> None:
+    door = PlanOpening("O001", "door", [4.0, 2.9], 1.0, math.pi / 2, 0.20, host_wall_id="W005")
+    pieces = [_wall("W005", (4, 3.4), (4, 5), 0.20), _wall("W006", (4, 0), (4, 2.05), 0.20)]
+    sheet = _wall("W007", (4.07, 2.05), (4.07, 2.4), 0.05, evidence="sheet")
+    walls = _built_walls(_flat([*pieces, sheet], [door]))
+    assert walls["W007"].thickness == pytest.approx(0.05)
+    assert min(point[1] for point in (walls["W005"].start, walls["W005"].end)) == pytest.approx(2.4, abs=0.02)
+    assert not {"W005", "W006"} <= set(_built_walls(_flat(pieces, [door])))  # counter-example: a gap without a piece is bridged
+
+
+def test_a_stub_measured_twice_is_one_wall_and_a_corner_is_not() -> None:
+    twice = _flat([_wall("W005", (4, 2), (4.25, 2.4), 0.40), _wall("W006", (4.0, 2.0), (4.29, 2.37), 0.385)])
+    assert len({"W005", "W006"} & set(_built_walls(twice))) == 1
+    corner = _flat([_wall("W005", (4, 2), (4, 2.6), 0.40), _wall("W006", (4.0, 2.0), (4.6, 2.0), 0.40)])
+    assert {"W005", "W006"} <= set(_built_walls(corner))
+
+
+def test_a_sliver_a_wall_cuts_off_is_no_room() -> None:
+    def rooms(x: float) -> list[str]:
+        return sorted(e.tag for e in build_scene(_flat([_wall("W005", (x, 0), (x, 5), 0.10)])).elements.values() if e.kind.value == "space")
+
+    assert rooms(0.31) == ["R001"]  # 0.095 m x 4.67 m = 0.44 m2
+    assert rooms(0.60) == ["R001", "R001.1"]  # 1.8 m2 stay a room
+
+
+# ------------------------------------------------------------------------------------------------------ sizes set on purpose
+def _passage(*, edited: list[str]) -> BuildingPlan:
+    plan = _cases()["a wall ends in the passage"]
+    plan.openings[0].edited_sizes = edited
+    return plan
+
+
+def test_a_width_set_by_an_edit_is_built_and_the_conflict_reported() -> None:
+    assert _tagged(_passage(edited=[]), "O001").width < 1.2  # measured: narrowed to its larger side
+    plan = _passage(edited=["width_m"])
+    scene = build_scene(plan)
+    opening = next(e.params for e in scene.elements.values() if e.tag == "O001" and e.kind.value == "opening")
+    assert opening.width == pytest.approx(1.6) and opening.position_along_axis == pytest.approx(2.7, abs=0.11)
+    assert any("O001" in text and "W006" in text and "kept" in text for text in scene.derived["samcloud_build"]["warnings"])
+
+
+def test_an_edited_size_that_is_not_built_is_named() -> None:
+    plan = _passage(edited=["width_m"])
+    scene = build_scene(plan)
+    opening = next(e for e in scene.elements.values() if e.tag == "O001" and e.kind.value == "opening")
+    opening.params = opening.params.model_copy(update={"width": 1.57})
+    result = model_consistency(plan, scene=scene)
+    assert ("O001", "width") in mismatch_keys(result) and any("set by an edit 1.600, built 1.570" in text for text in deviation_texts(result))
+    plan.openings[0].edited_sizes = []  # the same 3 cm on a measured width: an adaptation, listed
+    result = model_consistency(plan, scene=scene)
+    assert ("O001", "width") not in mismatch_keys(result) and ("O001", "width") in {(row["element"], row["what"]) for row in result["adapted"]}
+
+
+def test_an_opening_placed_by_an_edit_stays_there() -> None:
+    door = _cases()["a door in a wall join"]
+    moved = abs(_tagged(door, "O001").position_along_axis - 0.56)
+    door.openings[0].edited_sizes = ["center"]
+    assert moved > 0.01 and _tagged(door, "O001").position_along_axis == pytest.approx(0.56)
+
+
+def test_a_thickness_set_by_an_edit_is_not_averaged_with_its_line() -> None:
+    pieces = [_wall("W005", (4, 0), (4, 2.05), 0.160), _wall("W006", (4, 2.95), (4, 5), 0.180)]
+    pieces[1].edited_sizes = ["thickness_m"]
+    built = _built_walls(_flat(pieces, [PlanOpening("O001", "door", [4.0, 2.5], 0.9, math.pi / 2, 0.16, host_wall_id="W005")]))
+    assert built["W006"].thickness == pytest.approx(0.180) and built["W005"].thickness == pytest.approx(0.160)
+    assert BuildingPlan.from_dict(json.loads(json.dumps(_flat(pieces).to_dict()))).walls[-1].edited_sizes == ["thickness_m"]
+    assert "edited_sizes" not in _flat().to_dict()["walls"][0]  # plans without edits keep their bytes
+
+
+# ------------------------------------------------------------------------------------------- built against measured and edited
+def test_a_gross_falsification_is_a_deviation() -> None:
+    plan = _flat([_wall("W005", (4, 1), (4, 3), 0.05, evidence="sheet")])
+    scene = build_scene(plan)
+    assert "W005" not in {element for element, _what in mismatch_keys(model_consistency(plan, scene=scene))}
+    wall = next(e for e in scene.elements.values() if e.tag == "W005")
+    wall.params = wall.params.model_copy(update={"thickness": 0.30})
+    result = model_consistency(plan, scene=scene)
+    assert ("W005", "thickness") in mismatch_keys(result) and any("measured 0.050, built 0.300" in text for text in deviation_texts(result))
+
+
+def test_the_thickness_is_that_of_the_own_body_not_of_a_neighbour() -> None:
+    plan = _flat([_wall("W005", (4, 1), (4, 4), 0.30), _wall("W006", (4.12, 1.2), (4.12, 1.9), 0.05, evidence="sheet")])
+    scene = build_scene(plan)
+    for element in scene.elements.values():  # the thin one is built as measured, the thick one beside it covers more of it
+        assert element.tag != "W006" or element.params.thickness <= 0.06
+    assert ("W006", "thickness") not in mismatch_keys(model_consistency(plan, scene=scene))
 
 
 def _corner(thickness: float) -> BuildingPlan:
@@ -242,62 +312,144 @@ def _accept(project: Path, *ops: EditOp, source: str | None = None) -> Any:
     return History.load(project, LEVEL_ID).accept_with_report(proposal, prompt="t", provider="fake", model="m", source=source)
 
 
-def test_a_level_without_edits_is_written_once(tmp_path: Path) -> None:
+def _export(project: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
+    """The normal export of the level: (DXF file, IFC file, DXF manifest, IFC manifest)."""
+    from samcloud.bim.jobs import run_ifc_export
+    from samcloud.bim.viewer_export import ViewerAssets  # noqa: F401 - the module the job uses
+    from test_assistant_live_update import _patch_job_inputs, _run_export
+
+    _patch_job_inputs(monkeypatch, project)
+    dxf = _run_export(project)
+    ifc = run_ifc_export(project, LEVEL_ID)
+    folder = project / "products"
+    return next((folder / "dxf" / "export").glob("*_clean.dxf")), folder / "bim" / LEVEL_ID / str(ifc["ifc"]), dxf, ifc
+
+
+def test_an_export_writes_nothing_into_the_plan_and_keeps_the_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.dxf import ai_review
+
     project = _project(tmp_path)
-    assert as_built_level(project, LEVEL_ID) is True
-    assert _keys(_plan(project)) == set() and not assistant_dir(project, LEVEL_ID).exists()
-    before = plan_model_path(project, LEVEL_ID).read_bytes()
-    assert as_built_level(project, LEVEL_ID) is False
-    assert plan_model_path(project, LEVEL_ID).read_bytes() == before
+    path = plan_model_path(project, LEVEL_ID)
+    ai_review.stamp_review(project, LEVEL_ID, {"status": "ok", "provider": "fake", "model": "m"})
+    before = path.read_bytes()
+    assert ai_review.review_is_current(project, LEVEL_ID)
+    _export(project, monkeypatch)
+    assert path.read_bytes() == before and not (assistant_dir(project, LEVEL_ID) / "plan_model.base.json").exists()
+    assert ai_review.review_is_current(project, LEVEL_ID)
 
 
-def test_an_edited_level_keeps_its_edits_and_can_be_undone(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    edit = _accept(project, EditOp("rename_room", "R001", {"name": "Wohnen", "name_en": "Living"})).edit_id
-    assert _keys(_plan(project))  # an edit of a plan as measured does not touch the rest
-    assert as_built_level(project, LEVEL_ID) is True
-    plan = _plan(project)
-    assert _keys(plan) == set() and {room.name for room in plan.rooms} == {"Wohnen"}
-    assert ensure_applied(project, LEVEL_ID).changed is False and as_built_level(project, LEVEL_ID) is False
-    History.load(project, LEVEL_ID).undo(edit)
-    plan = _plan(project)
-    assert _keys(plan) == set() and {room.name for room in plan.rooms} == {"R001"}
+@pytest.mark.parametrize("name", ["a wall through the room", "a door in a wall join", "a wall ends in the passage", "a slit between two layers", "an end short of the next wall"])
+def test_the_finished_files_show_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    project = _project(tmp_path, name)
+    dxf, ifc, _dxf_info, _ifc_info = _export(project, monkeypatch)
+    found, compared = drawn_against_built(dxf, ifc, _plan(project))
+    assert found == [] and compared >= 5
+    assert not [row for row in files_consistency(project, LEVEL_ID, _plan(project), dxf_path=dxf, ifc_path=ifc)["mismatches"] if row["source"] == "dxf/ifc"]
 
 
-def test_every_edit_keeps_plan_and_export_together(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    as_built_level(project, LEVEL_ID)
-    _accept(project, EditOp("move_wall", "W005", {"offset_m": 0.4, "chain": False}))
-    _accept(project, EditOp("set_wall_thickness", "W005", {"thickness_m": 0.28, "chain": False}))
-    plan = _plan(project)
-    assert _keys(plan) == set() and find_element(plan, "W005")[1].thickness_m == pytest.approx(0.28)
+def test_a_difference_between_the_finished_files_is_found_without_the_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.bim.core.ifc import write_ifc
+
+    project = _project(tmp_path, "a door in a wall join")
+    dxf, _ifc, _dxf_info, _ifc_info = _export(project, monkeypatch)
+    scene = build_scene(_plan(project))
+    for element in scene.elements.values():
+        if element.tag == "W005" and element.kind.value == "wall":
+            element.params = element.params.model_copy(update={"thickness": 0.30})
+        if element.kind.value == "opening":
+            element.params = element.params.model_copy(update={"position_along_axis": element.params.position_along_axis + 0.4})
+    write_ifc(scene, tmp_path / "other.ifc")
+    found, _compared = drawn_against_built(dxf, tmp_path / "other.ifc", _plan(project))
+    assert {"W005", "O001"} <= {row["element"] for row in found}
 
 
-def test_a_lost_state_file_does_not_apply_the_edits_twice(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    as_built_level(project, LEVEL_ID)
-    _accept(project, EditOp("move_wall", "W005", {"offset_m": 0.4, "chain": False}))
-    before = find_element(_plan(project), "W005")[1].centreline
-    (assistant_dir(project, LEVEL_ID) / "state.json").write_text("{}", encoding="utf-8")
-    ensure_applied(project, LEVEL_ID)
-    assert find_element(_plan(project), "W005")[1].centreline == before
+def test_both_exports_name_a_size_they_could_not_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project(tmp_path, "a wall ends in the passage")
+    _dxf, _ifc, drawn, built = _export(project, monkeypatch)
+    text = "opening O001: width, measured 1.600"
+    assert any(line.startswith(text) for line in drawn["plan_sync"][0]["deviations"]) and any(line.startswith(text) for line in built["warnings"])
+    _accept(project, EditOp("set_opening", "O001", {"width_m": 1.5}))
+    _dxf, _ifc, drawn, built = _export(project, monkeypatch)
+    assert _tagged(_plan(project), "O001").width == pytest.approx(1.5) and not any("O001: width" in line for line in drawn["plan_sync"][0]["deviations"])
+    assert any("O001" in line and "W006 ends inside it" in line for line in built["warnings"])
+    assert edited_elements(project, LEVEL_ID) == {"O001"}
 
 
-def test_a_recomputed_plan_is_brought_to_the_built_state_with_its_edits(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    as_built_level(project, LEVEL_ID)
-    _accept(project, EditOp("move_wall", "W005", {"offset_m": 0.4, "chain": False}))
-    moved = find_element(_plan(project), "W005")[1].centreline
-    _accept(project, EditOp("rename_room", "R002", {"name": "Bad", "name_en": "Bathroom"}))  # a room that exists as built only
-    raw = _cases()["a wall through the room"]
-    raw.level_id = LEVEL_ID
+def _flow(project: Path, export: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Edits, export, undo, eye off and on, recalculation, continued review: what the history says after each step."""
+    from samcloud.assistant.request_queue import RequestQueue
+    from samcloud.assistant.review import _earlier_review, _plan_basis, report_path
+
+    seen: list[Any] = []
+
+    def note() -> None:
+        history = History.load(project, LEVEL_ID)
+        backend = history.backend
+        seen.append(([(edit["status"], len(edit["ops"])) for edit in history.edits()], backend.semantic_hash(history.base_plan()),
+                     backend.semantic_hash(history.current_plan()), basis()))
+        export()
+
+    def basis() -> str:
+        return _plan_basis(project, LEVEL_ID, IndoorDomain(project, LEVEL_ID))
+
+    def eye(hidden: str | None) -> Any:  # what the panel shows with this change hidden
+        history = History.load(project, LEVEL_ID)
+        monkeypatch.setattr(History, "active_edits", lambda self: [{**edit, "request_id": edit["id"]} for edit in active(self)])
+        queue = SimpleNamespace(service=SimpleNamespace(_backend=lambda: history.backend), _history=lambda: history)
+        items = [{"uid": edit["id"], "number": number, "status": "applied", "change": {"seq": number, "depends": []}} for number, edit in enumerate(active(history))]
+        view = RequestQueue._compose(queue, items, frozenset([hidden] if hidden else []))
+        monkeypatch.setattr(History, "active_edits", active)
+        return history.backend.semantic_hash(view.stored), sorted(items_.index(uid) for uid in view.hidden) if (items_ := [item["uid"] for item in items]) else []
+
+    active = History.active_edits
+    export()
+    edits = [_accept(project, op).edit_id for op in (
+        EditOp("move_wall", "W005", {"offset_m": 0.4, "chain": False}), EditOp("delete_opening", "O002", {}),
+        EditOp("set_opening", "O001", {"width_m": 1.0}), EditOp("rename_room", "R001", {"name": "Wohnen", "name_en": "Living"}))]
+    note()
+    History.load(project, LEVEL_ID).undo(edits[2])
+    note()
+    seen += [eye(edits[0]), eye(None)]
+    assert seen[-1][0] == seen[-3][2] != seen[-2][0]
+    report_path(project, LEVEL_ID).parent.mkdir(parents=True, exist_ok=True)
+    report_path(project, LEVEL_ID).write_text(json.dumps([{"open_elements": ["W005"], "plan_basis": basis()}]), encoding="utf-8")
+    export()
+    assert (_earlier_review(project, LEVEL_ID, basis()) or {}).get("open_elements") == ["W005"]  # "continue (open)" finds its rest
+    history = History.load(project, LEVEL_ID)  # taken back and asked for once more
+    record = history.edit(edits[0])
+    history.undo(edits[0])
+    note()
+    proposal = Proposal(_plan(project))
+    for op in record["ops"]:
+        proposal.apply(EditOp(op["op"], op["target"], {key: value for key, value in op["params"].items() if not key.startswith("_")}))
+    History.load(project, LEVEL_ID).accept_with_report(proposal, prompt="on", provider="fake", model="m")
+    note()
+    raw = _mixed()
     raw.source = {"result_fingerprint": "new"}
     save_plan_model(raw, plan_model_path(project, LEVEL_ID).parent)
     report = ensure_applied(project, LEVEL_ID)
-    plan = _plan(project)
-    assert len(report.applied) == 2 and report.stale == []
-    assert np.allclose(find_element(plan, "W005")[1].centreline, moved, atol=2e-3)
-    assert "Bad" in {room.name for room in plan.rooms} and _keys(plan) == set()
+    seen.append((len(report.applied), report.stale))
+    note()
+    return seen
+
+
+def _mixed() -> BuildingPlan:
+    plan = _flat([_wall("W005", (3, 0), (3, 4.4), 0.20), _wall("W006", (3.02, 1.0), (3.02, 2.0), 0.28), _wall("W007", (3, 2.2), (7.6, 2.2), 0.12)],
+                 [PlanOpening("O001", "door", [3.0, 0.56], 0.9, math.pi / 2, 0.20, host_wall_id="W005"),
+                  PlanOpening("O002", "window", [5.0, 5.0], 1.2, 0.0, 0.33, host_wall_id="W003", sill_m=0.9, head_m=2.0)])
+    plan.level_id = LEVEL_ID
+    return plan
+
+
+def test_exports_between_the_steps_change_nothing_for_the_edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results = []
+    for name in ("with", "without"):
+        project = make_project(tmp_path / name, with_cloud=False)
+        save_plan_model(_mixed(), plan_model_path(project, LEVEL_ID).parent)
+        results.append(_flow(project, (lambda: _export(project, monkeypatch)) if name == "with" else (lambda: None), monkeypatch))
+    assert results[0] == results[1]
+    applied, stale = results[0][-2]
+    assert applied == 3 and stale == []
 
 
 # ------------------------------------------------------------------------------------------------------------ score guard
@@ -321,11 +473,8 @@ def _turn(project: Path, guard: ScoreGuard, domain: IndoorDomain, *ops: EditOp) 
     guard.after_turn(SimpleNamespace(proposal=proposal, summary=proposal.summary(), cloud=None), True)
 
 
-@pytest.mark.parametrize("built", [False, True])
-def test_the_guard_keeps_a_thickness_that_is_no_standard(tmp_path: Path, built: bool) -> None:
+def test_the_guard_keeps_a_thickness_that_is_no_standard(tmp_path: Path) -> None:
     project, logs = _project(tmp_path), []
-    if built:
-        as_built_level(project, LEVEL_ID)
     guard, domain = _guard(project, logs)
     _turn(project, guard, domain, EditOp("set_wall_thickness", "W005", {"thickness_m": 0.27, "chain": False}))
     assert find_element(_plan(project), "W005")[1].thickness_m == pytest.approx(0.27)
@@ -334,11 +483,10 @@ def test_the_guard_keeps_a_thickness_that_is_no_standard(tmp_path: Path, built: 
 
 def test_the_guard_keeps_an_opening_the_export_moves_out_of_a_join(tmp_path: Path) -> None:
     project, logs = _project(tmp_path, "a door in a wall join"), []
-    as_built_level(project, LEVEL_ID)
     guard, domain = _guard(project, logs)
     _turn(project, guard, domain, EditOp("set_opening", "O001", {"width_m": 1.0}))
     opening = find_element(_plan(project), "O001")[1]
-    assert opening.width_m == pytest.approx(1.0) and _keys(_plan(project)) == set()
+    assert opening.width_m == pytest.approx(1.0)
     assert not any("would deviate" in line for line in logs)
 
 
@@ -346,7 +494,6 @@ def test_the_guard_takes_back_an_edit_the_export_undoes(tmp_path: Path, monkeypa
     from samcloud.bim import scene_builder
 
     project, logs = _project(tmp_path), []
-    as_built_level(project, LEVEL_ID)
     original = scene_builder.build_scene
 
     def stubborn(plan: Any, *args: Any, **kwargs: Any) -> Any:  # an exporter that builds W005 0.20 m thick whatever is asked
@@ -361,17 +508,3 @@ def test_the_guard_takes_back_an_edit_the_export_undoes(tmp_path: Path, monkeypa
     _turn(project, guard, domain, EditOp("set_wall_thickness", "W005", {"thickness_m": 0.30, "chain": False}))
     assert any("would deviate from the plan (DXF = IFC check)" in line and "W005: thickness" in line for line in logs)
     assert History.load(project, LEVEL_ID).active_edits() == []
-
-
-def test_not_built_names_a_lost_wall_and_allows_a_closed_end() -> None:
-    before = _flat()
-    wanted = _flat([_wall("W005", (4, 0), (4, 4.3), 0.15)])
-    assert not_built(before, wanted, as_built(wanted)[0], {"W005"}) == []  # its end reaches the outer wall
-    assert [row["what"] for row in not_built(before, wanted, before, {"W005"})] == ["missing in ifc"]
-
-
-def test_slit_pieces_of_a_scan_do_not_pile_up() -> None:
-    fill = _wall("W001-1s", (3, 0), (3.1, 0), 0.33, "exterior", SLIT_FILL)
-    plan, changes = as_built(_flat([fill]))
-    assert "W001-1s" not in {wall.id for wall in plan.walls} and "W001-1s" not in _built_walls(_flat([fill]))
-    assert [row["what"] for row in changes] == ["removed"]

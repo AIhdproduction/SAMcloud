@@ -32,7 +32,7 @@ from samcloud.scan_cad.project import is_scan_project, reduced_frame
 _LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 MIN_WALL_AXIS_M = 0.001  # shorter = a collapsed piece, not a wall
-OPENING_SIZES = ("width_m", "sill_m", "head_m")
+OPENING_SIZES = ("width_m", "sill_m", "head_m", "center")  # center: moved or placed by an edit
 PLAN_MODEL_FILENAME = "plan_model.json"
 PASS1_PLAN_FILENAME = "plan_model_pass1.json"
 FURNITURE_LAYERS = ("A-FURN", "A-EINB", "A-OBEN", "P-SANI", "A-FURN-DETL")
@@ -65,9 +65,14 @@ class PlanWall:
     # As detected, where a measured band moved this piece or one joining it; None = same.  The refinement scans these.
     detected_centreline: list[Point2] | None = None
     detected_thickness_m: float | None = None
+    # ["thickness_m"] when an edit set the thickness on purpose: the exporter never averages or grows it.
+    edited_sizes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return _to_dict(self)
+        data = _to_dict(self)
+        if not self.edited_sizes:  # plans without such an edit keep their file bytes
+            del data["edited_sizes"]
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlanWall":
@@ -310,15 +315,6 @@ class BuildingPlan:
             terraces=list(data.get("terraces") or []),
             plane_shell=dict(data["plane_shell"]) if isinstance(data.get("plane_shell"), dict) else None,
         )
-
-
-SLIT_FILL = "slit-fill"
-"""Evidence of a wall piece the exporter closed a slit with; :mod:`samcloud.bim.as_built` writes it into the plan."""
-
-
-def as_built_plan(plan: BuildingPlan) -> bool:
-    """The plan carries what the exporter builds from it (:mod:`samcloud.bim.as_built`)."""
-    return bool((plan.source or {}).get("as_built"))
 
 
 def wall_has_length(wall: PlanWall, units_per_metre: float) -> bool:

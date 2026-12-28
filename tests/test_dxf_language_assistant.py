@@ -531,7 +531,7 @@ def test_marks_of_an_older_plan_equal_those_of_a_replay(tmp_path: Path) -> None:
     _accept(project, EditOp("set_opening", "O002", {"sill_m": 0.95}))
     native = _marks(project)
     added = next(key for key in native if key not in ("O001", "O002"))
-    assert native == {"O001": ["width_m"], added: ["width_m"], "O002": ["sill_m"]}  # only what the edits name, no default head
+    assert native == {"O001": ["width_m"], added: ["width_m", "center"], "O002": ["sill_m"]}  # only what the edits name (an added opening: its place too), no default head
     _as_older_version(project)
     assert History.load(project, LEVEL_ID).ensure_applied().changed and _marks(project) == native
     _as_older_version(project, "O001", added)  # a newer edit has its mark already: the older ones still get theirs
@@ -539,7 +539,7 @@ def test_marks_of_an_older_plan_equal_those_of_a_replay(tmp_path: Path) -> None:
     _as_older_version(project)
     history = History.load(project, LEVEL_ID)
     history.undo(history.active_edits()[-1]["id"])  # rebuilt from base + edits
-    assert _marks(project) == {"O001": ["width_m"], added: ["width_m"]}
+    assert _marks(project) == {"O001": ["width_m"], added: ["width_m", "center"]}
 
 
 def test_accepting_a_proposal_made_before_the_marks_keeps_them(tmp_path: Path) -> None:

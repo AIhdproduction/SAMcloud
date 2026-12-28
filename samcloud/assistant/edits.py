@@ -1017,8 +1017,11 @@ def _op_set_wall_thickness(ctx: _Context, op: EditOp) -> list[Change]:
     else:
         delta_a, delta_c, delta_b = 2.0 * grow, grow, 0.0
     chain = collinear_chain(ctx.plan, wall) if op.params.get("chain", True) else [wall]
-    return _shift_wall(ctx, wall, delta_a=delta_a, delta_c=delta_c, delta_b=delta_b, thickness_m=thickness, parallel=None,
-                       change="modified", note=f"anchor {anchor}", chain=chain)
+    changes = _shift_wall(ctx, wall, delta_a=delta_a, delta_c=delta_c, delta_b=delta_b, thickness_m=thickness, parallel=None,
+                          change="modified", note=f"anchor {anchor}", chain=chain)
+    for piece in chain:
+        piece.edited_sizes = ["thickness_m"]
+    return changes
 
 
 def _op_delete_wall(ctx: _Context, op: EditOp) -> list[Change]:
@@ -1069,7 +1072,7 @@ def _op_set_opening(ctx: _Context, op: EditOp) -> list[Change]:
                 axis_u = _wall_axis(host[1])[2]
                 axis = axis_u if float(axis_u @ axis) >= 0 else -axis_u
         opening.center = [float(opening.center[0] + axis[0] * shift * upm), float(opening.center[1] + axis[1] * shift * upm)]
-    opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or op.params.get(name) is not None]
+    opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or op.params.get(name) is not None or (name == "center" and shift)]
     _check_in_host(plan, opening, allowed)
     return [Change(opening.id, "opening", "moved" if shift is not None and width is None and sill is None and head is None else "modified",
                    before, snapshot(plan, "opening", opening))]
