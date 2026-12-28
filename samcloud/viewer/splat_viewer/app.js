@@ -43,6 +43,7 @@ const t = SAMLanguage.texts({
     helpCloud: "Left drag: rotate · Right drag: pan · Wheel: zoom · Double-click: fly there",
   },
 });
+const AGREED = "samcloud_splat_agreed";  // session storage: the file a page that starts itself again may load without asking
 const ORDER = ["fine", "rooms", "compact"];
 const BLUR = 0.1;  // px²: the screen filter the splats were trained with (PERF-GS, mip_kernel_size_v1)
 const DETAILS = { eye: "helpEye", free: "helpFree", cloud: "helpCloud" };
@@ -270,8 +271,8 @@ async function main() {
   const touch = matchMedia("(pointer: coarse)").matches;
   // A phone has neither the memory nor the connection for the large file.
   const phone = touch && Math.min(window.screen.width, window.screen.height) < 900, small = phone || (navigator.deviceMemory || 8) <= 4;
-  // file: chosen in the list; shown: on the screen (null while there is none)
-  const state = { file: null, shown: null, place: 0 };
+  // file: chosen in the list; loading: on its way; shown: on the screen (null while there is none)
+  const state = { file: null, loading: null, shown: null, place: 0 };
   // The file for phones and the one to come back to.
   const smallest = meta.files.compact ? "compact" : Object.keys(meta.files).reduce((best, name) => ((meta.files[name].bytes || 0) < (meta.files[best].bytes || 0) ? name : best));
 
@@ -329,24 +330,28 @@ async function main() {
     values: () => ({ name: fileName(name), shown: fileName(state.shown), reason: t(reasonOf(error), error.values) }) });
 
   /* The list and the start: on a phone everything but the small file waits for a yes that knows the size. */
+  const free = name => !phone || name === "compact";
   function choose(name) {
     loading?.abort();
-    if (stage.failed) { restart(name); return; }
-    if (name === state.shown) { mark(name); show(null); return; }
-    if (!phone || name === "compact") { loadFile(name); return; }
+    state.loading = null;
+    if (name === state.shown && !stage.failed) { mark(name); show(null); return; }
+    if (free(name)) { open(name); return; }
     mark(name);
     const alone = Object.keys(meta.files).every(key => (meta.files[key].bytes || 0) >= (meta.files[name].bytes || 0));
     show({ title: "ask", text: alone ? "askOnly" : "askSize", values: () => ({ name: fileName(name), size: fileSize(name) }),
       accept: true, cancel: Boolean(state.shown) || name !== smallest });
   }
-  /* A new page at the same place, after the graphics card gave up. */
+  const open = name => (stage.failed ? restart(name) : loadFile(name));
+  /* A new page at the same place, after the graphics card gave up. The yes to the file goes with it, for this one start:
+     an address or a page loaded again asks anew. */
   function restart(name, failed = "") {
+    try { sessionStorage.setItem(AGREED, name); } catch (_error) { /* blocked: the new page asks once more */ }
     const { position, yaw, pitch } = navigation.view, address = new URL(location.href);
     const next = { lang: SAMLanguage.current, file: name, failed, view: [...position.toArray(), yaw, pitch, navigation.mode].join(",") };
     for (const [key, value] of Object.entries(next)) address.searchParams.set(key, value);
     location.replace(address);
   }
-  $("accept").addEventListener("click", () => loadFile(state.file));
+  $("accept").addEventListener("click", () => open(state.file));
   $("cancel").addEventListener("click", () => choose(state.shown ?? smallest));
   $("close").addEventListener("click", () => show(null));
 
@@ -357,6 +362,7 @@ async function main() {
     const { signal } = loading = new AbortController();
     const entry = meta.files[name];
     mark(name);
+    state.loading = name;
     const progress = (done, total) => show({ title: "loading", text: "megabytes", fraction: done / total, cancel: Boolean(state.shown),
       values: () => ({ done: SAMLanguage.number(Math.round(done / 1e6)), total: SAMLanguage.number(Math.round(total / 1e6)) }) });
     try {
@@ -391,11 +397,13 @@ async function main() {
       if (signal.aborted || stage.failed) return;
       if (stage.outOfMemory()) throw new ViewerError("memory");
       wake();
+      state.loading = null;
       state.shown = name;
       show(before);
       document.body.dataset.ready = name;
     } catch (error) {
       if (signal.aborted) return;
+      state.loading = null;
       if (state.shown) {
         console.error(error);
         mark(state.shown);
@@ -425,8 +433,9 @@ async function main() {
     event.preventDefault();
     stage.failed = true;
     loading?.abort();
-    const heavy = [state.shown, state.file].find(name => name && name !== smallest);
+    const heavy = [state.shown, state.loading].find(name => name && name !== smallest);  // not a file somebody was only asked about
     if (heavy) { restart(smallest, heavy); return; }
+    mark(state.shown ?? smallest);
     show({ title: "graphics", text: "lost", error: true, retry: true });
   });
   document.addEventListener("visibilitychange", wake);
@@ -479,7 +488,9 @@ async function main() {
   $("toolbar").hidden = false;
   requestAnimationFrame(frame);
   window.splatPage = { stage, navigation, meta, state, picker };  // for the browser tests
-  if (meta.files[wanted]) await loadFile(state.file, meta.files[failed] && failed !== wanted ? failedNotice(failed, new ViewerError("memory")) : null);
+  let agreed = null;
+  try { agreed = sessionStorage.getItem(AGREED); sessionStorage.removeItem(AGREED); } catch (_error) { /* blocked */ }
+  if (meta.files[wanted] && (free(wanted) || agreed === wanted)) await loadFile(state.file, meta.files[failed] && failed !== wanted ? failedNotice(failed, new ViewerError("memory")) : null);
   else choose(state.file);
 }
 

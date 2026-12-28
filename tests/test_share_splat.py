@@ -340,8 +340,22 @@ async def test_result_names_the_shared_files(tmp_path: Path, monkeypatch: pytest
     async with _page_user("/", _route(lambda: share_ui.ShareDialog(directory, kind=job.SPLAT).open()), directory, monkeypatch) as user:
         await user.should_see("150 splats, 3.0 MB")
         assert _element(user, "share-splat-result").text == ("Compact (30 MB) · Per room (80 MB)" if several else "Compact (30 MB)")
-        assert [_element(user, f"share-splat-{key}").value for key in ("compact", "fine", "rooms")] == ([True, False, True] if several else [True, True, False])
+        assert [_element(user, f"share-splat-{key}").value for key in ("compact", "fine", "rooms")] == [True, False, several], "nothing more than before without being asked"
         assert "was not shared because it is larger" in _element(user, "share-splat-fallback").text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("splat, expected", [(None, []), ({"file": "fine", "size_mb": 90.0, "splats": 1, "fallback": False}, ["fine"]),
+                                             ({"file": "rooms", "size_mb": 80.0, "splats": 1, "fallback": False}, [])])
+async def test_a_project_share_made_again_holds_no_more_than_before(tmp_path, monkeypatch, started, splat, expected) -> None:
+    directory = _complete_project(tmp_path)
+    add_splat(directory, {"fine": 900, "compact": 300})  # "rooms" is gone since
+    assert share_ui.ShareDialog(directory, kind=job.PROJECT).splats == ["compact", "fine"], "the first share"
+    path = directory / "project.samcloud.yml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["project_share"] = {"url": "https://example.test/p", "share_id": "p", "provider": "local", "points": 1, "size_mb": 3.0, **({"splat": splat} if splat else {})}
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    assert share_ui.ShareDialog(directory, kind=job.PROJECT).splats == expected
 
 
 def test_dialog_texts_exist_in_both_languages() -> None:

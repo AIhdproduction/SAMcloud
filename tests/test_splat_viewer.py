@@ -368,6 +368,48 @@ def test_a_graphics_card_that_gives_up_comes_back_with_the_small_file_at_the_sam
         page.wait(f"{SHOWN}('retry')")  # the small one too: no endless circle
 
 
+LOSE = "splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()"
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_phone_never_loads_the_large_file_without_a_yes(site: Path, tmp_path: Path):
+    with browse(site, tmp_path / "profile") as page:
+        fetched = lambda: len([url for url in page.requests if url.endswith("fine.ply")])  # noqa: E731
+        asked = f"window.splatPage && {SHOWN}('accept') && {NOTICE}.includes('Load “Fine”?')"
+        page.open("viewer/index.html?base=../data&lang=en", 390, 844, phone=True)
+        page.wait("document.body?.dataset.ready === 'compact'", 40)
+        page.js(LOSE)
+        page.wait(f"{SHOWN}('retry')", 20)
+        _choose(page, "fine")
+        page.wait(asked, 20)
+        assert fetched() == 0
+        page.tap("#accept")
+        page.wait("document.body?.dataset.ready === 'fine'", 40)  # one yes is enough, also across the new page
+        assert fetched() == 1 and page.js(NOTICE) == ""
+        page.js("window.before = true; location.reload()")
+        page.wait(f"!window.before && {asked}", 20)  # and it counts once
+        page.open("viewer/index.html?base=../data&lang=en&file=fine", 390, 844, phone=True)
+        page.wait(f"location.search.endsWith('file=fine') && {asked}", 20)
+        assert fetched() == 1
+        page.tap("#cancel")
+        page.wait("document.body?.dataset.ready === 'compact'", 40)
+        assert fetched() == 1
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_a_question_that_was_never_answered_is_not_a_failed_file(site: Path, tmp_path: Path):
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 390, 844, phone=True)
+        page.wait("document.body?.dataset.ready === 'compact'", 40)
+        _choose(page, "fine")
+        page.wait(f"{SHOWN}('accept')", 20)
+        page.js("window.before = true")
+        page.js(LOSE)
+        page.wait(f"window.splatPage && ({SHOWN}('retry') || !window.before && {NOTICE}.includes('could not be loaded'))", 40)
+        assert "graphics card ended the view" in page.js(NOTICE) and "could not be loaded" not in page.js(NOTICE)
+        assert page.js("document.getElementById('file').value") == "compact" and not page.js(f"{SHOWN}('accept')")
+
+
 # Frames of a ride across whole metres whose textures do not belong to the collection whose origin places them.
 STALE = """new Promise(done => {
   const { stage, navigation } = splatPage, update = navigation.update, draw = stage.draw;
