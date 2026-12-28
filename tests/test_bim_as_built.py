@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 from assistant_synthetic import LEVEL_ID, make_project
 from samcloud.assistant.domains.indoor import IndoorDomain
@@ -122,12 +123,14 @@ def _tagged(plan: BuildingPlan, name: str) -> Any:
 
 
 # ------------------------------------------------------------------------------------------- no piece takes a foreign thickness
-def _area(plan: BuildingPlan) -> float:
-    from shapely.ops import unary_union
-
+def _bodies(plan: BuildingPlan) -> Any:
     from samcloud.dxf.plan_sync import _wall_geometries
 
-    return unary_union([Polygon(g.footprint).buffer(0) for g in _wall_geometries(build_scene(plan)).values()]).area
+    return unary_union([Polygon(g.footprint).buffer(0) for g in _wall_geometries(build_scene(plan)).values()])
+
+
+def _area(plan: BuildingPlan) -> float:
+    return _bodies(plan).area
 
 
 def test_a_thin_piece_on_a_thick_one_keeps_its_own_thickness_where_it_goes_on() -> None:
@@ -150,6 +153,54 @@ def test_pieces_beside_a_door_with_other_thickness_are_two_walls() -> None:
     door = PlanOpening("O001", "door", [4.0, 1.75], 0.9, math.pi / 2, 0.05, host_wall_id="W005")
     walls = _built_walls(_flat([_wall("W005", (4, 1), (4, 1.3), 0.05, evidence="sheet"), _wall("W006", (4, 2.2), (4, 4), 0.20)], [door]))
     assert walls["W006"].thickness == pytest.approx(0.20)
+
+
+def _stub_corner() -> BuildingPlan:
+    """A 0.40 m stub (W005, 0.37 m thick) on the end of the pier W006, which meets it in the middle.  Beside them the line of
+    W008 and W007: with the thickness of W007 set by an edit the two are no longer one wall, and the corner of stub and pier
+    was mitred through the whole body of the stub."""
+    pieces = [_wall("W005", (3.80, 2.60), (4.195, 2.60), 0.368), _wall("W006", (3.985, 1.777), (3.985, 2.421), 0.368),
+              _wall("W008", (4.279, 1.065), (4.279, 3.0), 0.172), _wall("W007", (4.278, 5.0), (4.278, 2.92), 0.163)]
+    pieces[3].edited_sizes = ["thickness_m"]
+    return _flat(pieces)
+
+
+def test_a_corner_beside_a_wall_with_a_set_thickness_does_not_cut_a_stub_in_half() -> None:
+    from samcloud.dxf.plan_sync import _standing, _wall_geometries
+
+    plan = _stub_corner()
+    for marks in (["thickness_m"], []):
+        plan.walls[-1].edited_sizes = marks
+        scene = build_scene(plan)
+        geometries = _wall_geometries(scene)
+        stub = next(key for key, element in scene.elements.items() if element.tag == "W005" and element.kind.value == "wall")
+        assert _standing(geometries[stub]).area == pytest.approx(0.395 * 0.368, rel=0.05)
+        assert not [key for key in mismatch_keys(model_consistency(plan, scene=scene)) if key[1] == "body"]
+
+
+def test_a_body_cut_down_to_a_triangle_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from samcloud.bim import scene_builder
+
+    project = _project(tmp_path)
+    plan = _stub_corner()
+    plan.level_id = LEVEL_ID
+    save_plan_model(plan, plan_model_path(project, LEVEL_ID).parent)
+    monkeypatch.setattr(scene_builder, "MIN_BODY_SHARE", 0.0)  # the old corner
+    assert ("W005", "body") in mismatch_keys(model_consistency(plan))
+    dxf, ifc, drawn, built = _export(project, monkeypatch)
+    assert any(line.startswith("wall W005: body, measured") for line in [*drawn["plan_sync"][0]["deviations"]])
+    assert any(line.startswith("wall W005: body, measured") for line in built["warnings"])
+    rows = files_consistency(project, LEVEL_ID, _plan(project), dxf_path=dxf, ifc_path=ifc)["mismatches"]
+    assert {row["source"] for row in rows if (row["element"], row["what"]) == ("W005", "body")} == {"plan/ifc", "plan/dxf"}
+
+
+def test_a_corner_of_two_walls_stays_closed() -> None:
+    """Counter-example: long walls keep their mitre, and of two short pieces only one is cut at the other's face."""
+    short = _flat([_wall("W005", (4.0, 2.0), (4.5, 2.0), 0.30), _wall("W006", (4.2, 1.8), (4.2, 2.4), 0.30)])
+    bands = unary_union([Polygon([(4.0, 1.85), (4.5, 1.85), (4.5, 2.15), (4.0, 2.15)]), Polygon([(4.05, 1.8), (4.35, 1.8), (4.35, 2.4), (4.05, 2.4)])])
+    assert bands.difference(_bodies(short).buffer(0.005)).area < 0.02
+    kinds = [e.params.join_type.value for e in build_scene(_flat()).elements.values() if e.kind.value == "wall_join"]
+    assert kinds == ["L"] * 4
 
 
 def test_a_thick_wall_does_not_grow_over_a_thin_piece() -> None:
@@ -450,6 +501,34 @@ def test_exports_between_the_steps_change_nothing_for_the_edits(tmp_path: Path, 
     assert results[0] == results[1]
     applied, stale = results[0][-2]
     assert applied == 3 and stale == []
+
+
+@pytest.mark.parametrize("version", [True, 1, None])
+def test_an_older_thickness_edit_is_built_the_same_before_and_after_an_undo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: Any) -> None:
+    """state.json said "marked" from the time when only sizes of openings had marks: a set thickness was averaged with its line
+    until some undo rebuilt the plan."""
+    import hashlib
+
+    project = make_project(tmp_path, with_cloud=False)
+    pieces = [_wall("W005", (4, 0), (4, 2.05), 0.160), _wall("W006", (4, 2.95), (4, 5), 0.165)]
+    plan = _flat(pieces, [PlanOpening("O001", "door", [4.0, 2.5], 0.9, math.pi / 2, 0.16, host_wall_id="W005")])
+    plan.level_id = LEVEL_ID
+    save_plan_model(plan, plan_model_path(project, LEVEL_ID).parent)
+    _accept(project, EditOp("set_wall_thickness", "W006", {"thickness_m": 0.18, "chain": False}))
+    other = _accept(project, EditOp("rename_room", "R001", {"name": "Wohnen", "name_en": "Living"})).edit_id
+    path = plan_model_path(project, LEVEL_ID)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for wall in data["walls"]:
+        wall.pop("edited_sizes", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    state = {"plan_model_sha256": hashlib.sha256(path.read_bytes()).hexdigest()} | ({} if version is None else {"sizes_marked": version})
+    (assistant_dir(project, LEVEL_ID) / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    _export(project, monkeypatch)
+    before = {name: wall.thickness for name, wall in _built_walls(_plan(project)).items()}
+    assert before["W006"] == pytest.approx(0.18) and find_element(_plan(project), "W006")[1].edited_sizes == ["thickness_m"]
+    assert ensure_applied(project, LEVEL_ID).changed is False  # marked once
+    History.load(project, LEVEL_ID).undo(other)
+    assert {name: wall.thickness for name, wall in _built_walls(_plan(project)).items()} == before
 
 
 # ------------------------------------------------------------------------------------------------------------ score guard

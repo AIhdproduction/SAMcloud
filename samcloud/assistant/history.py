@@ -46,6 +46,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+import numpy as np
+
 from samcloud.assistant.domains.base import HistoryBackend
 from samcloud.assistant.edits import FOUND_KEY, LOOSE_OPS, Change, EditError, EditOp, Proposal, diff_plans, find_element, resolve_signature, same_geometry, signature_of
 from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
@@ -59,6 +61,7 @@ BASE_FILENAME = "plan_model.base.json"
 STATE_FILENAME = "state.json"
 LOCK_FILENAME = ".lock"
 EDITS_VERSION = 1
+SIZES_MARKED = 2  # version of the marks a plan got: 1 (True) = sizes of openings, 2 = also their place and wall thicknesses
 LOCK_TIMEOUT_S = 30.0
 MAX_PROMPT_LENGTH = 4000
 # a dict key containing one of these (case-insensitive) is never written to edits.json
@@ -297,7 +300,7 @@ class History:
     def _save_plan(self, plan: BuildingPlan) -> None:
         self.backend.save(plan, self.plan_path)
 
-    def _write_state(self, plan_hash: str | None, pending: str | None = None, sizes_marked: bool = True) -> None:
+    def _write_state(self, plan_hash: str | None, pending: str | None = None, sizes_marked: int = SIZES_MARKED) -> None:
         state: dict[str, Any] = {"plan_model_sha256": plan_hash, "updated": _now(), "sizes_marked": sizes_marked}
         if pending is not None:
             state["pending_sha256"] = pending
@@ -412,14 +415,14 @@ class History:
         if state is not None and not state.get("pending_sha256") and current_hash == state.get("plan_model_sha256"):
             return ReapplyReport(active, [], self._mark_edited_sizes())
         if state is not None and state.get("pending_sha256") and current_hash == state["pending_sha256"]:
-            self._write_state(current_hash, sizes_marked=bool(state.get("sizes_marked")))
+            self._write_state(current_hash, sizes_marked=int(state.get("sizes_marked") or 0))
             return ReapplyReport(active, [], self._mark_edited_sizes())
         base = self.base_plan()
         current = self.current_plan()
         if base is not None:
             expected = self._expected(base)
             if expected is not None and self.backend.semantic_hash(expected) == self.backend.semantic_hash(current):
-                self._write_state(current_hash, sizes_marked=False)  # the comparison ignores the marks
+                self._write_state(current_hash, sizes_marked=0)  # the comparison ignores the marks
                 return ReapplyReport(active, [], self._mark_edited_sizes())
             if state is not None and state.get("pending_sha256") and current_hash == state.get("plan_model_sha256"):
                 # a commit stopped before plan_model.json was written: rebuild from base + the stored edits
@@ -452,11 +455,13 @@ class History:
                 continue
 
     def _mark_edited_sizes(self) -> bool:
-        """Give a plan edited before ``PlanOpening.edited_sizes`` existed the marks its active edits set when they are replayed.
+        """Give a plan edited before a mark of ``edited_sizes`` existed the marks its active edits set when they are replayed, so
+        that it is built like the same plan rebuilt by an undo.
 
-        Only once per plan (``sizes_marked`` in state.json) and only the marks: the plan itself is not recomputed.
+        Only once per plan and version of the marks (``sizes_marked`` in state.json) and only the marks: the plan itself is not
+        recomputed.
         """
-        if (self._state() or {}).get("sizes_marked"):
+        if int((self._state() or {}).get("sizes_marked") or 0) >= SIZES_MARKED:
             return False
         records = self.active_edits()
         if not any((op.get("params") or {}).get(name) is not None for edit in records for op in edit.get("ops") or [] for name in (*OPENING_SIZES, "thickness_m", "shift_m")):
@@ -468,17 +473,20 @@ class History:
             try:
                 replayed = reapply_edit(replayed, record, backend=self.backend)
             except EditError:
-                continue
+                try:  # like a rebuild: the parts that still apply
+                    replayed = _replay_by_parts(replayed, record, [], cloud=None, backend=self.backend, visible=None).plan
+                except EditError:
+                    continue
         wanted, changed = {opening.id: opening for opening in replayed.openings}, False
         for opening in plan.openings:
             other = wanted.get(opening.id)
             marks = [name for name in OPENING_SIZES if name in opening.edited_sizes
-                     or (other is not None and name in other.edited_sizes and getattr(other, name) == getattr(opening, name))]
+                     or (other is not None and name in other.edited_sizes and _same_size(getattr(other, name), getattr(opening, name)))]
             changed |= marks != opening.edited_sizes
             opening.edited_sizes = marks
         thick = {wall.id: float(wall.thickness_m) for wall in replayed.walls if wall.edited_sizes}
         for wall in plan.walls:
-            if not wall.edited_sizes and thick.get(wall.id) == float(wall.thickness_m):
+            if not wall.edited_sizes and abs(thick.get(wall.id, math.inf) - float(wall.thickness_m)) <= 1e-6:
                 wall.edited_sizes, changed = ["thickness_m"], True
         if not changed:
             self._write_state(_sha256(self.plan_path))
@@ -854,6 +862,10 @@ def _without_entries(data: dict[str, Any], dropped: set[str]) -> dict[str, Any]:
 
 
 REPLACED_SHARE = 0.3  # new elements that cover this much of an element that stays were meant to take its place
+
+
+def _same_size(a: Any, b: Any) -> bool:
+    return a == b if a is None or b is None else bool(np.allclose(a, b, rtol=0.0, atol=1e-6))
 
 
 def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[dict[str, Any]], *, cloud: Any | None,

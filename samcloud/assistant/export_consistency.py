@@ -37,6 +37,7 @@ LOGGER = logging.getLogger(__name__)
 TOL_M = 0.02
 TOL_DEG = 0.5
 BUILT_TOL_M = 0.05  # built against measured, only for ADAPTED_SIZES: up to here an adaptation (listed), beyond a deviation
+BODY_SHARE = 2.0 / 3.0  # less of a measured wall built: its body is lost (mostly) to a neighbour or a join cut
 ADAPTED_SIZES = {("wall", "thickness"), ("opening", "position"), ("opening", "width"), ("room", "centre")}  # all else and edited sizes: TOL_M
 MAX_MISMATCHES = 60
 
@@ -371,6 +372,26 @@ def _plan_covers(wall_id: str, walls: dict[str, dict[str, Any]], share: float = 
     return own.area > 0 and own.intersection(rest).area >= share * own.area
 
 
+def lost_bodies(walls: dict[str, dict[str, Any]], carriers: dict[str, list[str]], shapes: dict[str, Any], source: str = "plan/ifc") -> list[dict[str, Any]]:
+    """Plan walls whose built (or drawn) body is much smaller than length x thickness: less than :data:`BODY_SHARE` of the part
+    no other plan wall covers.  ``shapes``: {scene wall: plan outline in metres, openings not cut out}.  A wall can keep its
+    axis and thickness and still be cut down to a triangle by its joins, which the comparison of sizes does not see."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    bands = {key: LineString([row["a"], row["b"]]).buffer(max(float(row["thickness"]), 1e-3) / 2.0, cap_style=2) for key, row in walls.items()}
+    found = []
+    for key, band in bands.items():
+        others = [other for name, other in bands.items() if name != key and other.intersects(band)]
+        own = band.difference(unary_union(others).buffer(1e-3)) if others else band
+        if not carriers.get(key) or own.area < 0.2 * band.area or own.area < 0.02:  # not built at all, or measured twice
+            continue
+        built = own.intersection(unary_union([shapes[tag] for tag in carriers[key] if tag in shapes])).area
+        if built < BODY_SHARE * own.area:
+            found.append({"element": key, "kind": "wall", "what": "body", "a": round(own.area, 3), "b": round(built, 3), "delta": round(own.area - built, 4), "source": source})
+    return found
+
+
 def grade_built(rows: list[dict[str, Any]], plan_side: dict[str, dict[str, Any]], scene: Any,
                 edited: Any = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(deviations, adaptations) of what is built from what was measured or edited (rows of the 2 cm comparison).
@@ -380,6 +401,7 @@ def grade_built(rows: list[dict[str, Any]], plan_side: dict[str, dict[str, Any]]
     reason: small closings of the shell, a piece measured twice, the exporter's own pieces, parts of a divided room."""
     build = (getattr(scene, "derived", None) or {}).get("samcloud_build") or {}
     fills = {str(name) for name in build.get("facade_slits_closed") or []}
+    under_stairs = {str(name) for name in build.get("walls_under_stairs") or []}
     walls = {key: row for key, row in plan_side.items() if row["kind"] == "wall"}
     edited = {str(name) for name in edited or ()}
     sizes = {"thickness": "thickness_m", "width": "width_m", "sill": "sill_m", "head": "head_m", "position": "center"}
@@ -397,6 +419,8 @@ def grade_built(rows: list[dict[str, Any]], plan_side: dict[str, dict[str, Any]]
         elif row["kind"] == "wall" and element in walls and not deliberate and (what == "missing in ifc" or what == "thickness") \
                 and _plan_covers(element, walls):
             reason = "measured twice"
+        elif what == "body" and element in under_stairs:
+            reason = "ends under a flight of stairs"
         elif delta is not None and (str(row["kind"]), what) in ADAPTED_SIZES and not deliberate and abs(float(delta)) <= BUILT_TOL_M:
             reason = f"within {BUILT_TOL_M:.2f} m"
         elif delta is not None and what == "area" and not deliberate \
@@ -417,9 +441,18 @@ def deviation_texts(result: dict[str, Any], limit: int = 20) -> list[str]:
                 for value in (row.get("a"), row.get("b")))
         source = "set by an edit" if row.get("edited") else "measured"
         texts.append(f"{row['kind']} {row['element']}: {row['what']}" + (f", {source} {a}, built {b}" if a and b else "")
-                     + (f" ({abs(float(row['delta'])):.2f} {'m2' if row['what'] == 'area' else 'm'} off)" if row.get("delta") is not None and row["what"] != "angle" else ""))
+                     + (f" ({abs(float(row['delta'])):.2f} {'m2' if row['what'] in ('area', 'body') else 'm'} off)" if row.get("delta") is not None and row["what"] != "angle" else ""))
     more = int(result.get("mismatch_count") or 0) - len(texts)
     return texts + ([f"{more} more deviations of the export from the plan"] if more > 0 else [])
+
+
+def _scene_bodies(scene: Any) -> dict[str, Any]:
+    """{wall: plan outline (metres) of its finished body} as both files get it."""
+    from samcloud.dxf.plan_sync import _standing, _wall_geometries
+
+    geometries = _wall_geometries(scene)
+    return {str(element.tag or element.id): _standing(geometries[key]).buffer(0) for key, element in scene.elements.items()
+            if key in geometries and geometries[key].footprint}
 
 
 def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None, edited: Any = ()) -> dict[str, Any]:
@@ -441,6 +474,7 @@ def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None, edi
     mismatches += compare_rows({k: v for k, v in left.items() if k not in walls[0]},
                                {k: v for k, v in right.items() if k not in walls[1]},
                                tol_m=tol_m, tol_deg=tol_deg, source="plan/ifc")
+    mismatches += lost_bodies(walls[0], match_walls(*walls, tol_m=tol_m), _scene_bodies(scene))
     mismatches, adapted = grade_built(mismatches, left, scene, edited)
     storeys = len(getattr(scene, "storeys", {}) or {})
     if storeys != 1:
@@ -545,6 +579,7 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
     scene_walls: dict[str, dict[str, Any]] = {}
     grounded: set[str] = set()
     own_pieces: set[str] = set()
+    under_stairs: set[str] = set()
     built: dict[str, dict[str, Any]] = {}
     upm = float(getattr(plan, "units_per_metre", 1.0) or 1.0)
     items = {str(item.id): item for item in getattr(plan, "furniture", None) or []}
@@ -559,6 +594,7 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                 from samcloud.bim.scene_builder import build_scene
 
                 scene = build_scene(plan)
+                under_stairs = {str(name) for name in scene.derived["samcloud_build"].get("walls_under_stairs") or []}
                 own_pieces = {str(name) for name in scene.derived["samcloud_build"].get("facade_slits_closed") or []}
                 tags = {str(element.id): str(element.tag or element.id) for element in scene.elements.values()}
                 ifc = {tags.get(key, key): row for key, row in ifc.items()}
@@ -672,8 +708,8 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                                "a": None, "b": None, "delta": None, "source": "dxf"})
     if dxf_path is not None and Path(dxf_path).is_file() and ifc:
         assert ifc_path is not None
-        direct, counts["dxf_ifc_compared"] = drawn_against_built(Path(dxf_path), Path(ifc_path), plan, tol_m)
-        mismatches += direct
+        direct, counts["dxf_ifc_compared"] = drawn_against_built(Path(dxf_path), Path(ifc_path), plan, tol_m, carriers if scene_walls else None)
+        mismatches += [row for row in direct if not (row["what"] == "body" and row["element"] in under_stairs)]
     return _result(mismatches, len(expected), counts)
 
 
@@ -724,10 +760,11 @@ def _drawn_areas(path: Path, plan: Any) -> tuple[dict[str, dict[str, Any]], set[
     return areas, set(names)
 
 
-def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float = TOL_M) -> tuple[list[dict[str, Any]], int]:
+def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float = TOL_M, carriers: dict[str, list[str]] | None = None) -> tuple[list[dict[str, Any]], int]:
     """The finished DXF against the finished IFC, element by element through the GlobalId both carry; the plan only gives the
     scale.  Walls (body minus its openings, so also the place and width of every opening) and rooms: no part of the
-    difference of both outlines is wider than ``tol_m``; doors, windows and furniture: in both files."""
+    difference of both outlines is wider than ``tol_m``; doors, windows and furniture: in both files.  With ``carriers``
+    (:func:`match_walls`) also the plan walls either file shows with much less body than measured (:func:`lost_bodies`)."""
     import ifcopenshell
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
@@ -754,6 +791,7 @@ def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float 
     model = ifcopenshell.open(str(ifc_path))
     guids = {str(product.GlobalId) for product in model.by_type("IfcProduct")}
     compared = 0
+    bodies: dict[str, dict[str, Any]] = {"plan/ifc": {}, "plan/dxf": {}}
     solids = {str(wall.GlobalId): footprint(wall) for wall in model.by_type("IfcWall")}
     # where two walls overlap the IFC cuts one of them: the same wall is there in both files, only counted to the other
     both = make_valid(unary_union(list(solids.values()))).intersection(
@@ -775,6 +813,8 @@ def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float 
                 if not ids & drawn:
                     add(str(opening.Name or opening.GlobalId), "opening", "missing in dxf", False, True)
                 voids.append((str(opening.Name or opening.GlobalId).split()[-1], footprint(opening)))
+            bodies["plan/ifc"][entry["tag"]] = body
+            bodies["plan/dxf"][entry["tag"]] = unary_union([entry["shape"], *(shape for _name, shape in voids)])
             if voids and not entry["uncut"]:
                 body = body.difference(unary_union([shape for _name, shape in voids]))
         difference = entry["shape"].symmetric_difference(body)
@@ -797,6 +837,10 @@ def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float 
         add(areas[guid]["tag"], "wall" if areas[guid]["class"] == "IfcWall" else "room", "missing in ifc", True, False)
     for guid in sorted(drawn - guids - set(areas)):
         add(guid, "element", "missing in ifc", True, False)
+    if carriers is not None:
+        walls = {key: row for key, row in plan_rows(plan).items() if row["kind"] == "wall"}
+        for source, shapes in bodies.items():
+            found += lost_bodies(walls, carriers, shapes, source)
     return found, compared
 
 

@@ -128,11 +128,14 @@ and show the same elements with the same sizes.
 - A merge never gives a piece the thickness of another one that differs by more than 5 cm, and a wall does not grow over
   a stretch where a thinner piece was measured.
 - A width or place set by an edit is built as set. A wall that ends inside such an opening is reported.
+- Mitres that would leave less than two thirds of a short piece are none: the other wall ends at its face.
 - A part of less than `rooms.min_part_m2` (0.5 m2) that a wall cuts off a room is no room.
 
 Every export compares the scene with the plan (`samcloud/bim/as_built.py`). A departure of more than 2 cm or an element
 that is not built is a warning in `qa.json`, `export.json` and `last_export.json`. Measured wall thicknesses, openings
-and rooms may be adapted by up to 5 cm (never a size set by an edit); these adaptations are listed in `qa.json` under `plan_deviations.adapted`. After the AI review the
+and rooms may be adapted by up to 5 cm (never a size set by an edit); these adaptations are listed in `qa.json` under `plan_deviations.adapted`.
+A wall with less than two thirds of its measured body (length x thickness, without what other walls cover) is a deviation
+too (`body`), in the scene, the DXF and the IFC. After the AI review the
 finished DXF and IFC files are also compared with each other: outlines of walls, openings and rooms within 2 cm.
 
 ## IFC content

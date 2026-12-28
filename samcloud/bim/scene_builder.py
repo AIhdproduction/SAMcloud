@@ -1826,10 +1826,48 @@ def _inside_third_wall(
     return False
 
 
+MIN_BODY_SHARE = 2.0 / 3.0  # of the body of a wall that no other wall covers: mitres that leave less are none
+
+
 def _build_joins(
     walls: list[_Wall], cfg: dict[str, Any]
 ) -> list[tuple[str, str, str, str, str]]:
-    """Return ``(type, wall_a, end_a, wall_b, end_b)`` tuples (T: b is the path wall, end_b ``path``)."""
+    """The joins of the walls (:func:`_choose_joins`).  A mitre can run through the whole body of a piece about as long as
+    thick and leave a triangle of it: there the other wall ends at the face of the piece instead (T)."""
+    paths: dict[frozenset[str], str] = {}
+    for _round in range(8):
+        joins = _choose_joins(walls, cfg, paths)
+        mitred = {wall_id for kind, a, _, b, _ in joins if kind == "L" for wall_id in (a, b)}
+        by_id = {wall.id: wall for wall in walls}
+        # only a short piece can lose that much to its corners
+        short = [wall_id for wall_id in sorted(mitred) if by_id[wall_id].length <= 3.0 * max(
+            max(by_id[a].thickness, by_id[b].thickness) for kind, a, _, b, _ in joins if kind == "L" and wall_id in (a, b))]
+        if not short:
+            break
+        bodies = _preview_footprints(walls, joins)
+        changed = False
+        for wall_id in short:
+            band = _wall_band(by_id[wall_id])
+            others = [other for other in (_wall_band(wall) for wall in walls if wall.id != wall_id and wall.length > 1e-6) if other.intersects(band)]
+            free = band.difference(_safe_union(others)) if others else band
+            if free.area < 0.2 * band.area or free.area < 0.02:
+                continue  # it lies in other walls
+            if wall_id in bodies and bodies[wall_id].intersection(free).area >= MIN_BODY_SHARE * free.area:
+                continue
+            for kind, a, _, b, _ in joins:
+                if kind == "L" and wall_id in (a, b) and frozenset((a, b)) not in paths:
+                    paths[frozenset((a, b))] = wall_id
+                    changed = True
+        if not changed:
+            break
+    return joins
+
+
+def _choose_joins(
+    walls: list[_Wall], cfg: dict[str, Any], paths: dict[frozenset[str], str]
+) -> list[tuple[str, str, str, str, str]]:
+    """Return ``(type, wall_a, end_a, wall_b, end_b)`` tuples (T: b is the path wall, end_b ``path``).  For a pair in ``paths``
+    the named wall is always the path, never mitred: both cut at each other's face would leave the corner open."""
     jcfg = cfg["walls"]["join"]
     reach = jcfg["reach_m"]
     candidates: list[tuple[int, float, str, _Wall, str, _Wall, str]] = []
@@ -1856,7 +1894,8 @@ def _build_joins(
                 info.append((touching, end, dist, inside))
             (ta, ea, dista, _), (tb, eb, distb, _) = info
             corner_blocked = (ta or tb) and _inside_third_wall(point, a, b, walls)
-            if ta and tb and not corner_blocked:
+            path = paths.get(frozenset((a.id, b.id)))
+            if ta and tb and not corner_blocked and path is None:
                 # of two corners at one wall end the one nothing sticks out of comes first: an end beyond the corner counts twice
                 beyond = sum(dist for _, _, dist, inside in info if inside)
                 candidates.append((0, dista + distb + beyond, "L", a, ea, b, eb))
@@ -1865,12 +1904,14 @@ def _build_joins(
             # to the wall behind at 0.398 m and left alone at 0.402 m reach).  An end already reaching into the path wall is kept.
             if (
                 ta
+                and path != a.id
                 and 0.0 <= sb <= b.length
                 and not (corner_blocked and dista > b.thickness / 2.0)
             ):
                 candidates.append((1, dista, "T", a, ea, b, "path"))
             if (
                 tb
+                and path != b.id
                 and 0.0 <= sa <= a.length
                 and not (corner_blocked and distb > a.thickness / 2.0)
             ):
