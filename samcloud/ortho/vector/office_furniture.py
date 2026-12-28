@@ -622,6 +622,7 @@ def _clean_chair(outline: Polygon, seat: _Seat | None, back: np.ndarray | None, 
     if back is None and seat is not None:
         radius = min(max(math.sqrt(seat.area / math.pi), 0.17), 0.23)
         return Found("chair", Point(centre).buffer(radius, quad_segs=4), top, points, "round", seat.level)
+    measured_back = back is not None
     if back is None:  # at a table without a seen seat: the chair faces the nearest table edge
         away = np.array((0.0, 1.0))
         if table is not None:
@@ -630,7 +631,7 @@ def _clean_chair(outline: Polygon, seat: _Seat | None, back: np.ndarray | None, 
             away = foot - centre if table.polygon.contains(Point(centre)) else centre - foot
         back = away / max(float(np.hypot(*away)), 1e-9)
     angle = math.atan2(back[1], back[0])
-    if table is not None:  # square to the table when it nearly is
+    if not measured_back and table is not None:  # only a missing back takes the table direction
         ring = np.asarray(table.polygon.minimum_rotated_rectangle.exterior.coords)
         edge = math.atan2(ring[1][1] - ring[0][1], ring[1][0] - ring[0][0])
         snapped = edge + round((angle - edge) / (math.pi / 2)) * (math.pi / 2)
@@ -897,6 +898,7 @@ def measured_item(item: Any, info: dict[str, Any], floor_z: float, units_per_met
     polygon = Polygon(item.footprint)
     frame = frame_for_footprint(polygon, units_per_metre, floor_z)
     if info.get("back"):  # +y of the item frame points to the back
+        item.facing_deg = math.degrees(math.atan2(-info["back"][1], -info["back"][0])) % 360
         centre = polygon.centroid
         frame = ItemFrame((float(centre.x), float(centre.y)), math.atan2(info["back"][1], info["back"][0]) - math.pi / 2,
                           units_per_metre, floor_z)

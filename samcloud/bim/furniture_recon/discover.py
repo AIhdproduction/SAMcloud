@@ -346,7 +346,7 @@ def same_piece(piece: Any, other: Any, units_per_metre: float) -> bool:
     return shared >= 0.5 * (a.area if len(kinds) == 1 else a.union(b).area) and (len(kinds) == 1 or alike)
 
 
-def drop_doubles(items: list[Any], units_per_metre: float) -> list[dict[str, Any]]:
+def drop_doubles(items: list[Any], units_per_metre: float, cloud: Any = None) -> list[dict[str, Any]]:
     """Remove from ``items`` each piece that a larger one of its kind already stands for; returns what was removed."""
     areas = {id(item): 0.0 if (polygon := _polygon(item.footprint)) is None else polygon.area for item in items}
     kept: list[Any] = []
@@ -358,6 +358,24 @@ def drop_doubles(items: list[Any], units_per_metre: float) -> list[dict[str, Any
             kept.append(item)
         else:
             dropped.append({"id": item.id, "label": item.label, "same_as": whole.id})
+    if cloud is not None:
+        from samcloud.bim.furniture_recon.cloud import select_indices
+
+        plants = [other for other in kept if other.instance_id and other.semantic_label in ("plant", "potted plant")]
+        for item in kept:
+            if item.instance_id or item.semantic_label != "chair" or (item.fit or {}).get("measured_by") != "office_furniture":
+                continue
+            chair = _polygon(item.footprint)
+            if chair is None:
+                continue
+            for plant in plants:
+                leaves = _polygon(plant.footprint)
+                if leaves is None or chair.intersection(leaves).area < 0.45 * chair.area:
+                    continue
+                ids = select_indices(cloud, chair, 0.0)
+                if len(ids) >= 50 and np.mean(cloud.instance[ids] == plant.instance_id) > 0.6:
+                    dropped.append({"id": item.id, "label": item.label, "same_as": plant.id})
+                    break
     gone = {entry["id"] for entry in dropped}
     items[:] = [item for item in items if item.id not in gone]
     return dropped

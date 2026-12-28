@@ -1584,6 +1584,7 @@ def _apply_tall_rows(
     floor_z: float,
     settings: Any,
     report: dict[str, Any] | None,
+    *, fill_gaps: bool = False,
 ) -> list[PlanFurniture]:
     """Tall kitchen rows measured from the points: fridge / oven tower / tall cabinet from the front face back to the wall.
 
@@ -1603,6 +1604,11 @@ def _apply_tall_rows(
         else 0.0
     )
     rows = detect_tall_rows(points, wall_union, area, upm, angle, settings, area)
+    if fill_gaps:
+        # A refitted front can expose a previously masked end unit. Never replace an existing item here.
+        occupied = unary_union([poly for item in items if (poly := _footprint_polygon(item)) is not None])
+        rows = [row for row in rows if row.polygon.distance(area) < 0.02 * upm
+                and row.polygon.intersection(occupied).area < 0.01 * row.polygon.area]
     if not rows:
         return items
     hob_legs: list[Polygon] = []
@@ -1628,7 +1634,7 @@ def _apply_tall_rows(
         grown = row.polygon.buffer(0.10 * upm)
         owned: list[PlanFurniture] = []
         fixed: list[PlanFurniture] = []
-        for item in items:
+        for item in ([] if fill_gaps else items):
             if item.layer == "A-OBEN" or item.catalogue_kind in protected:
                 continue
             polygon = _footprint_polygon(item)
@@ -1699,6 +1705,10 @@ def _apply_tall_rows(
                 floor_contact=True,
             )
             next_number += 1
+            if fill_gaps:
+                item.solids = [dict(type="extrusion", role="body", part_source="measured",
+                                    outline=ring, z_min=floor_z, z_max=top)]
+                item.shape_source = "parametric"
             items.append(item)
             unit_ids.append(item.id)
         produced.append(
@@ -1721,6 +1731,10 @@ def _apply_tall_rows(
                 "kept": kept,
             }
         )
+    if fill_gaps:
+        if report is not None:
+            report.setdefault("kitchen_rows", []).extend(produced)
+        return items
     new_ids = {unit for entry in produced for unit in entry["units"]}
     row_union = unary_union([row.polygon for row in rows])
     trimmed: list[str] = []
@@ -2430,6 +2444,10 @@ def build_plan_model(
                 objects_report,
             )
         recon_report = _reconstruct_furniture(furniture, sidecar_frame, level, upm, instances_path, wall_lines)
+        legs = [Polygon(item.footprint) for item in furniture if item.catalogue_kind == "kitchen_base"]
+        if class_points is not None and legs and any((item.fit or {}).get("aligned_front") for item in furniture):
+            _apply_tall_rows(furniture, legs, class_points, wall_union, wall_lines, footprints, upm,
+                             float(level.floor_z), _row_settings(cfg, row_settings), depth_report, fill_gaps=True)
         _assign_back_walls(furniture, walls, upm)
     finally:
         from samcloud.bim.furniture_recon.cloud import clear_scene_cloud_cache

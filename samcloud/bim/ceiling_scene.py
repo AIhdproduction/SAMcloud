@@ -12,9 +12,34 @@ from samcloud.bim.core.model import FurnitureElement, Scene
 from samcloud.bim.core.model.elements import OpaqueParams
 from samcloud.bim.core.model.scene import Storey
 from samcloud.bim.furniture import FurnitureMapping
-from samcloud.bim.furniture_recon.geometry import projected_outline, read_solid, scene_solid
+from samcloud.bim.furniture_recon.geometry import frame_for_footprint, read_solid, scene_solid
+from samcloud.bim.room_objects.ceiling import _ceiling_outline
 
 CEILING_LAYER = "A-CLNG-OBJ"
+
+
+def _fit_plan_rectangle(parts: list[dict], outline: Polygon, target: Polygon) -> Polygon:
+    """Apply rectangular plan edits to a panel or grille, including all its louvers."""
+    if len(target.exterior.coords) != 5 or not target.is_valid or target.area <= 1e-4:
+        return outline
+    if any(part["type"] not in ("box", "extrusion") for part in parts):
+        return outline
+    frame = frame_for_footprint(target, 1.0, 0.0)
+    bounds = np.array(frame.polygon_to_item(target).bounds).reshape(2, 2)
+    current = np.array(frame.polygon_to_item(outline).bounds).reshape(2, 2)
+    if np.max(abs(bounds - current)) < 0.001 or target.area < 0.999 * np.prod(bounds[1] - bounds[0]):
+        return outline
+    scale = (bounds[1] - bounds[0]) / (current[1] - current[0])
+
+    def resize(ring):
+        xy = frame.to_item(np.asarray(ring, float))[:, :2]
+        return frame.xy_to_local((xy - current[0]) * scale + bounds[0]).tolist()
+
+    for part in parts:
+        part["outline"] = resize(part["outline"])
+        if part.get("holes"):
+            part["holes"] = [resize(ring) for ring in part["holes"]]
+    return _ceiling_outline([read_solid(part) for part in parts])
 
 
 def add_ceiling_objects(
@@ -34,8 +59,18 @@ def add_ceiling_objects(
             solids = [scene_solid(part, upm) for part in entry.get("solids") or []]
             if solids:
                 z0, z1 = min(s["z_bottom"] for s in solids), max(s["z_top"] for s in solids)
+                # An edited vertical extent applies to the complete assembly, including its trim.
+                if entry.get("z_min") is not None and entry.get("z_max") is not None and z1 > z0:
+                    low, high = float(entry["z_min"]) / upm, float(entry["z_max"]) / upm
+                    if high > low and max(abs(low - z0), abs(high - z1)) > 1e-4:
+                        for part in solids:
+                            for key in ("z_bottom", "z_top"):
+                                part[key] = low + (part[key] - z0) * (high - low) / (z1 - z0)
+                        z0, z1 = low, high
                 shape = {"solids": solids}
-                model_outline = projected_outline([read_solid(part) for part in solids], None)
+                model_outline = _ceiling_outline([read_solid(part) for part in solids])
+                if model_outline is not None and len(entry.get("footprint", [])) == 4:
+                    model_outline = _fit_plan_rectangle(solids, model_outline, Polygon(np.asarray(entry["footprint"]) / upm))
                 polygon = (
                     model_outline
                     if model_outline is not None and model_outline.is_valid and model_outline.area > 1e-4

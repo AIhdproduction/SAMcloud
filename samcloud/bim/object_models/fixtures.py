@@ -783,7 +783,7 @@ def _fit_single_pendant(pts: np.ndarray, ceiling_z: float | None) -> list[Solid]
     canopy_pts, cord_pts, body_pts = _split_canopy_and_body(pts, ceiling_z)
     sz0, sz1 = _z_bounds(body_pts)
     if canopy_pts is None and ceiling_z is not None:
-        sz1, _ = _ceiling_top(sz1, ceiling_z)
+        sz1, _ = _ceiling_top(sz1, ceiling_z, snap_gap=0.03)
     solids = [shade := _fit_any_shade(body_pts, sz0, max(sz1, sz0 + 0.02), max_ell_aspect=1.6)]
     if shade.kind == "dome" and not shade.up and 0.60 * (r_eq := 0.5 * (shade.rx + shade.ry)) <= shade.height <= 1.35 * r_eq:
         if (z_top := min(shade.z1 + r_eq, float(ceiling_z)) if ceiling_z is not None else shade.z1 + r_eq) > shade.z1 + 0.015:
@@ -880,11 +880,46 @@ def _select_light_model(pts: np.ndarray, single: list[Solid] | None, composites:
         return s_cand
     return c_solids if s_met.mean_m > max(1.6 * c_met.mean_m, c_met.mean_m + 0.006) else s_cand
 
+def _v_arms(pts: np.ndarray) -> list[Solid] | None:
+    """Two thin straight arms meeting at an apex, in either principal direction."""
+    xy = pts[:, :2] - pts[:, :2].mean(axis=0)
+    if len(pts) < 40 or min(np.ptp(xy, axis=0)) < 0.15:
+        return None
+    _, axes = np.linalg.eigh(np.cov(xy.T))
+    for u, v in (axes.T, axes.T[::-1]):
+        x, y = xy @ u, xy @ v
+        middle = np.mean(np.percentile(x, [1, 99]))
+        sides = [pts[x <= middle], pts[x > middle]]
+        if min(map(len, sides)) < len(pts) * 0.25:
+            continue
+        # Fit each line independently. Unequal sampling can rotate the
+        # principal axis substantially away from the angle bisector.
+        fits = [np.polyfit(x[mask], y[mask], 1) for mask in (x <= middle, x > middle)]
+        (a, b), (c, d) = fits
+        if a * c >= 0 or min(abs(a), abs(c)) < 0.35 or max(abs(a), abs(c)) > 4:
+            continue
+        apex = (d - b) / (a - c)
+        if abs(apex - middle) > 0.2 * np.ptp(x):
+            continue
+        residual = np.minimum(abs(y - a*x - b) / math.hypot(1, a), abs(y - c*x - d) / math.hypot(1, c))
+        if np.percentile(residual, 90) > min(0.035, np.ptp(x) * 0.06):
+            continue
+        sides = [pts[x <= apex], pts[x > apex]]
+        rects = [_fit_rect_2d(side[:, :2]) for side in sides]
+        if all(r is not None and r.sx > 3 * r.sy for r in rects):
+            z0, z1 = _z_bounds(pts)
+            if z1 > z0 + 0.01:
+                return [_rect_box("bar", r.cx, r.cy, r.sx, r.sy, z0, z1, yaw=r.yaw) for r in rects]
+    return None
+
+
 def _fit_ceiling_or_pendant(points: np.ndarray, ceiling_z: float | None, mode: str) -> list[Solid] | None:
     if (pts := _clean_points(points, min_points=10)) is None:
         return _raw_small_spotlight(points, ceiling_z) if mode != "pendant" else None
     if max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) > 3.5:
         return None
+    if (arms := _v_arms(pts)) is not None:
+        return arms
     composites = fit_light_groups(pts, ceiling_z, _GROUP_OPS)
     is_pendant = mode == "pendant" or (
         mode == "fixture"

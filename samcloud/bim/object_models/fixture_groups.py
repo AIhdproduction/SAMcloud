@@ -252,7 +252,7 @@ def _fit_similar_shades(items: list[tuple[np.ndarray, float, float]], ops: Group
         for cl, _, _ in items:
             fcx = 0.5 * float(np.percentile(cl[:, 0], 2.0) + np.percentile(cl[:, 0], 98.0))
             fcy = 0.5 * float(np.percentile(cl[:, 1], 2.0) + np.percentile(cl[:, 1], 98.0))
-            fz0, fz1 = (float(v) for v in np.percentile(cl[:, 2], [3.0, 97.0]))
+            fz0, fz1 = (float(v) for v in np.percentile(cl[:, 2], [0.5, 99.5]))
             fz1 = max(fz1, fz0 + 0.02)
             d_cl = np.hypot(cl[:, 0] - fcx, cl[:, 1] - fcy)
             r_lim = ops.max_circle_radius(cl, fcx, fcy)
@@ -266,11 +266,26 @@ def _fit_similar_shades(items: list[tuple[np.ndarray, float, float]], ops: Group
             bot_d = d_cl[(cz_cl - cl[:, 2]) >= 0.60 * hh_cl]
             if len(mid_d) >= 6 and len(top_d) >= 4 and len(bot_d) >= 4:
                 rm, rt, rb = float(np.percentile(mid_d, 92.0)), float(np.percentile(top_d, 92.0)), float(np.percentile(bot_d, 92.0))
-                if rt <= 0.85 * rm and rb <= 0.85 * rm:
+                # Filled scans bias the mantle fit. Compare the outer radii in
+                # equal height bands, giving the two sparse ends equal weight.
+                levels = np.linspace(fz0, fz1, 8)
+                bands = [d_cl[(cl[:, 2] >= a) & (cl[:, 2] < b)] for a, b in zip(levels, levels[1:])]
+                curved = False
+                if min(map(len, bands)) >= 8:
+                    radii = np.array([np.percentile(band, 90) for band in bands])
+                    u = np.linspace(-1, 1, len(radii))
+                    arc = np.polyfit(u, radii, 2)
+                    line = np.polyfit(u, radii, 1)
+                    curved = (arc[0] < -0.06 * rm and
+                              np.linalg.norm(radii - np.polyval(arc, u)) < 0.8 * np.linalg.norm(radii - np.polyval(line, u)))
+                if curved or (rt <= 0.85 * rm and rb <= 0.85 * rm):
                     shrink_count += 1
         r_mean = float(np.mean(f_r92))
         if all(ops.has_sector_coverage(cl, fcx, fcy, 0.60) for (cl, _, _), (fcx, fcy) in zip(items, f_centers)):
             if shrink_count >= max(1, (len(items) + 1) // 2):
+                # A filled scan has many interior samples. Use the shell for the outer diameter.
+                r_mean = float(np.median([np.percentile(np.hypot(cl[:, 0] - x, cl[:, 1] - y), 97)
+                                          for (cl, _, _), (x, y) in zip(items, f_centers)]))
                 spheres: list[Solid] = []
                 for (fcx, fcy), (fz0, fz1) in zip(f_centers, f_z):
                     if 0.70 * 2.0 * r_mean <= fz1 - fz0 <= 1.20 * 2.0 * r_mean:
@@ -802,7 +817,7 @@ def _track_spot_peaks(
     n_bins = max(int(math.ceil((u_max - u_min) / step)), 4)
     edges = np.linspace(u_min - 1e-6, u_min + n_bins * step + 1e-6, n_bins + 1)
     counts = np.histogram(u_vals, bins=edges)[0]
-    smooth = np.convolve(np.pad(counts.astype(float), 1), np.array([0.25, 0.50, 0.25]), mode="valid")
+    smooth = np.convolve(np.pad(counts.astype(float), 1), np.array([0.125, 0.75, 0.125]), mode="valid")
     centers = 0.5 * (edges[:-1] + edges[1:])
     pk_min = max(2.0, 0.15 * float(smooth.max()))
 
@@ -826,7 +841,7 @@ def _track_spot_peaks(
             dist = float(centers[b] - centers[a])
             valley = float(smooth[a : b + 1].min())
             smaller = min(float(smooth[a]), float(smooth[b]))
-            if dist < 0.10 or valley > 0.60 * smaller:
+            if dist < 0.10 or valley > 0.65 * smaller:
                 score = (10.0 if dist < 0.10 else 0.0) + valley / max(smaller, 1e-6)
                 if score > worst_score:
                     worst_score = score

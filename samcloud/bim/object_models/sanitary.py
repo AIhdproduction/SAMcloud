@@ -116,7 +116,12 @@ def fit_toilet(points, low, high, label):
     inner = affinity.scale(outline, 0.66, 0.68)
     centre = points[((points[:, 0]-x)/(0.26*w))**2 + ((points[:, 1]-y)/(0.26*length))**2 < 1]
     closed = not (raised and not tank) and np.sum(abs(centre[:, 2]-seat) < 0.035) >= 8
-    top = seat - (0.015 if closed else 0)
+    # The measured lid includes its thickness. A suspended bowl's body height
+    # is independent of the seat level above the finished floor.
+    lid = 0.015
+    if closed and z0 > 0.08 and label != "wc_floor":
+        lid = min(0.035, max(lid, seat - 0.45))
+    top = seat - (lid if closed else 0)
     rim = top - 0.022
     under = min(z0, seat - 0.30)
     standing = under < 0.08 or label == "wc_floor"

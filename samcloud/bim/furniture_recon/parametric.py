@@ -314,7 +314,33 @@ def _real_surface(points: np.ndarray, level: Level | None, footprint: Polygon, s
     return area >= share * footprint.area
 
 
-def fit_table(points: np.ndarray, footprint: Polygon, settings: ReconSettings, window: tuple[float, float]) -> list[Solid] | None:
+def measured_tabletop(points: np.ndarray) -> Polygon | None:
+    """Find a continuous horizontal tabletop independently of chair backs and the plan grid."""
+    level = surface_level(points, 0.60, 1.05, share=0.9)
+    if level is None or level.area < 0.20:
+        return None
+    xy = points[np.abs(points[:, 2] - level.top) <= 0.023, :2]
+    cell = 0.04
+    bins = np.floor((xy - xy.min(axis=0)) / cell).astype(int)
+    counts = np.zeros(bins.max(axis=0) + 1, int)
+    np.add.at(counts, tuple(bins.T), 1)
+    components, n = ndimage.label(counts >= 2, np.ones((3, 3)))
+    if not n:
+        return None
+    ids = components[tuple(bins.T)]
+    main = np.bincount(ids)[1:].argmax() + 1
+    surface = xy[ids == main]
+    if len(surface) < max(100, len(xy) * 0.5):
+        return None
+    rect = MultiPoint(surface).minimum_rotated_rectangle
+    if not isinstance(rect, Polygon) or rect.minimum_clearance < 0.35:
+        return None
+    if np.count_nonzero(components == main) * cell**2 < 0.48 * rect.area:
+        return None
+    return rect
+
+
+def fit_table(points: np.ndarray, footprint: Polygon, settings: ReconSettings, window: tuple[float, float], *, measured: bool = False) -> list[Solid] | None:
     # Coffee tables through standing desks. Prefer the broadest plane over
     # smaller raised surfaces such as objects lying on a desk.
     level = surface_level(points, max(0.30, window[0]), min(1.20, window[1]), share=0.85)
@@ -325,6 +351,9 @@ def fit_table(points: np.ndarray, footprint: Polygon, settings: ReconSettings, w
     if len(top_points) < 10:
         return None
     kind, spec = top_outline(top_points[:, :2], footprint)
+    if measured and kind == "box":
+        left, front, right, back = footprint.bounds
+        spec = left, right, front, back
     z_under = level.top - thickness
     top = _top_solid(kind, spec, z_under, level.top, "top")
     x0, y0, x1, y1 = top.outline().bounds

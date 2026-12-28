@@ -18,7 +18,7 @@ from scipy import ndimage
 from shapely.geometry import LineString, Point, Polygon
 
 from samcloud.bim.furniture_recon.geometry import (
-    ItemFrame, Mesh as GeomMesh, Solid, frame_for_footprint, projected_outline,
+    ItemFrame, Mesh as GeomMesh, Solid, extrusion, frame_for_footprint, projected_outline, taper,
 )
 from samcloud.bim.furniture_recon.metrics import evaluate, model_acceptable
 from samcloud.bim.object_models.fixtures import fit_fixture
@@ -566,6 +566,18 @@ def _panel_screen(
             and not model_acceptable(pts_eval, solids, GeomMesh(frame.to_item(mesh[0]), mesh[1]))
         ):
             solids = None
+    if solids is None and mounting != "wall":
+        # The plane and stand were measured independently. Preserve the panel tilt
+        # with horizontal end profiles even when a second fit to the bezel fails.
+        vertices = frame.to_item(panel[0])
+        low, high = np.split(vertices[np.argsort(vertices[:, 2])], 2)
+        bottom, top = hull_of(low[:, :2]), hull_of(high[:, :2])
+        if bottom is not None and top is not None and len(bottom.exterior.coords) == len(top.exterior.coords):
+            solids = [taper("screen", bottom, top, float(low[:, 2].min()), float(high[:, 2].max()))]
+            if stand is not None:
+                foot = frame.to_item(stand[0])
+                if (base_outline := hull_of(foot[:, :2])) is not None:
+                    solids.append(extrusion("stand", base_outline, float(foot[:, 2].min()), float(foot[:, 2].max())))
     mesh_out: Mesh | None = mesh
     frame_out: ItemFrame | None = None
     if solids is not None:

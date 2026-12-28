@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from shapely.geometry import LineString, Polygon
+import shapely
+from shapely.geometry import LineString, MultiPoint, Polygon
 
 from samcloud.bim.furniture_recon import parametric
 from samcloud.bim.furniture_recon.cloud import (
-    ItemDescriptor, SceneCloud, clean_item_points, grown_indices, load_scene_cloud, owned_indices, xy_coverage,
+    ItemDescriptor, SceneCloud, clean_item_points, grown_indices, load_scene_cloud, owned_indices, select_indices, xy_coverage,
 )
 from samcloud.bim.furniture_recon.families import STANDING_FAMILIES, WINDOW_KEY, allows_tall_gaps, family_of, is_low_piece, may_hang
 from samcloud.bim.furniture_recon.geometry import (
@@ -45,6 +46,8 @@ class _Work:
     key: tuple = ()  # footprint key at the start (kitchen base and worktop of one run share it)
     fitter: Any = None
     model_label: str = ""
+    measured_top: bool = False
+    aligned_front: bool = False
 
 
 def _polygon(points: list[list[float]]) -> Polygon | None:
@@ -149,7 +152,7 @@ def _fit_family(
         if solids:
             return work.fitter.__name__.removeprefix("fit_"), solids, None
     if family == "table":
-        solids = parametric.fit_table(points, footprint, settings, window)
+        solids = parametric.fit_table(points, footprint, settings, window, measured=work.measured_top)
         if solids:
             return "table", solids, None
     elif family == "chair":
@@ -167,13 +170,13 @@ def _fit_family(
     elif family in ("mesh", "carton") and not work.fitter:
         if (solids := _fixture_solids(work, points, footprint, ceiling_m)) is not None:
             return "fixture", solids, None
-        if (mesh := _mesh_fallback(work, points, settings)) is not None:
+        if family != "carton" and (mesh := _mesh_fallback(work, points, settings)) is not None:
             return "mesh", [], mesh
     elif family in ("mesh", "toilet") or work.fitter:
         if (mesh := _mesh_fallback(work, points, settings)) is not None:
             return "mesh", [], mesh
     solids = parametric.fit_box(points, footprint, settings, hanging=work.hanging, low_piece=_low(work))
-    if solids and family in ("chair", "bed", "carton"):
+    if solids and family in ("chair", "bed", "carton", "table"):
         shape = solids[0].outline().minimum_rotated_rectangle
         radius = min(0.035, shape.minimum_clearance * 0.1)
         rounded = shape.buffer(-radius).buffer(radius, quad_segs=3)
@@ -183,6 +186,79 @@ def _fit_family(
         if top is not None and top > solids[0].z0 + 0.3:
             solids[0].z1 = top  # the measured worktop surface, not appliances standing on it
     return ("box", solids, None) if solids else ("none", [], None)
+
+
+def _instance_rectangle(work: _Work, cloud: SceneCloud, upm: float) -> tuple[Polygon, np.ndarray] | None:
+    """A new direction needs dense support and a substantially tighter rectangle."""
+    ids = select_indices(cloud, work.polygon, 0.20 * upm)
+    ids = ids[cloud.instance[ids] == work.item.instance_id]
+    if len(ids) < 250:
+        return None
+    xy = cloud.xyz[ids, :2]
+    _, inverse, counts = np.unique(np.floor(xy / (0.04 * upm)), axis=0, return_inverse=True, return_counts=True)
+    dense = xy[counts[inverse.ravel()] >= 4]
+    if len(dense) < 0.8 * len(ids):
+        return None
+    rect = MultiPoint(dense).minimum_rotated_rectangle
+    if not isinstance(rect, Polygon) or rect.minimum_clearance < 0.20 * upm:
+        return None
+    frame = frame_for_footprint(rect, upm, work.frame.floor_z)
+    turn = abs((frame.angle - work.frame.angle + math.pi/4) % (math.pi/2) - math.pi/4)
+    previous = work.frame.to_item(dense)
+    if turn < math.radians(5) or rect.area > 0.88 * np.prod(np.ptp(previous[:, :2], axis=0)) * upm**2:
+        return None
+    if rect.intersection(work.polygon).area < 0.60 * max(work.polygon.area, rect.area):
+        return None
+    return rect, ids
+
+
+def _align_kitchen(works, cloud, walls, upm, floor_z):
+    """Refit each misaligned leg to its own wall and the vertical strip of cabinet fronts."""
+    corrected = {}
+    for work in works:
+        if work.family != "kitchen_base":
+            continue
+        candidates = []
+        for line in walls:
+            if line.length < 0.6*upm or line.distance(work.polygon) > 0.32*upm:
+                continue
+            origin = np.asarray(line.coords[0])
+            delta = np.asarray(line.coords[-1]) - origin
+            angle = math.atan2(delta[1], delta[0])
+            if abs(math.sin(angle-work.frame.angle)) > 0.72:
+                continue
+            candidates.append((work.polygon.centroid.distance(line), angle, line))
+        if not candidates:
+            continue
+        _, angle, wall = min(candidates, key=lambda t: t[0])
+        if abs(math.sin(angle-work.frame.angle)) < math.sin(math.radians(5)):
+            continue
+        frame = ItemFrame(tuple(wall.coords[0]), angle, upm, floor_z)
+        x0, y0, x1, y1 = frame.polygon_to_item(work.polygon).bounds
+        sign = 1 if y0+y1 > 0 else -1
+        ids = select_indices(cloud, work.polygon, 0.42*upm)
+        x, y, z = frame.to_item(cloud.xyz[ids]).T
+        y *= sign
+        near = (x > max(0, x0-0.20)) & (x < min(wall.length/upm, x1+0.20))
+        front = near & (z > 0.12) & (z < 0.76) & (y > 0.36) & (y < 0.80)
+        if front.sum() < 80:
+            continue
+        depth = float(np.median(y[front]))
+        strip = front & (abs(y-depth) < 0.065)
+        if strip.sum() < front.sum()*0.55:
+            continue
+        left, right = np.percentile(x[strip], [1, 99])
+        surface = near & (z > 0.80) & (z < 1.07) & (y > 0) & (y < depth)
+        if right-left < 0.5 or surface.sum() < 60 or np.ptp(y[surface]) < 0.25:
+            continue
+        rectangle = Polygon(frame.xy_to_local([[left, 0], [right, 0], [right, sign*depth], [left, sign*depth]]))
+        if rectangle.intersection(work.polygon).area > 0.3 * work.polygon.area:
+            corrected[work.key] = rectangle
+    for work in works:
+        if work.key in corrected and work.family in ("kitchen_base", "worktop"):
+            work.polygon = corrected[work.key]
+            work.aligned_front = True
+            work.frame = frame_for_footprint(work.polygon, upm, floor_z)
 
 
 def _kitchen_tops(works: list[_Work], cloud: SceneCloud, descriptors: list[ItemDescriptor], fine_family: np.ndarray, settings: ReconSettings, upm: float) -> dict[tuple, float]:
@@ -258,7 +334,10 @@ def _apply(work: _Work, model: str, solids: list[Solid], mesh: Mesh | None, fit:
         # the outline it started from: the 2D DXF redraws exactly that polyline (samcloud.bim.furniture_recon.dxf_outline)
         fit["plan_footprint"] = (item.fit or {}).get("plan_footprint") or [[round(float(x), 4), round(float(y), 4)] for x, y in item.footprint]
         # a kitchen piece that the simplification would move keeps its exact outline: abutting pieces must not overlap
-        if model != "kitchen" or outline.hausdorff_distance(frame.polygon_to_item(work.polygon)) <= 1e-3:
+        if work.aligned_front:
+            fit["aligned_front"] = True
+            item.footprint = outline_to_plan(frame.polygon_to_item(work.polygon), frame)
+        elif model != "kitchen" or outline.hausdorff_distance(frame.polygon_to_item(work.polygon)) <= 1e-3:
             item.footprint = outline_to_plan(outline, frame)
     item.fit = fit
 
@@ -274,7 +353,7 @@ def _fit_candidates(
         retry = _fit_family(work, points, footprint_item, settings, window, ceiling_m)
         if retry[0] not in ("box", "rounded_box"):
             candidates = [retry]
-    if candidates[0][0] == "fixture":
+    if candidates[0][0] == "fixture" and work.family != "carton":
         if (mesh := _mesh_fallback(work, points, settings)) is not None:
             box_solids = parametric.fit_box(points, footprint_fit, settings, hanging=work.hanging, low_piece=_low(work)) or []
             mesh_metrics = evaluate(points, [], mesh, settings.coverage_distance_m)
@@ -288,7 +367,7 @@ def _fit_candidates(
         box_metrics = evaluate(points, box_solids, None, settings.coverage_distance_m) if box_solids else None
         if mesh_metrics is not None and box_metrics is not None and mesh_metrics.coverage < box_metrics.coverage - 0.10:
             candidates = [("box", box_solids, None)]
-    elif work.family in ("table", "sofa"):
+    elif work.family == "sofa":
         # an unusual piece (lounge chair, bean bag) the class model does not describe: compact mesh, then box
         z_high = float(np.percentile(points[:, 2], 99.5))
         fallback = fit_mesh(points, z_bottom=0.0, z_top=z_high, ring_vertices=settings.mesh_ring_vertices, slice_m=settings.mesh_slice_m, max_triangles=settings.mesh_max_triangles)
@@ -370,6 +449,7 @@ def reconstruct_items(
                     frame = replace(frame, angle=frame.angle + turn)
         fitter, model_label = model_for(item.catalogue_kind, item.semantic_label, item.label)
         works.append(_Work(item, polygon, family, frame, hanging, _footprint_key(item), fitter, model_label))
+    _align_kitchen(works, cloud, wall_lines or [], upm, float(floor_z))
     descriptors = [ItemDescriptor(w.item.id, w.polygon, w.family, w.item.instance_id) for w in works]
     fine_family = cloud.fine_families()
     margin = settings.footprint_margin_m * upm
@@ -410,6 +490,28 @@ def reconstruct_items(
                     own = indices[(cloud.instance[indices] == item.instance_id) |
                                   (cloud.xyz[indices, 2] < floor_z + 0.78 * upm)]
                 indices = own
+        measured_top = None
+        refined = None
+        if (item.instance_id and not work.fitter and work.family in ("box", "bed", "sofa")
+                and item.catalogue_kind not in ("tall_unit", "upper_cabinet") and item.layer != "A-OBEN"):
+            refined = _instance_rectangle(work, cloud, upm)
+            if refined is not None:
+                top, indices = refined
+                work.frame = frame_for_footprint(top, upm, float(floor_z))
+        if work.family == "table" and item.instance_id:
+            nearby = select_indices(cloud, work.polygon, 0.15 * upm)
+            own = nearby[cloud.instance[nearby] == item.instance_id]
+            if len(own) >= settings.min_points:
+                local = cloud.xyz[own] / upm
+                local[:, 2] -= floor_z / upm
+                measured_top = parametric.measured_tabletop(local)
+                if measured_top is not None:
+                    top = Polygon(np.asarray(measured_top.exterior.coords) * upm)
+                    work.measured_top = True
+                    own = own[fine_family[cloud.fine[own]] != "chair"]
+                    work.frame = frame_for_footprint(top, upm, float(floor_z))
+                    xy = cloud.xyz[own, :2]
+                    indices = own[shapely.contains_xy(top.buffer(0.01 * upm), xy[:, 0], xy[:, 1])]
         points = cleaned(indices)
         if work.fitter and len(points) >= settings.min_points:
             angle = work.frame.angle
@@ -430,12 +532,12 @@ def reconstruct_items(
             angle = wall_angle(work.polygon, wall_lines or [], angle, square=square)
             work.frame = replace(work.frame, angle=angle)
             points = cleaned(indices)
-        footprint_item = work.frame.polygon_to_item(work.polygon)
+        footprint_item = work.frame.polygon_to_item(top if measured_top is not None or refined is not None else work.polygon)
         before_shape = _previous_shape(work, upm, float(floor_z), fallback_height_m)
         footprint_fit = footprint_item
         growth: dict[str, Any] = {}
         grown_points = None
-        if not kitchen and not work.fitter and settings.grow_m > 0:
+        if not kitchen and not work.fitter and refined is None and measured_top is None and settings.grow_m > 0:
             own_terms = {str(text or "").strip().lower() for text in (item.semantic_label, item.label)} - {""}
             grown = grown_indices(
                 cloud, descriptor, descriptors, indices, settings.grow_m * upm, 0.05 * upm, fine_family, own_terms,
@@ -462,6 +564,8 @@ def reconstruct_items(
                     growth = {"growth_rejected": "area cap", "growth_points": int(len(grown))}
         coverage_xy = xy_coverage(points, footprint_item)
         fit: dict[str, Any] = {"family": work.family, "points": int(len(points)), "xy_coverage": round(coverage_xy, 3), **growth}
+        if refined is not None:
+            fit["instance_rectangle"] = True
         before = evaluate(points, before_shape, None, settings.coverage_distance_m) if len(points) else None
         if before is not None:
             fit["before"] = before.as_dict()
@@ -622,7 +726,7 @@ def reconstruct_from_project_files(
         from .photo_check import check_furniture
 
         check_furniture(items, ply.parent.parent.parent, frame, units_per_metre)
-    doubles = drop_doubles(items, units_per_metre)
+    doubles = drop_doubles(items, units_per_metre, cloud)
     for item in added:  # keep the discovery provenance next to the fit metrics
         item.fit = {**(item.fit or {}), "added": "instance"}
     report["added_from_instances"] = [{"id": item.id, "label": item.semantic_label, "instance_id": item.instance_id} for item in added]

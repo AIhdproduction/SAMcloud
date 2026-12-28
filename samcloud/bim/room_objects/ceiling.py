@@ -22,7 +22,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, Polygon
 
 from samcloud.bim.furniture_recon.geometry import (
-    ItemFrame, Mesh as GeomMesh, Solid, frame_for_footprint, projected_outline, robust_union, sample_solid,
+    ItemFrame, Mesh as GeomMesh, Solid, extrusion, frame_for_footprint, projected_outline, robust_union, sample_solid,
 )
 from samcloud.bim.furniture_recon.metrics import evaluate, model_acceptable
 from samcloud.bim.object_models.fixtures import fit_fixture, points_inside_solid
@@ -391,6 +391,11 @@ def _make_object(
                 solids = None
         elif not model_acceptable(pts_item, solids, GeomMesh(frame.to_item(mesh[0]), mesh[1])):
             solids = None
+    if (solids is None and not sloped_ceiling and semantic in ("pendant light", "ceiling lamp")
+            and long_side > 1.6 * rectangle_sides(outline)[1]):
+        # Preserve the measured housing when the specialised shade fails its fit test.
+        profile = fp_item.simplify(0.01, preserve_topology=True)
+        solids = [extrusion("housing", profile, float(mesh[0][:, 2].min()), float(mesh[0][:, 2].max()))]
     mesh_out: Mesh | None = mesh
     frame_out: ItemFrame | None = None
     measured_z = 0.5 * (float(mesh[0][:, 2].min()) + float(mesh[0][:, 2].max()))
