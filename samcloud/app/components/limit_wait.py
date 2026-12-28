@@ -23,7 +23,7 @@ def limit_wait_notice(project: Callable[[], Path | str | None]) -> None:
                 ui.notify(t("ai_review.limit_wait.over"), type="info")
             refresh()
 
-        button = ui.button(t("ai_review.limit_wait.stop"), icon="stop", on_click=stop).props("outline no-caps").mark("limit-wait-stop")
+        button = ui.button(t("ai_review.limit_wait.stop"), icon="stop", on_click=stop).props("outline no-caps").classes("sam-limit-wait-stop").mark("limit-wait-stop")
 
     def refresh() -> None:
         entry = limit_wait.current(project())

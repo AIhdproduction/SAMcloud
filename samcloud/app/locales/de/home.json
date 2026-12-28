@@ -22,7 +22,7 @@
   "title_empty": "Bereit für die nächste Rekonstruktion?",
   "stop": {
     "button": "Stoppen",
-    "confirm": "Lauf stoppen und unfertige Arbeit verwerfen, aber fertige Ergebnisse behalten?",
+    "confirm": "Lauf stoppen? Fertige Ergebnisse bleiben, die laufende Arbeit geht verloren.",
     "stopped": "Von dir gestoppt",
     "error": "Der Lauf konnte nicht gestoppt werden. Prüfe das Projektprotokoll."
   },

@@ -56,7 +56,7 @@ def stop_button(directory: Path, progress: dict) -> None:
             refresh()
 
     button = ui.button(t("home.stop.button"), icon="stop", on_click=confirm).props(
-        "outline dense no-caps size=sm").classes("text-cyan-4 q-px-sm").mark("stop-run")
+        "outline dense no-caps").classes("sam-stop-run text-cyan-4 q-px-sm").mark("stop-run")
     stopped = None
     if progress.get("stage") == "Stopped by you":
         stopped = ui.label(t("home.stop.stopped")).classes("sam-muted text-sm q-mt-sm").mark("run-stopped")

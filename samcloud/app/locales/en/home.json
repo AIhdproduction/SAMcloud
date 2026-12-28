@@ -22,7 +22,7 @@
   "title_empty": "Ready for your next reconstruction?",
   "stop": {
     "button": "Stop",
-    "confirm": "Stop the run and discard unfinished work while keeping completed results?",
+    "confirm": "Stop this run? Finished results are kept, work in progress is lost.",
     "stopped": "Stopped by you",
     "error": "The run could not be stopped. Check the project log."
   },
