@@ -4,9 +4,14 @@
 A Gaussian splat is a picture-like 3D view of a photo project: you can walk through it in the browser. It is a
 visualisation, not survey data; measure in the point cloud, the DXF or the IFC.
 
-The step is off by default (`settings.splat: {enabled: false, quality: fine, trainer: gsplat}` in `project.samcloud.yml`). Switched on,
-it runs after the classification and all filters, before the exports (step key `splat`): the AI review of the DXF looks at it.
-It can also be started alone at any time once the dense cloud is there, from the same start cloud:
+New SAM3 projects with drone, camera, phone or 360° photos start with **Compute a Gaussian splat** on.
+You can switch it off in **Create project**. FlurSeg remains opt-in. The app and command-line pipeline
+use the saved `settings.splat.enabled` in `project.samcloud.yml`. A missing key still means off.
+The splat runs after filtering and before DXF/IFC so the AI review can use it. If the trainer or a compatible
+NVIDIA GPU is unavailable, the pipeline explains why it skipped the step and continues with the exports.
+
+Once the dense cloud is ready, you can also request a splat directly. This command reports an error
+if the trainer or GPU is unavailable.
 
 ```
 python -m samcloud.splat.run --project <project folder> [--quality fine|compact|rooms]

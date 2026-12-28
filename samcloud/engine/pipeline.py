@@ -58,7 +58,7 @@ from samcloud.colmap.plane_fill import fill_classified_cloud
 from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, effective_config_file, load_global_config, write_config_overlay_report
 from samcloud.core.processes import FINISHED_CLOUD, finished_cloud, forget_finished_cloud, note_finished_cloud, supersede_finished_cloud
 from samcloud.core.licence_status import FEATURES_RECORD, RESULT_RECORD, copy_features_record, write_result_record
-from samcloud.core.project_manager import ProjectManager
+from samcloud.core.project_manager import ProjectManager, default_splat
 from samcloud.core.outdated import cameras_replaced, cameras_unfinished, clear_outdated, is_outdated, mark_outdated
 from samcloud.core.storage import compact_project, ensure_available, ensure_text_model, release_after_fusion, remove_generated, storage_settings, unshare
 from samcloud.engine.run_summary import RunSummary
@@ -294,7 +294,7 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, de
     _note_outdated_splat(args)
     mirrors = Path(dense_dir or "") / "sam_mirror"
     try:
-        from samcloud.splat.meta import made_with_another_trainer
+        from samcloud.splat.meta import load_splat_status, made_with_another_trainer
 
         project = Path(args.outdir).resolve().parent
         requested = _splat_requested(args)
@@ -319,6 +319,13 @@ def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, de
                      summary=summary, stage="Splat", allow_failure=True, cwd=PROJECT_ROOT)
         ok, made = result.returncode == 0, _splat_meta(args)
         kept = ok and made.get("created_at") == before
+        if kept:
+            status = load_splat_status(project) or {}
+            if (status.get("last_attempt") or status).get("state") == "skipped":
+                summary.settings["splat"] = "skipped"
+                if estimator is not None:
+                    estimator.skip_stage("splat")
+                return
         summary.settings["splat"] = "kept" if kept else "completed" if ok else "failed"
         if not ok:
             print("WARNING: The splat was not created; the point cloud is not affected (see products/splat/splat_status.json).")
@@ -403,13 +410,15 @@ def _export_plan(args, num_images: int, capture_type: str) -> list[tuple[str, fl
 
 
 def expected_run_time(
-    capture_type: str, image_count: int, size: int, *, class_set: str = "auto", splat: bool = False, auto_dxf: bool = True,
+    capture_type: str, image_count: int, size: int, *, class_set: str = "auto", splat: bool | None = None, auto_dxf: bool = True,
     engine: str = "sam3", **sources,
 ) -> tuple[float, float]:
     """Shortest and longest expected seconds of a new project, with the same plan and learned rates as its run.
     ``sources``: ``images``/``video``/``recording`` and ``frame_interval`` as on the command line."""
     if class_set == "auto":
         class_set = "outdoor" if capture_type == "drone_gps" else "indoor"
+    if splat is None:
+        splat = default_splat(capture_type, engine, load_global_config("defaults.yml"))
     args = argparse.Namespace(
         capture_type=capture_type, class_set="indoor" if class_set == "both" else class_set, combined=class_set == "both",
         control_points_mode="none", stop_after_alignment=False, geometry_refinement="1" if capture_type == "drone_gps" else "0",

@@ -15,6 +15,13 @@ def test_create_project_writes_metadata(tmp_path: Path) -> None:
 
     assert (project_directory / PROJECT_FILENAME).exists()
     assert manager.load(project_directory)["paths"]["image_directory"] == "D:/images"
+    assert manager.load(project_directory)["settings"]["splat"]["enabled"] is True
+
+
+def test_new_flurseg_projects_keep_splat_off(tmp_path: Path) -> None:
+    manager = ProjectManager(tmp_path)
+    project = manager.create_project("Site", "D:/images", classification_engine="flurseg")
+    assert manager.load(project)["settings"]["splat"]["enabled"] is False
 
 
 def test_create_project_stores_camera_capture_configuration(tmp_path: Path) -> None:
@@ -29,6 +36,7 @@ def test_create_project_stores_camera_capture_configuration(tmp_path: Path) -> N
 
     project = manager.load(project_directory)
     assert project["acquisition"]["type"] == "camera"
+    assert project["settings"]["splat"]["enabled"] is True
     assert project["acquisition"]["georeferencing"]["mode"] == "local"
     assert project["settings"]["classification"]["class_set"] == "indoor"
     assert project["settings"]["coordinate_systems"]["working_crs"] == "LOCAL"
@@ -48,6 +56,7 @@ def test_create_project_stores_panorama_sources(tmp_path: Path) -> None:
 
     project = manager.load(project_directory)
     assert project["acquisition"]["sources"]["panorama_image_directory"] == "D:/panoramas"
+    assert project["settings"]["splat"]["enabled"] is True
     assert project["acquisition"]["sources"]["panorama_video_path"] == "D:/tour.mp4"
     assert project["acquisition"]["panorama"]["frame_interval_seconds"] == 0.5
 

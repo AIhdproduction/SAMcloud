@@ -19,7 +19,7 @@ from samcloud.splat.settings import QUALITIES, chosen_trainer, read_splat_settin
 from samcloud.splat.source import SplatError, dense_model
 
 SCHEMA = 1
-STATES = ("running", "done", "failed", "cancelled")
+STATES = ("running", "done", "failed", "cancelled", "skipped")
 
 
 def splat_directory(project_dir: Path | str) -> Path:
@@ -181,7 +181,7 @@ def write_status(project_dir: Path | str, state: str, step: str = "", progress: 
 
 def ended(project_dir: Path | str, status: dict[str, Any], state: str, message_key: str, error: str = "") -> dict[str, Any]:
     """Status after an attempt without a result. A valid result of the same photos stays what counts: the state is then ``done``
-    and ``last_attempt`` tells what went wrong; otherwise the state is ``failed`` or ``cancelled`` itself."""
+    and ``last_attempt`` records why no new result was made. Otherwise the state describes the attempt itself."""
     attempt = {"state": state, "message_key": message_key, "error": error}
     meta = load_splat_meta(project_dir)
     if meta is None or meta["outdated"]:

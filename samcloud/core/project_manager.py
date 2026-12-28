@@ -50,6 +50,11 @@ def project_class_set(scene: str, capture_type: str) -> str:
     return scene if scene in ("indoor", "outdoor") else "outdoor" if scene == "auto" and capture_type == "drone_gps" else "indoor"
 
 
+def default_splat(capture_type: str, engine: str, defaults: dict[str, Any]) -> bool:
+    """Only new SAM3 photo projects use the configured default. FlurSeg remains opt-in."""
+    return capture_type != SCAN and engine == "sam3" and bool(defaults.get("splat", {}).get("enabled"))
+
+
 class CoordinateSystemMismatch(ValueError):
     """Surveyed tags and ground control points share a single project CRS."""
 
@@ -82,6 +87,7 @@ class ProjectManager:
         apriltag_coordinates_csv: str | Path | None = None,
         apriltag_crs: str | None = None,
         auto_dxf: bool = True,
+        splat_enabled: bool | None = None,
         recordings: list[dict] | None = None,
         scan: dict | None = None,
         scan_inspection: dict | None = None,
@@ -142,6 +148,7 @@ class ProjectManager:
             storage=storage,
             apriltags_enabled=apriltags_enabled,
             auto_dxf=auto_dxf,
+            splat_enabled=splat_enabled,
             recordings=recordings,
         )
         if scan is not None and capture_type == SCAN:
@@ -277,6 +284,7 @@ class ProjectManager:
         storage: dict | None = None,
         apriltags_enabled: bool | None = None,
         auto_dxf: bool = True,
+        splat_enabled: bool | None = None,
         video_path: str = "",
         recordings: list[dict] | None = None,
     ) -> dict[str, Any]:
@@ -312,6 +320,9 @@ class ProjectManager:
         defaults["classification"]["class_set"] = class_set
         # FlurSeg is an outdoor model; indoor projects always classify with SAM3.
         defaults["classification"]["engine"] = classification_engine if class_set == "outdoor" else "sam3"
+        if splat_enabled is None:
+            splat_enabled = default_splat(capture_type, defaults["classification"]["engine"], defaults)
+        defaults["splat"]["enabled"] = capture_type != SCAN and bool(splat_enabled)
         # Only SAM3 classifies with text prompts; FlurSeg's 11 classes are fixed by its training.
         if defaults["classification"]["engine"] == "sam3" and is_customized(custom_classes):
             defaults["classification"]["custom_classes"] = normalize_customization(custom_classes, class_set)

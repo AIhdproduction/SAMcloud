@@ -255,6 +255,8 @@ def _last_attempt(project_dir: Path) -> None:
         return
     if attempt.get("state") == "cancelled":
         text = t("splat.last_attempt.cancelled")
+    elif attempt.get("state") == "skipped":
+        text = t("splat.skipped", reason=splat_jobs.reason_text(attempt.get("message_key")))
     else:
         reason = splat_jobs.reason_text(attempt.get("message_key")) or str(attempt.get("error") or "").strip()[-300:]
         text = t("splat.last_attempt.failed", reason=(reason or t("splat.error.failed")).rstrip("."))
@@ -314,6 +316,8 @@ def _computation(project_dir: Path, redraw: Callable[[], Any]) -> None:
                     ui.label(detail[-3000:]).classes("sam-muted text-xs whitespace-pre-wrap break-all")
     elif state == "cancelled":
         ui.label(t("splat.cancelled")).classes("sam-muted text-sm").mark("splat-cancelled")
+    elif state == "skipped":
+        ui.label(t("splat.skipped", reason=splat_jobs.reason_text(current.get("message_key")))).classes("sam-muted text-sm")
     ready = splat_jobs.cloud_ready(project, project_dir)
     blocked = splat_jobs.command_line_run(project_dir)
     if blocked:

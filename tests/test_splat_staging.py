@@ -111,7 +111,7 @@ def _project(root, *, scan=False, photos=48):
     return root
 
 
-def test_settings_are_off_by_default_and_never_on_for_scans(tmp_path):
+def test_old_projects_without_a_splat_setting_stay_off_until_enabled(tmp_path):
     project = _project(tmp_path / "photo")
     assert settings.read_splat_settings(project) == {"enabled": False, "quality": "fine", "trainer": "gsplat"}
     assert settings.write_splat_settings(project, enabled=True, quality="rooms") == {"enabled": True, "quality": "rooms", "trainer": "gsplat"}

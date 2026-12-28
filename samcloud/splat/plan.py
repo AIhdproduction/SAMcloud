@@ -32,6 +32,7 @@ FAR_PX = 3.3               # smallest useful distance of two start points in the
 STEPS_PER_PHOTO = {"fine": 45.0, "compact": 13.5, "joint": 9.0}
 STEP_LIMITS = {"fine": (30_000, 200_000), "compact": (10_000, 60_000), "joint": (5_000, 40_000), "piece": (10_000, 200_000)}
 MAX_PIECE = 10_000_000     # splats of one training; also what a desktop browser still shows smoothly
+MIN_CAPACITY = 500_000     # minimum space for one training
 MAX_TOTAL = 16_000_000     # all pieces of ``rooms``
 MAX_COMPACT = 2_500_000    # phones
 EXTRA_SHARE = 0.12         # outdoors: room for filled walls and the background shell
@@ -209,7 +210,7 @@ def size_for(facts: dict[str, Any], quality: str, free_gb: float | None, free_ra
     counts, unit, photos = facts["counts"], facts["units_per_metre"], facts["photos"] - facts["photos"] // 8
     extra = 1.0 if facts["indoor"] else 1.0 + EXTRA_SHARE
     room, down = capacity(free_gb, trainer), downsample_for(facts, free_ram_gb)
-    if room < 500_000:
+    if room < MIN_CAPACITY:
         raise source.SplatError("splat.error.gpu_memory", "Not enough free memory on the graphics card for a splat")
     result: dict[str, Any] = {"pieces": 1}
 

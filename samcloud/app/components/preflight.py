@@ -38,7 +38,7 @@ class PreflightInputs:
     class_set: str = "auto"
     auto_dxf: bool = True
     engine: str = "sam3"
-    splat: bool = False
+    splat: bool | None = None
 
 
 def with_time(inputs: PreflightInputs, result: preflight.PreflightResult) -> preflight.PreflightResult:

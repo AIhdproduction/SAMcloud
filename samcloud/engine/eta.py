@@ -440,7 +440,7 @@ class ProgressEstimator:
 
     def skip_stage(self, name: str) -> None:
         stage = self._find(name)
-        if stage is not None and stage.status == "pending":
+        if stage is not None and stage.status in {"pending", "running"}:
             stage.status = "skipped"
 
     def parse_line(self, line: str) -> bool:

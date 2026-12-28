@@ -59,7 +59,7 @@ from samcloud.classification.custom import standard_classes
 from samcloud.control_points.repository import read_control_points
 from samcloud.core.configuration import load_global_config
 from samcloud.core.project_deletion import delete_project
-from samcloud.core.project_manager import PROJECT_FILENAME, CoordinateSystemMismatch, default_apriltags
+from samcloud.core.project_manager import PROJECT_FILENAME, CoordinateSystemMismatch, default_apriltags, default_splat
 from samcloud.core.storage import DEFAULT_STORAGE
 from samcloud.share.job import delete_all_shares, online_shares, share_running
 from samcloud.share.ui import _format_date as format_share_date
@@ -434,11 +434,8 @@ def render() -> None:
     """Render the persistent project manager."""
 
     def content() -> None:
-        panorama_defaults = (
-            load_global_config("defaults.yml")
-            .get("acquisition", {})
-            .get("panorama", {})
-        )
+        defaults = load_global_config("defaults.yml")
+        panorama_defaults = defaults.get("acquisition", {}).get("panorama", {})
         with ui.card().classes("w-full"):
             ui.label(t("projects.create.title")).classes("text-lg font-medium")
             name = ui.input(
@@ -578,7 +575,10 @@ def render() -> None:
             ).mark("create-depth-model")
 
             with ui.column().classes("w-full gap-1") as splat_box:
-                splat_switch = ui.switch(t("splat.create.switch")).mark("create-splat")
+                splat_choices = {engine: default_splat(capture_type.value, engine, defaults) for engine in ENGINE_OPTIONS}
+                splat_switch = ui.switch(t("splat.create.switch"), value=splat_choices["sam3"]).mark("create-splat")
+                splat_switch.on_value_change(lambda event: splat_choices.update({engine_and_auto_dxf()[0]: event.value}))
+                splat_ready = None
                 with ui.column().classes("w-full gap-2 q-pl-md").bind_visibility_from(splat_switch, "value"):
                     splat_quality = ui.select(
                         quality_options(), label=t("splat.quality.label"), value=DEFAULT_QUALITY
@@ -587,8 +587,13 @@ def render() -> None:
 
                     @ui.refreshable
                     def splat_notes() -> None:
+                        nonlocal splat_ready
                         licence_note(licence_status(None, splat_trainer.value))
-                        trainer_note(splat_trainer.value, splat_notes.refresh)
+                        ready = trainer_note(splat_trainer.value, splat_notes.refresh)
+                        changed = splat_ready is not None and ready != splat_ready
+                        splat_ready = ready
+                        if changed:
+                            preflight_panel.schedule()
 
                     splat_trainer = ui.select(
                         trainer_options(), label=t("splat.trainer.label"), value=DEFAULT_TRAINER, on_change=splat_notes.refresh
@@ -776,14 +781,15 @@ def render() -> None:
                         lambda event: focus_field.set_class_set({"auto": None, "both": "indoor"}.get(event.value, event.value))
                     )
 
-            def update_auto_dxf_visibility() -> None:
+            def update_creation_options() -> None:
                 engine, enabled = engine_and_auto_dxf()
+                splat_switch.value = splat_choices[engine]
                 auto_dxf.set_visibility(engine != "flurseg")
                 ai_card.set_visibility(enabled)
 
             for control in (capture_type, class_set, classification_engine, auto_dxf):
-                control.on_value_change(update_auto_dxf_visibility)
-            update_auto_dxf_visibility()
+                control.on_value_change(update_creation_options)
+            update_creation_options()
 
             with ui.card().classes("w-full") as storage_card:
                 ui.label(t("projects.create.storage")).classes("text-base font-medium")
@@ -792,11 +798,7 @@ def render() -> None:
                     for key, label in STORAGE_OPTIONS.items()
                 }
 
-            video_defaults = (
-                load_global_config("defaults.yml")
-                .get("acquisition", {})
-                .get("video", {})
-            )
+            video_defaults = defaults.get("acquisition", {}).get("video", {})
             camera_video_filetypes = [
                 ("Video", "*.mp4 *.mov *.m4v *.avi *.mkv"),
                 ("All files", "*.*"),
@@ -930,7 +932,7 @@ def render() -> None:
             def run_options() -> dict[str, Any]:
                 engine, enabled = engine_and_auto_dxf()
                 return {"class_set": class_set.value or "auto", "auto_dxf": enabled,
-                        "engine": engine, "splat": bool(splat_switch.value)}
+                        "engine": engine, "splat": bool(splat_switch.value and splat_ready and capture_type.value != SCAN)}
 
             preflight_panel = PreflightPanel(
                 capture_type=capture_type,
@@ -1022,6 +1024,7 @@ def render() -> None:
                             for key, control in storage_switches.items()
                         },
                         auto_dxf=auto_dxf_value,
+                        splat_enabled=splat_switch.value,
                         apriltags_enabled=bool(apriltag_switch.value),
                         apriltag_coordinates_csv=tag_upload["path"]
                         if apriltag_switch.value
@@ -1030,8 +1033,7 @@ def render() -> None:
                     )
                     scan_form.cancel()
                     if splat_switch.value and not scan:
-                        write_splat_settings(project_directory, enabled=True, quality=splat_quality.value,
-                                             trainer=splat_trainer.value)
+                        write_splat_settings(project_directory, quality=splat_quality.value, trainer=splat_trainer.value)
                     if focus_field is not None:
                         try:
                             project_focus.save(project_directory, focus_field.value())

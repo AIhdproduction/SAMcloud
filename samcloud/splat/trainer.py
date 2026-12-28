@@ -159,11 +159,20 @@ def availability(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
     def answer(key: str = "") -> dict[str, object]:
         return {"ok": not key, "reason_key": key, "path": str(root)}
 
+    def check_card() -> dict[str, object]:
+        from samcloud.splat import plan
+
+        # Even an idle card must have room for the smallest training. Check free memory again at run time.
+        cards = _card("memory.total")
+        if not cards or plan.capacity(cards[0][0] / 1024, trainer) < plan.MIN_CAPACITY:
+            return answer("splat.trainer.no_gpu")
+        return answer()
+
     if trainer == "gsplat":
         version = _gsplat_version(root) if _python(root).is_file() else None
         if version != VERSIONS["gsplat"][1]:
             return answer("splat.trainer.gsplat_version" if version else "splat.trainer.gsplat_missing")
-        return answer("" if _card("memory.total") else "splat.trainer.no_gpu")
+        return check_card()
     if not (root / "src" / "trainer").is_dir():
         return answer("splat.trainer.missing")
     if not _python(root).is_file():
@@ -174,7 +183,7 @@ def availability(trainer: str = DEFAULT_TRAINER) -> dict[str, object]:
         same = False
     if not same:
         return answer("splat.trainer.wrong_version")
-    return answer("" if _card("memory.total") else "splat.trainer.no_gpu")
+    return check_card()
 
 
 def _card(field: str) -> list[list[float]] | None:

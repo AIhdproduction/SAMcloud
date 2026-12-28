@@ -305,15 +305,51 @@ def test_computing_time_and_protocol_count_the_splat_once(tmp_path) -> None:
 
 
 @pytest.mark.anyio
-async def test_creation_option_is_off_and_hidden_for_scans(tmp_path, monkeypatch) -> None:
+async def test_creation_option_is_on_for_photos_opt_in_for_flurseg_and_hidden_for_scans(monkeypatch) -> None:
     async with _page("/projects", _projects_route, None, monkeypatch) as user:
-        assert _element(user, "create-splat").value is False
-        box = _element(user, "create-splat").parent_slot.parent
-        assert box.visible
+        switch = _element(user, "create-splat")
+        box = switch.parent_slot.parent
         select = next(e for e in user.find(ui.select).elements if "scan" in (e.options or {}))
         with user:
+            for capture in ("drone_gps", "camera", "panorama_360", "drone_gps"):
+                select.value = capture
+                assert box.visible and switch.value is True
+            next(e for e in user.find(ui.select).elements if "both" in (e.options or {})).value = "outdoor"
+            engine = next(e for e in user.find(ui.select).elements if "flurseg" in (e.options or {}))
+            engine.value = "flurseg"
+            assert box.visible and switch.value is False
+            engine.value = "sam3"
+            assert switch.value is True
             select.value = "scan"
         assert not box.visible
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("enabled, available", [(True, True), (False, True), (True, False)])
+async def test_form_estimates_only_usable_splats_and_saves_the_choice(tmp_path, monkeypatch, enabled, available):
+    monkeypatch.setattr(trainer, "availability", lambda kind: {
+        "ok": available, "reason_key": "" if available else "splat.trainer.no_gpu", "path": ""})
+    snapshots = []
+    monkeypatch.setattr(projects_page.PreflightPanel, "schedule", lambda panel: snapshots.append(panel.snapshot()))
+    async with _page("/projects", _projects_route, None, monkeypatch) as user:
+        with user:
+            next(e for e in user.find(ui.input).elements if e.props.get("label") == "Project name").value = "House"
+            _element(user, "image-directory-input").value = str(tmp_path)
+            if not enabled:
+                _element(user, "create-splat").value = False
+        assert snapshots[-1].splat is (enabled and available)
+        user.find(marker="create-project").click()
+        assert read_splat_settings(tmp_path / "house")["enabled"] is enabled
+
+
+@pytest.mark.anyio
+async def test_skipped_splat_explains_the_missing_gpu_without_an_error(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    _status(project, "skipped", message_key="splat.trainer.no_gpu")
+    assert splat_jobs.step(project)["status"] == "skipped"
+    async with _page("/splat", _splat_route, project, monkeypatch) as user:
+        await user.should_see("SAMcloud skipped the splat and continued processing. No compatible NVIDIA graphics card was found.")
+        await user.should_not_see(marker="splat-failed")
 
 
 @pytest.mark.anyio
@@ -323,8 +359,6 @@ async def test_every_splat_option_says_what_the_licences_allow(tmp_path, monkeyp
     (project / "products/dense/sparse").mkdir(parents=True, exist_ok=True)
     async with _page(path, _projects_route, project, monkeypatch) as user:
         if path == "/projects":  # the default is clean as far as anybody can know before the photos are aligned
-            with user:
-                _element(user, "create-splat").value = True
             await user.should_see(marker="splat-licence")
             await user.should_not_see(marker="splat-licence-warning")
             with user:

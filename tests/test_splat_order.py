@@ -14,7 +14,7 @@ import yaml
 
 from samcloud.engine import pipeline
 from samcloud.engine.eta import ProgressEstimator, RateStore
-from samcloud.splat import finished_cloud, meta, run, scene, source
+from samcloud.splat import finished_cloud, meta, run, scene, source, trainer
 from test_control_point_pipeline import _fake_run, _restart
 from test_splat_finished import _cloud, _photos, room  # noqa: F401 - fixture
 from test_splat_staging import _keep_work, _project, fake_run  # noqa: F401 - fixture
@@ -204,6 +204,32 @@ def test_a_splat_switched_off_during_the_run_leaves_the_estimate(tmp_path, monke
     pipeline._splat_stage(SimpleNamespace(outdir=str(tmp_path / "products")), SimpleNamespace(settings={}),
                           pipeline.ProgressTracker(tmp_path / "progress.json", estimator), None)
     assert estimator._find("splat").status == "skipped"
+
+
+@pytest.mark.parametrize("reason, message", [("gsplat_missing", "gsplat installation"), ("no_gpu", "NVIDIA graphics card")])
+def test_automatic_splat_skips_an_unavailable_trainer(tmp_path, monkeypatch, capsys, reason, message):
+    from samcloud.core.project_manager import ProjectManager
+
+    project = ProjectManager(tmp_path).create_project("Site", "D:/photos")
+    key = f"splat.trainer.{reason}"
+    monkeypatch.setattr(trainer, "availability", lambda kind: {"ok": False, "reason_key": key, "path": "tools/gsplat"})
+
+    def command(cmd, **kwargs):
+        monkeypatch.setattr(sys, "argv", cmd[2:])
+        return SimpleNamespace(returncode=run.main())
+
+    monkeypatch.setattr(pipeline, "run", command)
+    estimator = ProgressEstimator([("splat", 20)], RateStore(None))
+    tracker = pipeline.ProgressTracker(tmp_path / "progress.json", estimator)
+    summary = SimpleNamespace(settings={})
+    pipeline._splat_stage(SimpleNamespace(outdir=project / "products"), summary, tracker)
+    assert summary.settings == {"splat": "skipped"}
+    assert estimator._find("splat").status == "skipped"
+    status = meta.load_splat_status(project)
+    assert status["state"] == "skipped" and status["message_key"] == key
+    output = capsys.readouterr()
+    assert "splat skipped" in output.out and message in output.out and "Processing continues" in output.out
+    assert "failed" not in output.err
 
 
 def test_the_percentage_never_goes_back(tmp_path):

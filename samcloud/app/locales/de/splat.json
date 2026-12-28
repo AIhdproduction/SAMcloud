@@ -13,6 +13,7 @@
   "running_hint": "Du kannst diese Seite verlassen, die Berechnung läuft weiter. Andere Berechnungen mit der Grafikkarte sind so lange gesperrt.",
   "failed": "Die Berechnung ist fehlgeschlagen",
   "cancelled": "Die letzte Berechnung wurde abgebrochen.",
+  "skipped": "SAMcloud hat den Splat übersprungen und die Verarbeitung fortgesetzt. {reason}",
   "last_attempt": {
     "cancelled": "Letzter Versuch abgebrochen. Das bisherige Ergebnis bleibt.",
     "failed": "Letzter Versuch fehlgeschlagen: {reason}. Das bisherige Ergebnis bleibt."
@@ -68,7 +69,7 @@
     "missing": "Das Trainingsprogramm PERF-GS wurde nicht gefunden. Es gehört nicht zu SAMcloud und muss separat eingerichtet werden. Den Ordner trägst du in config/splat.yaml ein.",
     "no_environment": "PERF-GS ist vorhanden, aber seine Python-Umgebung fehlt. Schliesse die Installation von PERF-GS ab.",
     "wrong_version": "Die installierte Version von PERF-GS passt nicht zu SAMcloud.",
-    "no_gpu": "Es wurde keine NVIDIA-Grafikkarte gefunden.",
+    "no_gpu": "Es wurde keine passende NVIDIA-Grafikkarte gefunden.",
     "gsplat_missing": "Der Splat-Rechner gsplat ist noch nicht eingerichtet. Starte einmal setup_gsplat.bat im Ordner von SAMcloud, danach steht er bereit.",
     "gsplat_version": "Die installierte Version von gsplat passt nicht zu SAMcloud. Starte setup_gsplat.bat im Ordner von SAMcloud noch einmal.",
     "gsplat_broken": "Der Splat-Rechner gsplat ist installiert, kann aber nicht zeichnen. Starte setup_gsplat.bat im Ordner von SAMcloud noch einmal, das ergänzt fehlende Teile, und drücke danach auf der Splat-Seite „Erneut prüfen“.",
@@ -85,7 +86,7 @@
   },
   "create": {
     "switch": "Gaussian Splat berechnen",
-    "hint": "Zusätzliche, fotoähnliche 3D-Ansicht zum Anschauen, nicht zum Messen. Sie wird nach dem Klassifizieren und Filtern aus der fertigen Punktwolke berechnet, vor DXF/IFC, und verlängert die Verarbeitung. Wie lange das dauert, zeigt das Projekt, sobald die Punktwolke fertig ist."
+    "hint": "Fotoähnliche 3D-Ansicht zum Anschauen, nicht zum Messen. Die Zeitschätzung enthält diesen Schritt nach dem Filtern und vor DXF/IFC. Fehlt das Trainingsprogramm oder eine passende NVIDIA-Grafikkarte, überspringt SAMcloud den Schritt und rechnet ihn nicht in die Schätzung ein."
   },
   "step": {
     "starting": "Wird gestartet",

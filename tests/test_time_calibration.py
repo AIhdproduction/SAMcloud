@@ -264,8 +264,9 @@ def test_the_form_shows_a_range_with_every_switched_on_step(monkeypatch) -> None
     monkeypatch.setattr("samcloud.dxf.ai_review.check_active", lambda *_: (True, ""))
     low, high = _expected()
     assert 0 < low < high
-    assert _expected(auto_dxf=False)[1] < high < _expected(splat=True)[1]
-    assert _expected(engine="flurseg") == _expected(auto_dxf=False)
+    assert _expected(splat=True) == (low, high)
+    assert _expected(auto_dxf=False)[1] < high and _expected(splat=False)[1] < high
+    assert _expected(engine="flurseg") == _expected(auto_dxf=False, splat=False)
     monkeypatch.setattr("samcloud.dxf.ai_review.check_active", lambda *_: (False, "off"))
     assert _expected()[1] < high
 

@@ -391,7 +391,7 @@ def test_trainer_without_a_message_gets_a_readable_one(tmp_path, monkeypatch):
 def test_pages_do_not_ask_the_graphics_card_every_time(tmp_path, monkeypatch):
     _environment(tmp_path, monkeypatch, "", 0)
     asked, now = [], [100.0]
-    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: (asked.append(query), [[1.0]])[1])
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: (asked.append(query), [[24000.0]])[1])
     monkeypatch.setattr(trainer.time, "monotonic", lambda: now[0])
     for _ in range(5):
         assert trainer.usable()["ok"]
@@ -400,6 +400,13 @@ def test_pages_do_not_ask_the_graphics_card_every_time(tmp_path, monkeypatch):
     now[0] += 60
     trainer.usable()
     assert len(asked) == 3
+
+
+@pytest.mark.parametrize("cards", [[], [[4096.0]]])
+def test_gsplat_needs_a_card_that_can_fit_the_smallest_training(tmp_path, monkeypatch, cards):
+    _environment(tmp_path, monkeypatch, "", 0)
+    monkeypatch.setattr(trainer, "nvidia_smi", lambda query: cards)
+    assert trainer.usable()["reason_key"] == "splat.trainer.no_gpu"
 
 
 def test_app_tests_a_broken_trainer_again_without_a_restart(tmp_path, monkeypatch):

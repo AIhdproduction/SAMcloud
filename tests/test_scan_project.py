@@ -148,6 +148,7 @@ def test_type_detection_and_choices_are_stored(tmp_path: Path, tls: Path) -> Non
     assert data["acquisition"]["scan"]["stations"] == {"Station 1": "outdoor"}
     assert data["settings"]["coordinate_systems"]["export_crs"] == "LOCAL"
     assert data["settings"]["apriltags"]["enabled"] is False
+    assert data["settings"]["splat"]["enabled"] is False
     assert {data["workflow"][key] for key in ("alignment", "control_points", "dense_cloud")} == {"skipped"}
     stored = json.loads((project / "scan_inspection.json").read_text(encoding="utf-8"))
     assert stored["mode"] == "static" and stored["requested"] == "static"

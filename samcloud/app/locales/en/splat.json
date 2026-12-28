@@ -13,6 +13,7 @@
   "running_hint": "You can leave this page, the computation goes on. Other computations on the graphics card are blocked until it ends.",
   "failed": "The computation failed",
   "cancelled": "The last computation was cancelled.",
+  "skipped": "SAMcloud skipped the splat and continued processing. {reason}",
   "last_attempt": {
     "cancelled": "Last attempt cancelled. The previous result is kept.",
     "failed": "Last attempt failed: {reason}. The previous result is kept."
@@ -68,7 +69,7 @@
     "missing": "The training program PERF-GS was not found. It is not part of SAMcloud and has to be set up separately. Enter its folder in config/splat.yaml.",
     "no_environment": "PERF-GS is there, but its Python environment is missing. Complete the installation of PERF-GS.",
     "wrong_version": "The installed version of PERF-GS does not match SAMcloud.",
-    "no_gpu": "No NVIDIA graphics card was found.",
+    "no_gpu": "No compatible NVIDIA graphics card was found.",
     "gsplat_missing": "The splat trainer gsplat is not set up yet. Run setup_gsplat.bat in the SAMcloud folder once, then it is ready.",
     "gsplat_version": "The installed version of gsplat does not match SAMcloud. Run setup_gsplat.bat in the SAMcloud folder again.",
     "gsplat_broken": "The splat trainer gsplat is installed but cannot draw. Run setup_gsplat.bat in the SAMcloud folder again, it adds missing parts, then press “Check again” on the splat page.",
@@ -85,7 +86,7 @@
   },
   "create": {
     "switch": "Compute a Gaussian splat",
-    "hint": "Additional photo-like 3D view for looking at, not for measuring. It is computed from the finished point cloud after classifying and filtering, before DXF/IFC, and makes the processing longer. The project shows how long it takes once the point cloud is ready."
+    "hint": "Explore a photo-like 3D view. Use the point cloud for measurements. The time estimate includes this step after filtering and before DXF/IFC. If the trainer or a compatible NVIDIA graphics card is missing, SAMcloud skips the step and excludes it from the estimate."
   },
   "step": {
     "starting": "Starting",

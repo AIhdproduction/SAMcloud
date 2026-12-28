@@ -22,9 +22,9 @@ workflow:
   control_points_mode: none
   export_format: LAS
 
-# Optional Gaussian splat (picture-like 3D view, not survey data); needs an external trainer, see docs/splat.md.
+# New SAM3 photo projects only. Training needs a separate installation and an NVIDIA GPU (docs/splat.md).
 splat:
-  enabled: false
+  enabled: true
   quality: fine   # fine | compact | rooms
 
 control_points:

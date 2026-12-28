@@ -6,7 +6,8 @@
 and the dense cloud: classes and filters that changed since do not cost another training.
 
 Finished steps are kept in ``products/splat/work`` and not repeated, so a stopped run goes on where it was. After a
-successful run the large intermediate files are removed (cleanup.py). Exit code 0 only on success. Everything outside ``products/splat`` is only read.
+successful run the large intermediate files are removed (cleanup.py). With ``--keep-current``, an unavailable trainer
+or GPU skips the step successfully. Everything outside ``products/splat`` is only read.
 """
 
 from __future__ import annotations
@@ -377,7 +378,10 @@ def make_splat(project_dir: Path, quality: str, *, keep_current: bool = False, m
         return kept
     available = trainer.availability(kind)
     if not available["ok"]:
-        raise SplatError(str(available["reason_key"]), f"The splat trainer cannot be used: {available['path']}")
+        key = str(available["reason_key"])
+        reason = "No compatible NVIDIA graphics card was found." if key == "splat.trainer.no_gpu" else (
+            f"No compatible {kind} installation was found in {available['path']}.")
+        raise SplatError(key, reason)
     cameras = source.read_cameras(source.dense_model(project_dir))
     identity = _photo_identity(run, project, cameras)
     own = source.own_depth(project_dir, kind)
@@ -715,6 +719,10 @@ def _run_locked(project_dir: Path, quality: str | None, started: str, options: d
         ended("cancelled", "splat.status.cancelled")
         return 130
     except SplatError as error:
+        if options.get("keep_current") and error.key.startswith("splat.trainer."):
+            ended("skipped", error.key)
+            print(f"Gaussian splat skipped. {error} Processing continues.", flush=True)
+            return 0
         ended("failed", error.key, str(error))
         print(f"Splat failed: {error}", file=sys.stderr)
         return 1
