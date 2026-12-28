@@ -368,6 +368,107 @@ def test_a_graphics_card_that_gives_up_comes_back_with_the_small_file_at_the_sam
         page.wait(f"{SHOWN}('retry')")  # the small one too: no endless circle
 
 
+LOSE = "splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()"
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_phone_never_loads_the_large_file_without_a_yes(site: Path, tmp_path: Path):
+    with browse(site, tmp_path / "profile") as page:
+        fetched = lambda: len([url for url in page.requests if url.endswith("fine.ply")])  # noqa: E731
+        asked = f"window.splatPage && {SHOWN}('accept') && {NOTICE}.includes('Load “Fine”?')"
+        page.open("viewer/index.html?base=../data&lang=en", 390, 844, phone=True)
+        page.wait("document.body?.dataset.ready === 'compact'", 40)
+        page.js(LOSE)
+        page.wait(f"{SHOWN}('retry')", 20)
+        _choose(page, "fine")
+        page.wait(asked, 20)
+        assert fetched() == 0
+        page.tap("#accept")
+        page.wait("document.body?.dataset.ready === 'fine'", 40)  # one yes is enough, also across the new page
+        assert fetched() == 1 and page.js(NOTICE) == ""
+        page.js("window.before = true; location.reload()")
+        page.wait(f"!window.before && {asked}", 20)  # and it counts once
+        page.open("viewer/index.html?base=../data&lang=en&file=fine", 390, 844, phone=True)
+        page.wait(f"location.search.endsWith('file=fine') && {asked}", 20)
+        assert fetched() == 1
+        page.tap("#cancel")
+        page.wait("document.body?.dataset.ready === 'compact'", 40)
+        assert fetched() == 1
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_a_question_that_was_never_answered_is_not_a_failed_file(site: Path, tmp_path: Path):
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 390, 844, phone=True)
+        page.wait("document.body?.dataset.ready === 'compact'", 40)
+        _choose(page, "fine")
+        page.wait(f"{SHOWN}('accept')", 20)
+        page.js("window.before = true")
+        page.js(LOSE)
+        page.wait(f"window.splatPage && ({SHOWN}('retry') || !window.before && {NOTICE}.includes('could not be loaded'))", 40)
+        assert "graphics card ended the view" in page.js(NOTICE) and "could not be loaded" not in page.js(NOTICE)
+        assert page.js("document.getElementById('file').value") == "compact" and not page.js(f"{SHOWN}('accept')")
+
+
+def _without_compact(site: Path) -> dict:
+    """Only "fine" and the somewhat smaller "rooms" were shared."""
+    path = site / "data/splat_meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    count = _write_room(site / "data/web/fine.ply", hedge=True)
+    meta["files"]["rooms"] = meta["files"].pop("compact")
+    meta["files"]["fine"] |= {"bytes": (site / "data/web/fine.ply").stat().st_size, "splats": count}
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    return meta
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_phone_without_a_compact_file_is_asked_after_every_failure(site: Path, tmp_path: Path):
+    meta = _without_compact(site)
+    with browse(site, tmp_path / "profile") as page:
+        small = lambda: len([url for url in page.requests if url.endswith("compact.ply")])  # noqa: E731 - the file of "rooms"
+
+        def load_fine(address: str) -> None:
+            page.open(f"viewer/index.html?base=../data&lang=en&{address}", 390, 844, phone=True)
+            page.wait(f"location.search.endsWith('{address}') && window.splatPage && {SHOWN}('accept')", 20)
+            _choose(page, "fine")
+            page.wait(f"{NOTICE}.includes('Load “Fine”?')", 20)
+            page.tap("#accept")
+
+        load_fine("one")
+        page.wait("document.body?.dataset.ready === 'fine'", 40)
+        page.js("window.before = true")
+        page.js(LOSE)
+        page.wait(f"!window.before || {SHOWN}('retry')", 20)
+        assert page.js("window.before === true") and small() == 0, "no other large file without a yes"
+        assert "graphics card ended the view" in page.js(NOTICE) and page.js("document.getElementById('file').value") == "fine"
+        for name in ("rooms", "fine"):  # cancel leads back to the message, not to a question about the other file
+            _choose(page, name)
+            page.wait(f"{SHOWN}('accept') && {SHOWN}('cancel')", 20)
+            page.tap("#cancel")
+            page.wait(f"!{SHOWN}('accept')", 5)
+            assert "graphics card ended the view" in page.js(NOTICE) and page.js("window.before === true")
+            assert page.js("document.getElementById('file').value") == "fine"
+
+        (site / "data/web/fine.ply").write_bytes(b"broken")  # arrives, but cannot be unpacked
+        meta["files"]["fine"]["bytes"] = len(b"broken")
+        meta["files"]["rooms"]["bytes"] = 1  # still the smallest
+        (site / "data/splat_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        load_fine("two")
+        page.wait(f"{SHOWN}('retry') || {SHOWN}('close')", 40)
+        assert small() == 0 and "could not be loaded" in page.js(NOTICE)
+
+
+@pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
+def test_a_remembered_yes_is_used_up_even_when_the_page_fails_early(site: Path, tmp_path: Path):
+    with browse(site, tmp_path / "profile") as page:
+        page.open("viewer/index.html?base=../data&lang=en", 390, 844, phone=True)
+        page.wait("document.body?.dataset.ready === 'compact'", 40)
+        page.js("sessionStorage.setItem('samcloud_splat_agreed', 'fine')")
+        page.open("viewer/index.html?base=../nothing&lang=en&file=fine", 390, 844, phone=True)
+        page.wait(f"location.search.includes('nothing') && document.querySelector('.notice.is-error') && {SHOWN}('retry')", 20)
+        assert page.js("sessionStorage.getItem('samcloud_splat_agreed')") is None
+
+
 # Frames of a ride across whole metres whose textures do not belong to the collection whose origin places them.
 STALE = """new Promise(done => {
   const { stage, navigation } = splatPage, update = navigation.update, draw = stage.draw;

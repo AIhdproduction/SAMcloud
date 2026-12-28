@@ -248,11 +248,16 @@ class ShareDialog:
         return self.splat_limit is None or self.splat_sizes[key] <= self.splat_limit
 
     def _preselected_splats(self) -> list[str]:
-        """What the present link holds when it was made with this choice, else the compact and the fine file."""
+        """With a link: what it holds, never more without being asked; a first share: the compact and the fine file."""
         fitting = [key for key in self.splat_sizes if self._splat_fits(key)]
-        before = (get_share(self.project_dir, kind=self.kind) or {}).get("splat") if fitting else None
-        wanted = before["files"] if isinstance(before, dict) and before.get("files") else PRESELECTED
-        return [key for key in fitting if key in wanted] or fitting[:1]
+        block = get_share(self.project_dir, kind=self.kind) if fitting else None
+        before = (block or {}).get("splat")
+        if isinstance(before, dict):
+            wanted = shared_files(before)
+        else:  # a project link without a splat stays without one
+            wanted = () if block and self.kind is PROJECT else PRESELECTED
+        chosen = [key for key in fitting if key in wanted]
+        return chosen if chosen or block and self.kind is PROJECT else fitting[:1]
 
     def _state_key(self) -> tuple[Any, ...]:
         progress = share_manager.status(self.project_dir, kind=self.kind)
