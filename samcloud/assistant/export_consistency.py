@@ -103,10 +103,13 @@ def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
     for entry in getattr(plan, "ceiling_objects", None) or []:  # the exporter writes them as IFC furniture by their id
         try:
             rect = _rect([[float(x) / upm, float(y) / upm] for x, y in entry["footprint"]])
-            heights = np.asarray(entry["mesh"]["vertices"], float)[:, 2] / upm
+            if entry.get("mesh"):
+                heights = np.asarray(entry["mesh"]["vertices"], float)[:, 2] / upm
+            else:  # built of solids: the measured lower and upper edge
+                heights = np.asarray([entry["z_min"], entry["z_max"]], float) / upm
         except (KeyError, TypeError, ValueError, IndexError):
             continue
-        if rect is not None and heights.size:
+        if rect is not None and heights.size and np.isfinite(heights).all():
             rows[str(entry.get("id"))] = {"kind": "ceiling", **rect, "bottom": float(heights.min()) - floor / upm,
                                           "top": float(heights.max()) - floor / upm}
     return rows

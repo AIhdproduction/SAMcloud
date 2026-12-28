@@ -362,3 +362,16 @@ def test_a_height_set_by_an_edit_that_the_exporter_changes_is_found() -> None:
     assert ("O001", "head") in _keys(ec.model_consistency(plan, scene=scene))
     door.edited_sizes = []  # detected: standard sizes are the exporter's rule, no deviation
     assert ec.model_consistency(plan, scene=scene)["ok"]
+
+
+def test_a_ceiling_object_built_of_solids_is_known_to_the_plan_side() -> None:
+    from types import SimpleNamespace
+
+    from samcloud.assistant.export_consistency import plan_rows
+
+    square = [[1.0, 1.0], [1.2, 1.0], [1.2, 1.2], [1.0, 1.2]]
+    solids = {"id": "C001", "footprint": square, "mesh": None, "solids": [{"type": "extrusion", "z_min": 3.42, "z_max": 3.5}], "z_min": 3.42, "z_max": 3.5}
+    unknown = {"id": "C002", "footprint": square, "mesh": None, "z_min": None, "z_max": None}
+    rows = plan_rows(SimpleNamespace(units_per_metre=1.0, floor_z=1.0, ceiling_objects=[solids, unknown]))
+    assert set(rows) == {"C001"} and rows["C001"]["kind"] == "ceiling"
+    assert abs(rows["C001"]["bottom"] - 2.42) < 1e-9 and abs(rows["C001"]["top"] - 2.5) < 1e-9
