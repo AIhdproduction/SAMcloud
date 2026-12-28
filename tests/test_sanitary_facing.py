@@ -200,3 +200,22 @@ def test_real_v12_gaeste_wc_blocks_keep_facing_the_room(kind, point):
     entity, report = _run(_real_insert(kind, point, 180.4), _GAESTE_WALLS)
     assert _same_angle(entity["_facing_deg"], 270.4, 1.5) and report["sanitary_facing_flipped"] == 0
     assert _footprint(entity).distance(_GAESTE_WALLS) < 0.01
+
+
+def test_a_washbasin_measured_at_a_slanted_wall_stands_along_that_wall():
+    """Vanity 1.0 x 0.5 m along a wall at 60 deg in an otherwise rectangular room: long side on the wall, front into the room, not through a wall."""
+    from samcloud.ortho.vector.indoor import snap_insert_to_wall
+
+    along = np.array([math.cos(math.radians(60.0)), math.sin(math.radians(60.0))])
+    room_side = np.array([-along[1], along[0]])
+    start, end = np.array([2.0, 0.0]) * UPM, np.array([2.0, 0.0]) * UPM + along * 2.31 * UPM
+    outside = -room_side * 0.25 * UPM
+    walls = unary_union([Polygon([start, end, end + outside, start + outside]), _walls((-0.25, -0.25, 2.3, 0.0), (-0.25, 2.0, 3.4, 2.25), (-0.25, 0.0, 0.0, 2.0))])
+    centre = start + along * 1.2 * UPM + room_side * 0.27 * UPM
+    measured = {"point": centre.tolist(), "rotation": 57.0, "xscale": 0.98 * UPM, "yscale": 0.52 * UPM}
+    entity = snap_insert_to_wall(measured, "WASHBASIN", [LineString([start, end]), LineString([(0.0, 0.0), start])], UPM)
+    assert entity is not None
+    entity.setdefault("type", "insert")
+    entity, _report = _run(entity, walls)
+    assert _same_angle(entity["rotation"] % 180.0, 60.0) and _same_angle(entity["_facing_deg"], 150.0)
+    assert _footprint(entity).intersection(walls).area < 1e-3 * UPM
