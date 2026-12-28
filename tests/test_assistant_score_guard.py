@@ -280,7 +280,7 @@ def test_net_gain_does_not_keep_a_stored_door_deletion(tmp_path, monkeypatch):
 
     from samcloud.assistant.domains.indoor import IndoorDomain
 
-    monkeypatch.setattr("samcloud.assistant.visible_guard.check_indoor", lambda *_a: set())  # this test is about the score, not the scan points
+    monkeypatch.setattr("samcloud.assistant.visible_guard.check_indoor", lambda *_a, **_k: set())  # this test is about the score, not the scan points
     project = make_project(tmp_path, with_cloud=True)
     _use(monkeypatch, FakeProvider([call("delete_opening", target="O001", reason="suspected duplicate door"),
                                    verdict("O001"), verdict(), verdict(), verdict()]), DoorQuality())
@@ -524,3 +524,40 @@ def test_hard_vetoes_ignore_window_deleted_with_host_wall_but_veto_standalone_wi
     window_only.openings = [opening for opening in window_only.openings if opening.id != "O002"]
     vetoes = guard._hard_vetoes({"O002"}, before, window_only)
     assert "O002" in vetoes and "window coverage fell" in vetoes["O002"]
+
+
+def test_hard_vetoes_keep_glass_front_with_window_points_and_allow_empty_glazed_wall(tmp_path: Path) -> None:
+    import numpy as np
+
+    from assistant_synthetic import CEILING_Z, FLOOR_Z
+    from samcloud.assistant.pointcloud import ProjectCloud
+
+    project = make_project(tmp_path, with_cloud=False)
+    domain = IndoorDomain(project, LEVEL_ID)
+    before = make_plan()
+    before.openings[1].sill_m = 0.0
+    before.openings[1].head_m = 2.3
+    before.openings[0].glazed = True
+
+    xs = np.linspace(1.5, 2.5, 10)
+    zs = FLOOR_Z + np.linspace(1.0, 2.0, 5)
+    pts = np.array([[x, 0.0, z] for x in xs for z in zs], dtype=float)
+    cls = np.full(len(pts), 6, dtype=np.uint8)
+    cloud = ProjectCloud(pts, cls, units_per_metre=1.0, floor_z=FLOOR_Z, ceiling_z=CEILING_Z)
+
+    guard = score_guard.ScoreGuard(
+        project=project, scope=LEVEL_ID, kind="indoor", domain=domain,
+        score=lambda _model: None, log=lambda _line: None,
+    )
+    guard._cloud = cloud
+
+    glass_front = copy.deepcopy(before)
+    glass_front.walls = [wall for wall in glass_front.walls if wall.id != "W001"]
+    glass_front.openings = [opening for opening in glass_front.openings if opening.id != "O002"]
+    vetoes = guard._hard_vetoes({"W001", "O002"}, before, glass_front)
+    assert {"W001", "O002"} <= set(vetoes) and "window coverage fell" in vetoes["W001"]
+
+    empty_wall = copy.deepcopy(before)
+    empty_wall.walls = [wall for wall in empty_wall.walls if wall.id != "W005"]
+    empty_wall.openings = [opening for opening in empty_wall.openings if opening.id != "O001"]
+    assert guard._hard_vetoes({"W005", "O001"}, before, empty_wall) == {}

@@ -387,7 +387,7 @@ def test_an_element_a_kept_edit_still_changes_is_not_reported_as_taken_back(tmp_
     first.apply(EditOp("move_furniture", "F001", {"dx_m": 0.2, "dy_m": 0.0}))
     undone = history.accept_with_report(first, prompt="a", provider="f", model="m", source="ai_review").edit_id
     history.undo(undone)
-    monkeypatch.setattr("samcloud.assistant.visible_guard.check_indoor", lambda *_a: set())  # this test is about the report, not the scan points
+    monkeypatch.setattr("samcloud.assistant.visible_guard.check_indoor", lambda *_a, **_k: set())  # this test is about the report, not the scan points
     second = domain.new_proposal(domain.load_base())
     second.apply(EditOp("delete_furniture", "F001", {}))
     kept = history.accept_with_report(second, prompt="b", provider="f", model="m", source="ai_review").edit_id

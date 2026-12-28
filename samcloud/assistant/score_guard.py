@@ -87,7 +87,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from samcloud.assistant.visible_guard import WINDOW_COVERAGE_TOLERANCE_M, window_losses
+from samcloud.assistant.visible_guard import WINDOW_COVERAGE_TOLERANCE_M, window_gone_with_wall, window_losses
 
 LOGGER = logging.getLogger(__name__)
 
@@ -840,17 +840,10 @@ class ScoreGuard:
             return vetoes
         upm = float(getattr(after, "units_per_metre", 1.0) or 1.0)
         if before is not None and hasattr(before, "openings"):
-            before_wall_ids = {wall.id for wall in getattr(before, "walls", ())}
-            after_wall_ids = {wall.id for wall in getattr(after, "walls", ())}
-            after_opening_ids = {item.id for item in getattr(after, "openings", ())}
             only_openings = {
                 item.id
                 for item in before.openings
-                if not (
-                    item.host_wall_id in before_wall_ids
-                    and item.host_wall_id not in after_wall_ids
-                    and item.id not in after_opening_ids
-                )
+                if not window_gone_with_wall(before, after, item, self._cloud)
             }
             losses = window_losses(before, after, self._cloud, only=only_openings)
             lost = sum(losses.values())

@@ -89,6 +89,107 @@ def test_an_automatic_deletion_of_a_phantom_still_applies_after_a_new_computatio
     assert len(domain.load_base().furniture) == 1
 
 
+def test_a_measured_step_stands_when_hardly_more_is_lost_and_falls_when_much_more_is() -> None:
+    from shapely.geometry import box
+
+    from samcloud.assistant.visible_guard import _place_of, _settled
+
+    volume = (box(0.0, 0.0, 1.0, 0.5), 0.0, 2.0)
+    entry = {"kind": "furniture", **_place_of(volume), "left": 0.52, "cover": 0.24}
+    assert _settled([entry], "furniture", volume, {"left": 0.53, "cover": 0.28}) is entry
+    assert _settled([entry], "furniture", volume, {"left": 0.75, "cover": 0.28}) is None  # what explained the points is gone
+    assert _settled([entry], "wall", volume, {"left": 0.5, "cover": 0.24}) is None
+    aside = (box(0.2, 0.0, 1.2, 0.5), 0.0, 2.0)
+    assert _settled([entry], "furniture", aside, {"left": 0.5, "cover": 0.24}) is None  # another object
+
+
+def test_an_automatic_edit_keeps_what_was_measured_and_an_older_one_gets_it_from_its_own_plan(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    edit_id = _store(domain, EditOp("delete_furniture", "F002", {}))
+    history = _history(domain)
+    stored = history.edit(edit_id)["measured"]
+    assert set(stored) <= {"0"}
+    del history.edit(edit_id)["measured"]
+    history._write()
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).applied == [edit_id]
+    assert _history(domain).edit(edit_id)["measured"] == stored
+
+
+@pytest.mark.parametrize("left, stale", [(False, False), (True, True)])
+def test_a_deletion_is_fulfilled_when_the_new_computation_no_longer_makes_the_element(tmp_path: Path, left: bool, stale: bool) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    edit_id = _store(domain, EditOp("delete_furniture", "F002", {}))
+    fresh = renumbered_recompute(plan)
+    ghost = next(item for item in fresh.furniture if min(point[0] for point in item.footprint) > 5.0)
+    if left:  # something of another size stands there
+        ghost.footprint = [[6.4, 3.4], [6.8, 3.4], [6.8, 3.8], [6.4, 3.8]]
+    else:
+        fresh.furniture.remove(ghost)
+    save_plan_model(fresh, domain.plan_path.parent)
+    report = ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert [item["id"] for item in report.stale] == ([edit_id] if stale else []) and report.applied == ([] if stale else [edit_id])
+    assert len(domain.load_base().furniture) == (2 if left else 1)
+
+
+def test_a_moved_piece_ends_at_the_same_place_when_the_new_computation_put_it_elsewhere(tmp_path: Path) -> None:
+    domain, plan = _with_ghost(tmp_path)
+    edit_id = _store(domain, EditOp("move_furniture", "F002", {"dx_m": 0.3, "dy_m": 0.0}), source=None)
+    fresh = copy.deepcopy(plan)
+    fresh.furniture[1].footprint = [[x - 0.1, y + 0.1] for x, y in fresh.furniture[1].footprint]
+    save_plan_model(fresh, domain.plan_path.parent)
+    assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).applied == [edit_id]
+    assert np.allclose(np.mean(domain.load_base().furniture[1].footprint, axis=0), (6.9, 3.6), atol=1e-3)
+
+
+def test_steps_on_one_piece_are_judged_by_their_end_not_by_the_way_there(tmp_path: Path) -> None:
+    domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)
+    plan = domain.load_base()
+    ops = [EditOp("move_furniture", "F001", {"dx_m": 1.5, "dy_m": 0.0}), EditOp("move_furniture", "F001", {"dx_m": -1.45, "dy_m": 0.0})]
+    history = _history(domain)
+    for steps, good in ((ops, True), (ops[:1], False)):
+        record = {"id": "E1", "source": "ai_review", "ops": [op.to_dict() for op in steps], "changes": [], "status": "active",
+                  "signatures": {"F001": Proposal(plan).apply(steps[0]) and _signature(plan, "F001")}}
+        if good:
+            after = history._reapply_parts(plan, record, cloud=None, start=plan)
+            assert np.allclose(np.mean(after.furniture[0].footprint, axis=0), np.mean(plan.furniture[0].footprint, axis=0) + (0.05, 0.0))
+        else:
+            with pytest.raises(EditError, match="visible in the scan"):
+                history._reapply_parts(plan, record, cloud=None, start=plan)
+
+
+def _signature(plan: Any, element_id: str) -> dict[str, Any]:
+    from samcloud.assistant.edits import signature_of
+
+    return signature_of(plan, element_id)
+
+
+def test_a_wall_stored_by_its_id_alone_is_found_by_the_change_the_edit_stored() -> None:
+    from samcloud.assistant.history import _signature_before
+
+    record = {"changes": [{"element_id": "W009", "kind": "wall", "before": {"centreline": [[0.0, 0.0], [3.0, 4.0]], "thickness_m": 0.2}},
+                          {"element_id": "W009", "kind": "wall", "before": {"centreline": [[1.0, 0.0], [3.0, 4.0]], "thickness_m": 0.2}}]}
+    assert _signature_before(record, "W009") == {"kind": "wall", "p0": [0.0, 0.0], "p1": [3.0, 4.0], "thickness_m": 0.2, "length_m": 5.0}
+    assert _signature_before(record, "W010") is None
+
+
+@pytest.mark.parametrize("loose", [True, False])
+def test_a_deletion_from_before_the_exception_for_loose_things_gets_it_only_when_the_points_confirm_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loose: bool) -> None:
+    from samcloud.assistant import visible_guard
+
+    domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)
+    plan = domain.load_base()
+    edit_id = _store(domain, DELETE, source=None, guarded=False)  # stored before anything was measured
+    history = _history(domain)
+    history.edit(edit_id)["source"] = "ai_review"
+    history._write()
+    monkeypatch.setattr(visible_guard, "_movable", lambda _counts: loose)
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    report = ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert (report.applied == [edit_id]) is loose and (domain.load_base().furniture == []) is loose
+    assert _history(domain).edit(edit_id)["ops"][0]["params"].get("because") == ("person_or_movable" if loose else None)
+
+
 def test_only_the_refused_part_of_a_larger_edit_is_left_out_and_reported(tmp_path: Path) -> None:
     from samcloud.dxf.assistant_hooks import stale_edits
 
@@ -511,3 +612,26 @@ def test_the_wall_guard_moves_only_what_keeps_its_points(tmp_path: Path, scan: s
     ops = [{"op": "move_furniture", "target": item.id, "params": {"dx_m": 0.0, "dy_m": 0.1 if scan == "fits" else 0.4}}]
     good, left = _still_backed(plan, ops, None if scan is None else _cloud(points))
     assert bool(good) is moved and [row["id"] for row in left] == ([] if moved else [item.id])
+
+
+def test_of_two_pieces_that_fit_alike_the_one_of_the_same_scanned_object_is_meant() -> None:
+    from samcloud.assistant.edits import EditError, resolve_signature, signature_of
+
+    plan = make_plan()
+    first = plan.furniture[0]
+    first.instance_id = 7
+    signature = signature_of(plan, first.id)
+    assert signature["instance_id"] == 7
+
+    def beside(shift: float, name: str, instance: int):
+        piece = copy.deepcopy(first)
+        piece.id, piece.instance_id, piece.footprint = name, instance, [[x + shift, y] for x, y in first.footprint]
+        return piece
+
+    plan.furniture = [beside(0.05, "F101", 3), beside(-0.05, "F102", 7)]
+    assert resolve_signature(plan, signature, first.id, strict=True) == "F102"
+    plan.furniture[1].instance_id = 9
+    with pytest.raises(EditError):
+        resolve_signature(plan, signature, first.id, strict=True)
+    plan.furniture = [beside(4.0, "F103", 7)]  # the number alone finds nothing
+    assert resolve_signature(plan, signature, first.id, strict=True) is None

@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from itertools import combinations
 import logging
+import math
 from typing import Any
 
+import numpy as np
 from shapely import affinity
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
@@ -29,15 +31,20 @@ def _parts(geometry: Any) -> list[Polygon]:
     return [part for part in getattr(geometry, "geoms", [geometry]) if isinstance(part, Polygon) and not part.is_empty]
 
 
-def _solid(plan: Any) -> list[Polygon]:
-    """Footprints of the walls and openings (local units)."""
+def _walls_and_openings(plan: Any) -> tuple[list[Any], list[Any]]:
+    """Footprints of the walls and those of the openings (local units)."""
     from samcloud.assistant.edits import wall_band
     from samcloud.assistant.visible_guard import _indoor_volume, _safe
 
     upm = float(plan.units_per_metre or 1.0)
     bands = [band for wall in plan.walls if (band := _safe(wall_band, wall, upm)) is not None]
     volumes = [volume for opening in plan.openings if (volume := _safe(_indoor_volume, plan, "opening", opening)) is not None]
-    return bands + [affinity.scale(volume[0], upm, upm, origin=(0, 0)) for volume in volumes]
+    return bands, [affinity.scale(volume[0], upm, upm, origin=(0, 0)) for volume in volumes]
+
+
+def _solid(plan: Any) -> list[Polygon]:
+    bands, volumes = _walls_and_openings(plan)
+    return bands + volumes
 
 
 def _rooms(plan: Any) -> dict[str, Polygon]:
@@ -77,6 +84,61 @@ def _part_rooms(plan: Any, rooms: dict[str, Polygon], fixed: set[str]) -> None:
                 break
 
 
+def _rooms_end_at_walls(plan: Any, base: Any, rooms: dict[str, Polygon], fixed: set[str]) -> None:
+    """An outline stored around a wall that a new computation placed elsewhere runs through that wall: it ends at the wall again.
+
+    Outlines the user drew (``fixed``) and those the automatic plan has itself stay."""
+    from samcloud.assistant.edits_full import _set_room_geometry
+
+    upm = float(plan.units_per_metre or 1.0)
+    scale = upm / float(base.units_per_metre or 1.0)
+    automatic = [affinity.scale(polygon, scale, scale, origin=(0, 0)) for polygon in _rooms(base).values()]
+    bands, volumes = _walls_and_openings(plan)
+    walls = unary_union(bands).difference(unary_union(volumes)) if volumes else unary_union(bands)
+    for key, polygon in list(rooms.items()):
+        if key in fixed or any(polygon.symmetric_difference(other).area <= 0.01 * polygon.area for other in automatic):
+            continue
+        inside = max(_parts(polygon.difference(walls)), key=lambda part: part.area, default=None)
+        if inside is None or inside.area < 0.5 * polygon.area:
+            continue
+        deep = polygon.difference(inside).buffer(-CLOSE_M / 2.0 * upm, join_style=2)
+        if deep.area < MIN_AREA_M2 * upm * upm:
+            continue
+        cut = max(_parts(polygon.difference(deep.buffer(CLOSE_M / 2.0 * upm * 1.02, join_style=2))), key=lambda part: part.area)
+        rooms[key] = cut
+        _set_room_geometry(plan, next(room for room in plan.rooms if room.id == key), cut)
+        LOGGER.info("room %s ends at the wall again: %.2f m2 lay in or behind a wall", key, (polygon.area - cut.area) / (upm * upm))
+
+
+def drop_covered_walls(plan: Any, base: Any, share: float = 0.8, angle_deg: float = 5.0) -> list[str]:
+    """Take away the automatic wall pieces an edit drew a longer wall over: one wall is there, not two.
+
+    Only a piece that still stands as computed, holds no opening and lies inside one wall that an edit made or changed."""
+    from samcloud.assistant.edits import wall_band
+
+    upm = float(plan.units_per_metre or 1.0)
+    first = {wall.id: (wall.centreline, wall.thickness_m) for wall in base.walls}
+    hosts = {opening.host_wall_id for opening in plan.openings}
+
+    def direction(wall: Any) -> np.ndarray:
+        line = np.asarray(wall.centreline, dtype=float)
+        return (line[-1] - line[0]) / max(float(np.linalg.norm(line[-1] - line[0])), 1e-12)
+
+    changed = [wall for wall in plan.walls if first.get(wall.id) != (wall.centreline, wall.thickness_m)]
+    gone = []
+    for wall in list(plan.walls):
+        if wall in changed or wall.id in hosts:
+            continue
+        band = wall_band(wall, upm)
+        for other in changed:
+            if (abs(float(direction(wall) @ direction(other))) >= math.cos(math.radians(angle_deg))
+                    and band.intersection(wall_band(other, upm)).area >= share * band.area):
+                plan.walls.remove(wall)
+                gone.append(str(wall.id))
+                break
+    return gone
+
+
 def close_room_gaps(plan: Any, base: Any, keep: list[Polygon] | None = None) -> list[tuple[str, float]]:
     """Extend the rooms of ``plan`` (in place) over the places an edit or a new computation left free; [(room id, m2)].
 
@@ -89,6 +151,7 @@ def close_room_gaps(plan: Any, base: Any, keep: list[Polygon] | None = None) -> 
     drawn = [affinity.scale(outline, upm, upm, origin=(0, 0)) for outline in keep or []]
     fixed = {key for key, polygon in rooms.items()
              if any(polygon.intersection(outline).area >= 0.95 * polygon.union(outline).area for outline in drawn)}
+    _rooms_end_at_walls(plan, base, rooms, fixed)
     _part_rooms(plan, rooms, fixed)
     gaps = room_gaps(plan)
     if not gaps:

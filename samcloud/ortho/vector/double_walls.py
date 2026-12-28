@@ -456,6 +456,7 @@ def build_double_walls(
     upm = max(float(units_per_metre), 1e-9)
     room_list = [polygon for polygon in rooms if isinstance(polygon, Polygon) and not polygon.is_empty]
     faces, passthrough = _collect_faces(entities, upm, settings.min_face_m)
+    assumed = [face for face in faces if face.entity.get("_source") == "ceiling" and face.length >= 1.0 * upm]
     if evidence is not None and evidence.scan is not None:
         roomish = np.asarray(free_floor, dtype=bool) | (_room_label_raster(room_list, grid) > 0)
         return _build_scan_walls(evidence.scan, passthrough, list(openings), roomish, grid, upm, settings, close_spans)
@@ -528,6 +529,17 @@ def build_double_walls(
             stats["double_wall_exterior_thickness_m"] = round(exterior_value / upm, 3)
             stats["double_wall_exterior_source"] = "window-reveal"
     _assign_thickness(runs, faces, samples, groups, interior_clusters, exterior_value, upm, settings, None if learn_stats.get("double_wall_thickness_prior") else pairs)
+    for run in runs:
+        body = next((face.entity.get("_lintel_body") for face in faces if face.index == run.face), None)
+        if body and run.thickness > 0.0:
+            face = next(face for face in faces if face.index == run.face)
+            if float(np.dot(face.solid_normal, body[1:])) > 0.9:
+                near, far = _lintel_sides(run, face, float(body[0]), evidence, upm)
+                if sum(other.face == face.index for other in runs) == 1:
+                    face.start, face.end = face.start + near * face.solid_normal, face.end + near * face.solid_normal
+                    run.thickness = far - near
+                else:
+                    run.thickness = far
     if reveal_value is not None:
         for run in runs:
             if run.evidence == "exterior":
@@ -536,7 +548,16 @@ def build_double_walls(
         stats["double_wall_depth_thickness_runs"] = _depth_thickness(runs, faces, depth_points, upm, settings, evidence)
     stats["double_wall_flush_runs"] = _flush_collinear_runs(runs, faces, upm, settings)
     if settings.room_edge_walls:
+        # A piece assumed from the ceiling that stood free and was given up does not come back as the edge of the same ceiling.
+        given_up = [face for face in assumed if not any(_same_edge(face, other, upm) for other in faces)]
         added = _room_edge_runs(faces, runs, room_list, roomish, valid_mask, openings, grid, upm, settings, exterior_value, [item for item in builtins if isinstance(item, Polygon) and not item.is_empty], vertical=_vertical_support(evidence) if settings.room_edge_vertical_evidence else None)
+        by_index = {face.index: face for face in faces}
+        again = [run for run in added if any(_same_edge(by_index[run.face], other, upm) for other in given_up)]
+        for run in again:
+            added.remove(run)
+            if run in runs:
+                runs.remove(run)
+        stats["double_wall_room_edge_given_up"] = len(again)
         stats["double_wall_room_edge_pieces"] = len(added)
         stats["double_wall_room_edge_m"] = float(sum(run.end - run.start for run in added) / upm)
     if settings.glazed_partitions and evidence is not None and evidence.all_bits is not None:
@@ -554,6 +575,7 @@ def build_double_walls(
         stats["cabinet_back_extensions"] = recovered
         stats["cabinet_fronts_replaced"] = len(units)
         unit_shapes.extend(units)
+    stats["double_wall_unseen_cores_filled"] = _fill_unseen_cores(runs, faces, valid_mask, grid, upm)
     if settings.leaf_walls:
         stats["double_wall_leaf_runs_dropped"] = _drop_leaf_runs(runs, faces, openings, upm, settings)
     spans = list(close_spans)
@@ -570,6 +592,8 @@ def build_double_walls(
     if close_stats:
         stats["double_wall_spans_closed"] = close_stats
     if settings.refined_openings:
+        stats["double_wall_swallowed_runs"] = _drop_swallowed_runs(runs, faces, openings)
+        stats["double_wall_short_pieces_aligned"] = _align_short_pieces(runs, faces, upm)
         stats["double_wall_window_walls"] = _own_walls_of_windows(runs, faces, openings, exterior_value, roomish, grid, upm)
     if evidence is not None and settings.door_detect and not settings.refined_openings:
         openings, rejected = _reject_solid_doors(openings, runs, faces, evidence, grid, upm)
@@ -598,6 +622,8 @@ def build_double_walls(
             stats["double_wall_measured_bands"] = apply_measured_bands(runs, faces, evidence.two_faced, upm, settings, doorways, openings)
     if evidence is not None and settings.lintel_band:
         stats["double_wall_lintel_bands"] = apply_lintel_bands(runs, faces, openings, evidence.wall_points, evidence.storey_height, upm, settings)
+    if settings.refined_openings:
+        stats["double_wall_glazed_facades"] = _glazed_facades(runs, faces, openings, upm)
     stats["double_wall_jamb_runs_aligned"] = flush_interrupted_runs(runs, faces, openings, upm, settings)
 
     return _double_wall_result(
@@ -3514,7 +3540,8 @@ def _cabinet_wall_runs(
     kept: list[WallRun] = []
     for run in runs:
         face = face_of.get(run.face)
-        if face is None or run.thickness <= 0.0 or run.end - run.start < 0.3 * upm:
+        # a wall seen at its foot under the cabinet is no cabinet front
+        if face is None or run.thickness <= 0.0 or run.end - run.start < 0.3 * upm or face.entity.get("_seen_at_foot"):
             kept.append(run)
             continue
         along = np.arange(run.start, run.end + 1e-9, 0.04 * upm)
@@ -3539,7 +3566,7 @@ def _cabinet_wall_runs(
     final: list[WallRun] = []
     for run in kept:
         face = face_of.get(run.face)
-        if face is None or run.thickness <= 0.0 or run.evidence == "room-edge" or run.end - run.start < settings.cabinet_stretch_min_m * upm:
+        if face is None or run.thickness <= 0.0 or run.evidence == "room-edge" or run.end - run.start < settings.cabinet_stretch_min_m * upm or face.entity.get("_seen_at_foot"):
             final.append(run)
             continue
         along = np.arange(run.start, run.end + 1e-9, step)
@@ -4043,6 +4070,154 @@ def _assign_thickness(runs: list[WallRun], faces: list[_Face], samples: list[_Sa
 def _axis_of(opening: Any) -> np.ndarray:
     angle = float(getattr(opening, "axis_angle", 0.0))
     return np.asarray((math.cos(angle), math.sin(angle)))
+
+
+def _glazed_facades(runs: list[WallRun], faces: list[_Face], openings: list[Any], upm: float, min_thickness_m: float = 0.30) -> int:
+    """A wall measured on both sides, as thick as a facade and with a window in it, is one: a glazed loggia was put before it."""
+    face_of = {face.index: face for face in faces}
+    found = 0
+    for run in runs:
+        body = face_of[run.face].entity.get("_lintel_body")
+        if not body or run.kind == "exterior" or float(body[0]) < min_thickness_m * upm:
+            continue
+        band = _band(face_of[run.face], run.start, run.end, run.thickness)
+        if any(str(getattr(item, "kind", "")).upper() == "WINDOW" and band.distance(Point(tuple(np.asarray(item.center, dtype=float)[:2]))) <= 0.02 * upm
+               for item in openings):
+            run.kind = "exterior"
+            found += 1
+    return found
+
+
+def _align_short_pieces(runs: list[WallRun], faces: list[_Face], upm: float, length_m: float = 0.6, gap_m: float = 1.5, angle_deg: float = 6.0, aside_m: float = 0.04) -> int:
+    """A short piece beside a door takes the line of the longer wall it continues: over so little length the direction is noise.
+
+    Both its ends have to lie on that line within ``aside_m``."""
+    face_of = {face.index: face for face in faces}
+    turned = 0
+    for run in runs:
+        face = face_of[run.face]
+        length = run.end - run.start
+        if run.thickness <= 0.0 or not 0.0 < length < length_m * upm:
+            continue
+        ends = np.asarray([face.point(run.start), face.point(run.end)])
+        best: tuple[float, _Face] | None = None
+        for other in runs:
+            line = face_of[other.face]
+            if (other is run or other.thickness <= 0.0 or other.end - other.start < 1.25 * length or _parallel(line.direction, face.direction, 0.5)
+                    or not _parallel(line.direction, face.direction, angle_deg) or float(np.dot(line.solid_normal, face.solid_normal)) < 0.9):
+                continue
+            along, across = (ends - line.start) @ line.direction, (ends - line.start) @ line.solid_normal
+            gap = max(other.start - along.max(), along.min() - other.end, 0.0)
+            if np.abs(across).max() <= aside_m * upm and gap <= gap_m * upm and (best is None or gap < best[0]):
+                best = gap, line
+        if best is None or sum(other.face == run.face for other in runs) > 1:
+            continue
+        line = best[1]
+        on_line = [line.start + line.direction * float((end - line.start) @ line.direction) for end in ends]
+        side = face.solid_normal.copy()
+        face.start, face.end = on_line
+        if float(np.dot(face.solid_normal, side)) < 0.0:
+            face.side = -face.side
+        run.start, run.end = 0.0, face.length
+        turned += 1
+    return turned
+
+
+def _lintel_sides(run: WallRun, face: _Face, thickness: float, evidence: WallEvidence | None, upm: float, reach_m: float = 0.10, share: float = 0.6) -> tuple[float, float]:
+    """Where the points show the two sides of a lintel: depth of the near and of the far side below ``face``.
+
+    The face and ``thickness`` come from two lines on the raster, each up to a few cells outside the points.  They stay unless at
+    least ``share`` of the 10 cm stations show both sides."""
+    as_drawn = (0.0, thickness)
+    points = None if evidence is None else evidence.wall_points
+    if points is None or not len(points) or run.end - run.start < 0.5 * upm or thickness < 2.0 * reach_m * upm:
+        return as_drawn
+    height = evidence.storey_height
+    points = np.asarray(points, dtype=float)
+    points = points[(points[:, 2] >= 0.85 * height) & (points[:, 2] <= 0.97 * height)][:, :2] - face.start
+    along, depth = points @ face.direction, points @ face.solid_normal
+    inside = (along >= run.start) & (along < run.end)
+    sides = []
+    for side in as_drawn:
+        near = inside & (np.abs(depth - side) <= reach_m * upm)
+        stations = ((along[near] - run.start) / (0.10 * upm)).astype(int)
+        found = []
+        for station in np.unique(stations):
+            values = depth[near][stations == station]
+            if len(values) < 5:
+                continue
+            counts, edges = np.histogram(values, bins=side + np.linspace(-reach_m, reach_m, 11) * upm)
+            peak = (edges[counts.argmax()] + edges[counts.argmax() + 1]) / 2.0
+            found.append(float(np.median(values[np.abs(values - peak) <= 0.03 * upm])))
+        if len(found) < share * (run.end - run.start) / (0.10 * upm):
+            return as_drawn
+        sides.append(float(np.median(found)))
+    return (sides[0], sides[1]) if sides[1] - sides[0] > 0.05 * upm else as_drawn
+
+
+def _drop_swallowed_runs(runs: list[WallRun], faces: list[_Face], openings: list[Any]) -> int:
+    """A wall piece that lies for the most part inside a longer one of the same direction is that wall seen twice.
+
+    One that holds an opening stays."""
+    face_of = {face.index: face for face in faces}
+    bands = [(run, _band(face_of[run.face], run.start, run.end, run.thickness)) for run in runs if run.thickness > 0.0 and run.end > run.start]
+    centres = [Point(tuple(np.asarray(opening.center, dtype=float)[:2])) for opening in openings]
+    dropped = 0
+    for run, band in sorted(bands, key=lambda item: item[0].end - item[0].start):
+        if any(band.distance(centre) <= 0.02 for centre in centres):
+            continue
+        for other, whole in bands:
+            if (other is run or other not in runs or other.end - other.start <= run.end - run.start
+                    or not _parallel(face_of[other.face].direction, face_of[run.face].direction, 5.0)):
+                continue
+            stub = run.end - run.start < 0.5 * run.thickness  # the edge of a door reveal read as a wall
+            if band.intersection(whole).area >= (0.3 if stub else 0.6) * band.area:
+                runs.remove(run)
+                dropped += 1
+                break
+    return dropped
+
+
+def _same_edge(face: _Face, other: _Face, upm: float) -> bool:
+    if not _parallel(face.direction, other.direction, 5.0):
+        return False
+    ends = sorted(float(np.dot(point - face.start, face.direction)) for point in (other.start, other.end))
+    apart = abs(float(np.dot((other.start + other.end) / 2.0 - face.start, face.normal)))
+    return apart <= 0.5 * upm and min(ends[1], face.length) - max(ends[0], 0.0) >= 0.6 * face.length
+
+
+def _fill_unseen_cores(runs: list[WallRun], faces: list[_Face], valid: np.ndarray, grid: RasterGrid, upm: float, max_gap_m: float = 0.35, angle_deg: float = 4.0) -> int:
+    """Two walls back to back with a narrow strip nobody saw between them are one wall core.
+
+    The thickness of both is assumed (their backs were never measured), so the strip is no cavity: both grow to its middle.  A strip
+    with points in it (a shaft, a niche) stays as it is."""
+    by_index = {face.index: face for face in faces}
+    grow: dict[int, float] = {}
+    for at, first in enumerate(runs):
+        for second in runs[at + 1:]:
+            a, b = by_index[first.face], by_index[second.face]
+            if "room-edge" in (first.evidence, second.evidence) or min(first.thickness, second.thickness) <= 0.0 or not a.side or not b.side or not _parallel(a.direction, b.direction, angle_deg):
+                continue
+            if float(np.dot(a.normal * a.side, b.normal * b.side)) > 0.0:
+                continue
+            ends = sorted(float(np.dot(b.point(value) - a.start, a.direction)) for value in (second.start, second.end))
+            low, high = max(first.start, ends[0]), min(first.end, ends[1])
+            if high - low < 0.8 * upm:
+                continue
+            solid = a.normal * a.side
+            offset = a.point((low + high) / 2.0, 0.0)
+            other = float(np.dot(b.point(float(np.dot(offset - b.start, b.direction)), second.thickness) - offset, solid))
+            gap = other - first.thickness
+            if not 0.005 * upm < gap <= max_gap_m * upm:
+                continue
+            strip = np.vstack([[a.point(t, first.thickness + share * gap) for t in np.arange(low, high, 0.05 * upm)] for share in (0.2, 0.5, 0.8)])
+            if float(_lookup(valid, grid, strip).mean()) > 0.4:
+                continue
+            for index in (at, runs.index(second)):
+                grow[index] = max(grow.get(index, 0.0), gap / 2.0 + 0.001 * upm)
+    for index, more in grow.items():
+        runs[index].thickness += more
+    return len(grow)
 
 
 def _band(face: _Face, start: float, end: float, thickness: float) -> Polygon:

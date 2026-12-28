@@ -339,8 +339,9 @@ def signature_of(plan: BuildingPlan, element_id: str) -> dict[str, Any] | None:
         if polygon is None:
             return {"kind": kind, "label": element.label, "center": None, "size_m": [0.0, 0.0]}
         long_side, short_side, _angle = _rect_size(polygon)
+        instance = {} if element.instance_id is None else {"instance_id": element.instance_id}
         return {"kind": kind, "label": element.label, "semantic_label": element.semantic_label,
-                "center": [_r(polygon.centroid.x / upm), _r(polygon.centroid.y / upm)], "size_m": [_r(long_side / upm), _r(short_side / upm)]}
+                "center": [_r(polygon.centroid.x / upm), _r(polygon.centroid.y / upm)], "size_m": [_r(long_side / upm), _r(short_side / upm)], **instance}
     if kind == "room":
         polygon = _room_polygon(element)
         centre = polygon.centroid if polygon is not None else Point(element.label_point)
@@ -484,6 +485,10 @@ def resolve_signature(plan: BuildingPlan, sig: dict[str, Any] | None, preferred_
         return str(preferred_id)
     chosen_score, chosen = scored[0]
     rivals = [element_id for score, element_id in scored[1:] if score - chosen_score < SIGNATURE_AMBIGUITY_MARGIN_M]
+    if rivals and sig.get("instance_id") is not None:  # of several that fit, the one made of the same scanned object
+        same = [element_id for _score, element_id in scored if getattr(find_element(plan, element_id)[1], "instance_id", None) == sig["instance_id"]]
+        if len(same) == 1:
+            return same[0]
     if rivals:
         raise EditError(
             f"{kind} {preferred_id or ''} matches {chosen} and {rivals[0]} equally well; it cannot be found again safely.".replace("  ", " "),
@@ -1700,6 +1705,10 @@ class Proposal:
         self.created: list[str] = []  # ids this proposal added
         self.visible_cloud: Any = None  # automatic edits: () -> cloud, taking scanned elements away is refused (visible_guard)
         self.visible_start: Any = None  # ... measured against the model the automatic run started from
+        self.visible_passed: dict[int, list[dict[str, Any]]] = {}  # op index -> what the check measured and accepted
+        self.visible_settled: list[dict[str, Any]] = []  # ... when the next op was accepted (a stored edit applied again)
+        self.visible_wait = False  # the next op is followed by another one on the same element: its end is judged, not the way
+        self._visible_since: dict[str, BuildingPlan] = {}  # ... element -> the plan before the first of them
         self.visible_links: dict[int, set[str]] = {}  # op index -> the elements that op was only allowed for
         self.user_place: dict[str, Any] | None = None  # the user's marking of the running add_* call (tools.dispatch)
         self.confirm_reasons: list[str] = []  # why needs_confirmation() is True beyond removals / count
@@ -1735,11 +1744,16 @@ class Proposal:
             if recut:
                 _recut_rooms_after_wall_edit(ctx, self.plan, changes)
                 ctx.resolved["_recut_rooms"] = True
-        if self.visible_cloud is not None:  # also for ops applied again: without their replacement they may take too much
+        waits = self.visible_wait and replay and bool(op.target) and not any(change.change == "removed" for change in changes)
+        if self.visible_cloud is not None and waits:
+            self._visible_since.setdefault(str(op.target), self.plan)
+        elif self.visible_cloud is not None:  # also for ops applied again: without their replacement they may take too much
             from samcloud.assistant.visible_guard import check_indoor
 
-            self.visible_links[len(self.ops)] = check_indoor(self.plan, work, changes, op.params, self.visible_cloud(),
-                                                             self.visible_start or self.base)
+            passed: list[dict[str, Any]] = []
+            self.visible_links[len(self.ops)] = check_indoor(self._visible_since.pop(str(op.target), self.plan), work, changes, op.params, self.visible_cloud(),
+                                                             self.visible_start or self.base, settled=self.visible_settled, passed=passed)
+            self.visible_passed[len(self.ops)] = passed
         if not replay and op.op in OPENING_PLACE_OPS:  # a stored edit replays as it was accepted
             _check_new_opening_conflicts(self.plan, work, changes)
         if replay and op.op == "set_furniture_class":

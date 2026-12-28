@@ -149,3 +149,37 @@ def test_the_other_walls_of_an_alignment_are_stored_to_be_found_again() -> None:
     proposal = Proposal(plan)
     proposal.apply(EditOp("align_walls_to_line", "W008", {"others": ["W009"], "line": [[0.5, 3.1], [3.5, 3.1]], "face": "a"}))
     assert set(proposal.signatures) == {"W008", "W009"}
+
+
+def test_an_outline_stored_around_a_wall_that_moved_ends_at_that_wall() -> None:
+    base = make_plan()
+    base.walls.append(PlanWall("W009", [[0.15, 1.5], [3.9, 2.5]], 0.2, "interior", "points"))
+    south = Polygon([(0.15, 0.15), (3.9, 0.15), (3.9, 2.4), (0.15, 1.4)])
+    _outline(base, "R001", south)
+    edited = copy.deepcopy(base)
+    stored = south.union(box(0.15, 1.0, 1.2, 2.6))
+    _outline(edited, "R001", stored)
+    close_room_gaps(edited, base, [stored])
+    assert _shape(edited, "R001").equals(stored)  # drawn by the user
+    close_room_gaps(edited, base)
+    assert _shape(edited, "R001").symmetric_difference(south).area < 0.03
+
+
+def test_a_piece_an_edit_drew_a_longer_wall_over_is_there_once() -> None:
+    import copy
+
+    from assistant_synthetic import _wall, make_plan
+    from samcloud.assistant.room_gaps import drop_covered_walls
+
+    base = make_plan()
+    base.walls += [_wall("W020", (1.0, 2.0), (1.5, 2.0), 0.2, "interior"), _wall("W021", (1.5, 2.0), (2.0, 2.0), 0.2, "interior"),
+                   _wall("W022", (1.2, 1.9), (1.2, 2.1), 0.1, "interior")]
+    plan = copy.deepcopy(base)
+    assert drop_covered_walls(plan, base) == []
+    longer = next(wall for wall in plan.walls if wall.id == "W021")
+    longer.centreline = [[0.9, 2.0], [2.0, 2.0]]
+    held = copy.deepcopy(plan)
+    held.openings[0].host_wall_id = "W020"
+    assert drop_covered_walls(held, base) == []  # it holds an opening
+    assert drop_covered_walls(plan, base) == ["W020"]  # the crossing piece stays
+    assert {"W021", "W022"} <= {wall.id for wall in plan.walls}

@@ -403,11 +403,12 @@ class History:
         room the user drew keeps its outline."""
         if self.backend.kind != "indoor" or base is None:
             return plan
-        from samcloud.assistant.room_gaps import close_room_gaps
+        from samcloud.assistant.room_gaps import close_room_gaps, drop_covered_walls
 
         drawn = [(op.get("params") or {}).get("outline") for record in self.active_edits() if user_owned(record)
                  for op in record.get("ops") or [] if op.get("op") == "set_room_polygon"]
         plan = copy.deepcopy(plan)
+        drop_covered_walls(plan, base)
         close_room_gaps(plan, base, [Polygon(outline).buffer(0) for outline in drawn if outline and len(outline) >= 3])
         return plan
 
@@ -447,6 +448,7 @@ class History:
         # the pipeline rewrote plan_model.json: it is the new automatic base
         if base is not None and self.backend.kind == "indoor":
             self._remember_outlines(base)
+            self._remember_measurements(base)
         _atomic_write(self.base_path, self.plan_path.read_text(encoding="utf-8"))
         base = self.backend.load(self.base_path)
         plan, applied, stale = self._rebuild(base, cloud=cloud)
@@ -454,9 +456,56 @@ class History:
         LOGGER.info("assistant: re-applied %d edit(s), %d stale, level %s", len(applied), len(stale), self.level_id)
         return ReapplyReport(applied, stale, True)
 
+    def _remember_measurements(self, base: BuildingPlan) -> None:
+        """What the scan check measured when an automatic edit of an older version was applied, taken again on the plan it was
+        made on while that is still known (``measured``: op index -> :mod:`samcloud.assistant.visible_guard`).  A step the check
+        refuses there gets no measurement: it was never backed by the scan.  A deletion from before the exception for loose things
+        existed gets it when the points confirm it."""
+        records = self.active_edits()
+        if all(user_owned(record) or "measured" in record for record in records):
+            return
+        plan = start = copy.deepcopy(base)
+        for record in records:
+            trial = copy.deepcopy(record)
+            try:
+                if user_owned(record):
+                    plan = start = self._reapply_parts(plan, trial, cloud=None, start=None)
+                    continue
+                plan, before = self._reapply_parts(plan, trial, cloud=None, start=start), plan
+            except EditError:
+                before, trial["refused_ops"] = plan, [{"index": index, "code": VISIBLE_KEY} for index in range(len(record.get("ops") or []))]
+            if "measured" not in record and (loose := self._loose_things(before, record, trial["refused_ops"] if "refused_ops" in trial else [], start)):
+                for index in loose:
+                    record["ops"][index].setdefault("params", {})["because"] = "person_or_movable"
+                trial = copy.deepcopy(record)
+                plan = self._reapply_parts(before, trial, cloud=None, start=start)
+            record.setdefault("measured", trial.get("measured") or {})
+
+    def _loose_things(self, plan: BuildingPlan, record: dict[str, Any], refused: list[dict[str, Any]], start: BuildingPlan) -> list[int]:
+        """The refused deletions of furniture whose points are a person or loose things."""
+        ops = record.get("ops") or []
+        asked = [item["index"] for item in refused if item.get("code") == VISIBLE_KEY and ops[item["index"]].get("op") == "delete_furniture"
+                 and not (ops[item["index"]].get("params") or {}).get("because")]
+        found = []
+        for index in asked:
+            trial = {**copy.deepcopy(record), "ops": [copy.deepcopy(ops[index])]}
+            trial.pop("refused_ops", None)
+            trial["ops"][0].setdefault("params", {})["because"] = "person_or_movable"
+            try:
+                self._reapply_parts(plan, trial, cloud=None, start=start)
+            except EditError:
+                continue
+            found.append(index)
+        return found
+
     def _remember_outlines(self, base: BuildingPlan) -> None:
         """Give the rooms an older version stored with centre and area alone their outline, while the plan they were taken from
         is still known: by its floor a room is found again when the new computation drew it a little differently."""
+        for record in self.stale_edits():
+            for data in record.get("ops") or []:
+                for element_id in _ids_in(data.get("params") or {}) - set(record.get("signatures") or {}) if data.get("op") == "align_walls_to_line" else ():
+                    if (signature := _signature_before(record, element_id)) is not None:
+                        record.setdefault("signatures", {})[element_id] = signature
         plan = base
         for record in self.active_edits():
             stored = [(record.get("signatures") or {}).items(), *(((op.get("params") or {}).get("_refs") or {}).items() for op in record.get("ops") or [])]
@@ -465,10 +514,14 @@ class History:
                     now = signature_of(plan, element_id) or {}
                     if now.get("outline") and all(now.get(name) == signature.get(name) for name in ("center", "area_m2")):
                         signature["outline"] = now["outline"]
+                if isinstance(signature, dict) and signature.get("kind") == "furniture" and "instance_id" not in signature:
+                    now = signature_of(plan, element_id) or {}
+                    if now.get("instance_id") is not None and all(now.get(name) == signature.get(name) for name in ("center", "size_m")):
+                        signature["instance_id"] = now["instance_id"]
             for data in record.get("ops") or []:  # walls an older version stored by their id alone
                 if data.get("op") == "align_walls_to_line":
                     for element_id in sorted(_ids_in(data.get("params") or {}) - set(record.get("signatures") or {})):
-                        signature = signature_of(plan, element_id)
+                        signature = _signature_before(record, element_id) or signature_of(plan, element_id)
                         if signature is not None:
                             record.setdefault("signatures", {})[element_id] = signature
             try:
@@ -536,6 +589,8 @@ class History:
             record["refused_ops"] = refused
             record["all_changes"] = record.get("changes") or []
             record["changes"] = [change.to_dict() for change in proposal.changes]  # with the ids of the current plan
+        if visible is not None and self.backend.kind == "indoor" and "measured" not in record:
+            record["measured"] = proposal.measured
         return proposal.plan
 
     def _rebuild(self, base: BuildingPlan, *, cloud: Any | None = None) -> tuple[BuildingPlan, list[str], list[dict[str, Any]]]:
@@ -611,9 +666,11 @@ class History:
             rebase: dict[str, str] = {}
             visible = (self._visible_cloud, current) if source else None  # an automatic edit is never stored unmeasured
             changed = self.backend.semantic_hash(current) != self.backend.semantic_hash(proposal.base)
+            measured = _measured(getattr(proposal, "visible_passed", None))
             if not changed and visible and getattr(proposal, "visible_cloud", None) is None:
                 try:
-                    _replay(current, {"ops": ops, "signatures": proposal.signatures}, backend=self.backend, visible=visible)
+                    checked = _replay(current, {"ops": ops, "signatures": proposal.signatures}, backend=self.backend, visible=visible)
+                    measured = _measured(getattr(checked, "visible_passed", None))
                 except HistoryError:
                     raise
                 except EditError as error:
@@ -628,6 +685,7 @@ class History:
                     raise HistoryError(f"The plan changed since the proposal was made ({error.message}); ask again.",
                                        key="assistant.history.outdated", params=dict(error.params)) from error
                 ops = [op.to_dict() for op in rebased.ops]
+                measured = _measured(getattr(rebased, "visible_passed", None))
                 plan, changes, signatures, notes = rebased.plan, rebased.changes, rebased.signatures, list(rebased.notes)
                 rebase = {old: new for old, new in mapping.items() if old != new}
                 if rebase:
@@ -649,6 +707,8 @@ class History:
                 record["rebased"] = dict(rebase)
             if source:
                 record["source"] = str(source)[:40]
+                if self.backend.kind == "indoor":
+                    record["measured"] = measured
             if request_id:
                 record["request_id"] = str(request_id)
             self._link_user_input(record, photos)
@@ -833,6 +893,7 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
             op.target = mapping.get(op.target, op.target)
         op.params = _with_new_ids(op.params, mapping, fresh)
         created = list(op.params.pop("_created_ids", []) or [])
+        proposal.visible_settled = (record.get("measured") or {}).get(str(index)) or []
         try:
             changes = proposal.apply(op, cloud=cloud, replay=True)
         except EditError as error:
@@ -844,6 +905,65 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
             mapping[old_id] = change.element_id
             fresh.add(old_id)
     return proposal, mapping
+
+
+def _measured(passed: dict[int, list[dict[str, Any]]] | None) -> dict[str, list[dict[str, Any]]]:
+    return {str(index): entries for index, entries in (passed or {}).items() if entries}
+
+
+MOVED_ANEW_M = 0.02  # from here on another start is no rounding
+
+
+def _to_the_same_place(plan: BuildingPlan, op: EditOp, signature: dict[str, Any] | None) -> None:
+    """The first move of a piece the new computation placed differently ends where it ended when the edit was made: that place was
+    measured or seen, the way there was not."""
+    now = signature_of(plan, str(op.target)) or {}
+    if not signature or not signature.get("center") or not now.get("center"):
+        return
+    aside = [float(a) - float(b) for a, b in zip(signature["center"], now["center"])]
+    way = [round(float(op.params.get(name) or 0.0) + value, 4) for name, value in zip(("dx_m", "dy_m"), aside)]
+    if math.hypot(*aside) > MOVED_ANEW_M and math.hypot(*way) > 0.001:
+        op.params["dx_m"], op.params["dy_m"] = way
+
+
+def _signature_before(record: dict[str, Any], element_id: str) -> dict[str, Any] | None:
+    """The signature of a wall as it was before an edit changed it, from the change the edit stored."""
+    for change in record.get("changes") or []:
+        before = change.get("before") or {}
+        if change.get("element_id") == element_id and change.get("kind") == "wall" and len(before.get("centreline") or ()) >= 2:
+            line = before["centreline"]
+            return {"kind": "wall", "p0": list(line[0]), "p1": list(line[-1]), "thickness_m": before["thickness_m"],
+                    "length_m": round(math.dist(line[0], line[-1]), 3)}
+    return None
+
+
+def _gone_for_good(plan: BuildingPlan, signature: dict[str, Any], element_id: str, backend: HistoryBackend) -> bool:
+    try:
+        return backend.resolve_signature(plan, signature, preferred_id=element_id, strict=True) is None and _already_gone(plan, signature)
+    except EditError:
+        return False
+
+
+def _already_gone(plan: BuildingPlan, signature: dict[str, Any]) -> bool:
+    """Nothing of its kind has its middle where the element stood: a deletion is fulfilled, whatever became of it."""
+    from samcloud.assistant.edits import _collection, _element_id
+
+    kind = str(signature.get("kind"))
+    for element in _collection(plan, kind):
+        now = signature_of(plan, _element_id(element)) or {}
+        if kind == "wall":
+            a, b = np.asarray(signature["p0"], float), np.asarray(signature["p1"], float)
+            length = max(float(np.linalg.norm(b - a)), 1e-9)
+            u, middle = (b - a) / length, (np.asarray(now["p0"], float) + np.asarray(now["p1"], float)) / 2.0 - a
+            inside = float(now["length_m"]) <= 1.5 * length and 0.0 <= middle @ u <= length and abs(float(middle @ np.asarray((-u[1], u[0])))) <= float(signature["thickness_m"]) / 2.0
+        elif kind in ("opening", "furniture") and signature.get("center") and now.get("center"):
+            size = float(signature["width_m"]) if kind == "opening" else min(signature["size_m"])
+            inside = math.dist(signature["center"], now["center"]) <= size / 2.0
+        else:
+            return False
+        if inside:
+            return False
+    return True
 
 
 ELEMENT_ID = re.compile(r"[A-Z]{1,3}\d{2,}")
@@ -915,6 +1035,11 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
         if len(out) == len(ops):
             assert first is not None
             raise first
+        if all(deletes) and all((sig := signatures.get(ops[index].get("target"))) and sig.get("kind") in ("wall", "opening", "furniture")
+                                and _gone_for_good(plan, sig, ops[index]["target"], backend) for index in range(len(ops)) if index not in out):
+            done = backend.new_proposal(plan)  # the new computation no longer makes what this edit took away
+            done.measured = {}
+            return done
         entries = {(item["index"], item["entry"]) for item in refused if item.get("entry")}
         before = len(refused)
         mapping: dict[str, str] = {}
@@ -922,6 +1047,7 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
         fresh: set[str] = set()  # made by this edit
         shapes: list[tuple[int, Any]] = []
         proposal = backend.new_proposal(plan)
+        proposal.measured = {}
         if visible is not None:
             proposal.visible_cloud, proposal.visible_start = visible
         for old_id in (key for index in range(len(ops)) if index not in out for key in [*signatures] if key in names[index]):
@@ -958,6 +1084,7 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
         if len(refused) > before:
             continue
         applied = 0
+        moved: set[Any] = set()
         waiting: set[int] = set()  # refuted deletions of openings, tried again when the opening beside them has its new size
         order = [index for index in range(len(ops)) if index not in out and not (deletes[index] and ops[index].get("target") in gone)]
         for index in order:  # grows by the waiting deletions
@@ -973,7 +1100,15 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
             try:
                 if unknown:  # stored without anything to find it by: the id may be another element's now
                     raise EditError(f"Element {unknown[0]} of this edit cannot be found again.", key="assistant.history.element_gone", params={"id": unknown[0]})
+                proposal.visible_settled = (record.get("measured") or {}).get(str(index)) or []
+                proposal.visible_wait = any(isinstance(ops[other], dict) and ops[other].get("target") == data.get("target") is not None
+                                            for other in order[order.index(index) + 1:])
+                if op.op == "move_furniture" and data.get("target") not in moved:
+                    moved.add(data.get("target"))
+                    _to_the_same_place(plan, op, signatures.get(data.get("target")))
                 changes = proposal.apply(op, cloud=cloud, replay=True)
+                if visible is not None and (passed := proposal.visible_passed.get(len(proposal.ops) - 1)):
+                    proposal.measured[str(index)] = passed
             except EditError as error:
                 if (data.get("op") == "delete_opening" and index not in waiting and str(error.key or "").startswith(VISIBLE_KEY)
                         and any(other not in out and ops[other].get("op") == "set_opening" for other in range(index + 1, len(ops)))):

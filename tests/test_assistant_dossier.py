@@ -211,6 +211,26 @@ def test_align_walls_to_line_refuses_to_swallow_a_joining_wall() -> None:
         Proposal(plan).apply(EditOp("align_walls_to_line", "W005", {"line": line, "face": "a", "max_angle_deg": 5.0}))
 
 
+def test_walls_joining_a_turned_wall_end_at_their_own_side_of_it() -> None:
+    from assistant_synthetic import _wall
+
+    line = [[4.25, 0.0], [4.25 + 5.0 * math.sin(math.radians(3.0)), 5.0]]
+    for face in ("a", "b"):
+        plan = make_plan()
+        plan.walls.append(_wall("W006", (1.0, 1.0), (3.9, 1.0), 0.10, "interior"))
+        plan.walls.append(_wall("W007", (4.1, 1.0), (7.0, 1.0), 0.10, "interior"))
+        proposal = Proposal(plan)
+        proposal.apply(EditOp("align_walls_to_line", "W005", {"line": line, "face": face, "max_angle_deg": 5.0}))
+        wall = find_element(proposal.plan, "W005")[1]
+        sides = []
+        for wall_face in (wall.face_a, wall.face_b):
+            (x0, y0), (x1, y1) = wall_face[0][:2], wall_face[-1][:2]
+            sides.append(x0 + (1.0 - y0) * (x1 - x0) / (y1 - y0))
+        left, right = find_element(proposal.plan, "W006")[1].centreline, find_element(proposal.plan, "W007")[1].centreline
+        assert abs(max(point[0] for point in left) - min(sides)) < 0.01
+        assert abs(min(point[0] for point in right) - max(sides)) < 0.01
+
+
 def test_align_walls_to_line_turns_a_wall_and_its_door(tmp_path: Path) -> None:
     plan = make_plan()
     line = [[4.25, 0.0], [4.25 + 5.0 * math.sin(math.radians(3.0)), 5.0]]

@@ -182,7 +182,7 @@ def _align_one(ctx: _Context, wall: Any, point: np.ndarray, direction: np.ndarra
             if abs(offset) > half + half2 + 0.05 * upm or not (-half2 - 0.15 * upm <= along <= _length + half2 + 0.15 * upm):
                 continue
             which = 1 if offset > half / 2.0 else -1 if offset < -half / 2.0 else 0
-            if which != 0 and np.sign(offset) != np.sign(float(new_side_a @ old_side)):
+            if float(new_side_a @ old_side) < 0.0:  # ``lines`` counts from the new face a
                 which = -which
             base, dl = lines[which]
             denom = float(v[0] * dl[1] - v[1] * dl[0])
