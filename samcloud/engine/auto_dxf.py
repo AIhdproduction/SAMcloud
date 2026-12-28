@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from samcloud.assistant import limit_wait
+from samcloud.drone.env_job import follow_ai
 
 STAGE_TEXT = "DXF/IFC export"
 REVIEW_DETAIL = "AI review"
@@ -207,6 +208,12 @@ def _review_ticker(progress_path: Path | None, detail: str) -> Any:
     return tick
 
 
+def outdoor_detail(text: str, usual: str = "") -> str:
+    """Detail in progress.json for what the AI of the outdoor chain reports: its wait for the usage limit word by word,
+    otherwise only that it works; ``usual`` while it does nothing."""
+    return text if text.startswith("waiting for the Claude usage limit") else REVIEW_DETAIL if text else usual
+
+
 def _outside(project_dir: Path, review: dict[str, Any]) -> dict[str, Any] | None:
     """The surroundings of a capture with both sides (:func:`samcloud.scan_cad.outdoor.build_site`); None for every other project."""
     from samcloud.scan_cad.project import is_combined
@@ -330,7 +337,9 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                 if reruns:
                     result["levels_updated"] = reruns
                 _write_progress(progress_path, STAGE_TEXT, "outside")
-                outside = _outside(project_dir, review)
+                with follow_ai(project_dir / "products" / "scan_cad" / "outdoor",
+                               lambda text: _write_progress(progress_path, STAGE_TEXT, outdoor_detail(text, "outside"))):
+                    outside = _outside(project_dir, review)
                 if outside is not None:
                     result["outside"] = {key: outside.get(key) for key in ("status", "reason", "total_seconds")}
                     result["warnings"] = outside["warnings"]

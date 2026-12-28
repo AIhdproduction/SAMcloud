@@ -36,6 +36,9 @@ from samcloud.dxf import ai_review, jobs
 from samcloud.dxf.cancel import CancelToken, Cancelled
 from samcloud.dxf.job_runner import DxfJobRunner
 from samcloud.engine import auto_dxf
+from samcloud.app.processing import display_progress_text
+from samcloud.scan import run as scan_run
+import test_auto_dxf
 from test_ai_account_limit import LimitProvider, _review
 from test_ai_model_choice_project import _relink_samcloud_packages  # noqa: F401 - fixture after simulated pages
 from test_ai_review_stall_retry import _six_ids
@@ -371,6 +374,29 @@ def test_the_storeys_of_the_export_queue_are_one_run(
     assert waits[0].resumed and len(held.calls) == 9
 
 
+def test_a_request_during_a_running_export_is_a_new_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs, clock: Clock) -> None:  # noqa: F811
+    project = _project(tmp_path)
+    page, runs = _page(project, monkeypatch), []
+    start = DxfJobRunner.start
+    monkeypatch.setattr(DxfJobRunner, "start", lambda runner, *args, **options: (
+        runs.append(os.environ[limit_wait.RUN_ENV]), start(runner, *args, **options))[1])
+    page.request_exports([("run_all", LEVEL_ID), ("export_ifc", LEVEL_ID)])
+    clock.at[600.0] = lambda: limit_wait.request_stop(project)
+    with limit_wait.one_run(runs[0]):  # the running job: the user does not want to wait
+        assert limit_wait.wait(project, reset(HOUR)).outcome == "stopped"
+    page.request_exports([("run_all", LEVEL_ID), ("export_ifc", LEVEL_ID)])
+    assert len(runs) == 1
+    with limit_wait.one_run(runs[0]):  # still holds for the running job
+        assert limit_wait.wait(project, reset(HOUR)) is None
+    for _ in range(3):
+        held.end()
+        page.poll()
+    assert len(runs) == 3 and runs[1] == runs[2] != runs[0]
+    with limit_wait.one_run(runs[1]):
+        assert limit_wait.wait(project, reset(HOUR)).resumed
+
+
 def test_the_drawings_and_the_outdoor_zone_of_a_run_share_their_waits(tmp_path: Path, clock: Clock) -> None:
     script = "import sys, time; from samcloud.assistant import limit_wait as w; w.MARGIN_S = 0\nprint(w.wait(sys.argv[1], time.time() - 1) is not None)"
     site = tmp_path / "products" / "scan_cad" / "outdoor"
@@ -422,6 +448,19 @@ def test_a_sleeping_computer_is_no_silence(tmp_path: Path, monkeypatch: pytest.M
 
     result = _step(monkeypatch, work)
     assert result["status"] == "no_changes" and result["seconds"] < 60, result
+
+
+def test_a_clock_that_is_set_back_is_no_sleep(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    before = awake.clock()
+    clock.offset += 8 * HOUR
+    assert awake.clock() - before < 5
+    skipped = awake._skipped
+    clock.offset -= 5 * HOUR
+    awake.clock()
+    assert awake._skipped == skipped >= 8 * HOUR - 5
+    clock.offset += 10.0
+    awake.clock()
+    assert awake._skipped == skipped
 
 
 def test_a_real_standstill_is_still_found(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
@@ -511,6 +550,51 @@ def test_the_outdoor_chain_passes_the_progress_of_the_ai_on(tmp_path: Path, monk
     assert seen[0].startswith("waiting for the Claude usage limit until ") and heard[0] == (0.3, seen[0])
     progress(1.0, "")
     assert env_job.environment_job_status(tmp_path)["activity"] == ""
+
+
+@pytest.mark.parametrize("scan", [True, False])
+def test_the_progress_of_the_capture_names_the_wait_of_its_outdoor_zone(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, scan: bool) -> None:
+    project = test_auto_dxf._project(tmp_path, mode="indoor", levels=test_auto_dxf._levels("L1"))
+    site, progress = project / "products" / "scan_cad" / "outdoor", project / "reports" / "progress.json"
+    out = site / "products" / "environment"
+    (out / "cache").mkdir(parents=True)
+    (out / "cache" / "scene.pkl").write_bytes(b"x")
+    progress.parent.mkdir(exist_ok=True)
+    monkeypatch.setattr(env_job, "FOLLOW_S", 0.02)
+    seen: list[str] = []
+
+    def shown(expected: str) -> None:
+        for _ in range(200):
+            detail = str(json.loads(progress.read_text(encoding="utf-8")).get("detail"))
+            if detail.startswith(expected):
+                break
+            threading.Event().wait(0.02)
+        seen.append(detail)
+
+    def chain(*_args: Any, **_options: Any) -> Any:  # the process of the outdoor zone
+        say_ = run_environment._ai_progress(out, None)
+        clock.at[600.0] = lambda: shown("waiting for")
+        assert limit_wait.wait(site, reset(HOUR), tick=lambda text: say_(0.3, text)).resumed
+        say_(0.4, "batch 2/3")
+        shown("AI review")
+        say_(1.0, "")
+        return SimpleNamespace(returncode=0)
+
+    if scan:
+        monkeypatch.setattr(scan_run.subprocess, "run", chain)
+        monkeypatch.setattr("samcloud.scan_cad.project.activate_scan_profile", lambda _project: None)
+        run = object.__new__(scan_run.ScanRun)
+        run.project, run.products, run.progress_file = project, project / "products", progress
+        run.progress_lock, run.drawing = threading.Lock(), False
+        run._site_review(None, None)
+    else:
+        test_auto_dxf._install(monkeypatch, test_auto_dxf._FakeJobs(project))
+        monkeypatch.setattr(auto_dxf, "_outside", lambda *_args: (chain(), {"status": "completed", "warnings": []})[1])
+        auto_dxf.run_auto_dxf(project)
+    assert len(seen) == 2 and seen[0].startswith("waiting for the Claude usage limit until ") and seen[1] == "AI review"
+    assert display_progress_text(seen[0]) != seen[0] and seen[0][-5:] in display_progress_text(seen[0])
+    assert "waiting" not in json.loads(progress.read_text(encoding="utf-8"))["detail"]
 
 
 def test_a_waiting_splat_names_the_limit_as_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:

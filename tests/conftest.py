@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -114,6 +115,23 @@ def _no_real_claude_account(monkeypatch: pytest.MonkeyPatch) -> None:
     from samcloud.assistant.providers import claude_code
 
     monkeypatch.setattr(claude_code, "cli_account", lambda settings=None: {})
+
+
+@pytest.fixture(autouse=True)
+def _awake_clock_starts_fresh():
+    """A test with a fake clock lets the computer "sleep": the next one must not start with that sleep.  Reset before and
+    after every test; afterwards the clock may still be the fake one, so the next reset counts."""
+    from samcloud.core import awake
+
+    def reset() -> None:
+        with awake._LOCK:
+            awake._skipped = 0.0
+            if awake._last is not None:  # None starts the thread that reads the clock, once per process
+                awake._last = time.monotonic()
+
+    reset()
+    yield
+    reset()
 
 
 @pytest.fixture(autouse=True)

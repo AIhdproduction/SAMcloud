@@ -817,6 +817,7 @@ _SCAN_DETAIL_KEYS = {  # details of samcloud.scan.run: "<label> <done>/<total>"
 _SCAN_DETAIL_KEYS["Video analysis"] = "processing.video_analysis"  # samcloud.acquisition.video.extract_frames
 _SCAN_DETAIL = re.compile(r"(.+) (\d+)/(\d+)")
 _AI_REVIEW_DETAIL = re.compile(r"(?:(.+): )?AI review")  # samcloud.engine.auto_dxf.REVIEW_DETAIL
+_LIMIT_WAIT_DETAIL = re.compile(r"waiting for the Claude usage limit until (\d\d:\d\d)")  # samcloud.assistant.limit_wait
 
 
 def display_progress_text(text: object) -> object:
@@ -833,6 +834,9 @@ def display_progress_text(text: object) -> object:
     review = _AI_REVIEW_DETAIL.fullmatch(text)
     if review is not None:  # automatic DXF/IFC stage while the AI review of a storey runs
         return t("ai_review.progress_level", level=review.group(1)) if review.group(1) else t("ai_review.progress")
+    waiting = _LIMIT_WAIT_DETAIL.fullmatch(text)
+    if waiting is not None:
+        return t("ai_review.progress_waiting", time=waiting.group(1))
     counted = _SCAN_DETAIL.fullmatch(text)
     if counted is not None and counted.group(1) in _SCAN_DETAIL_KEYS:
         return t(_SCAN_DETAIL_KEYS[counted.group(1)], done=counted.group(2), total=counted.group(3))

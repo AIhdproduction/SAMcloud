@@ -28,6 +28,7 @@ import traceback
 
 from samcloud.acquisition.scan import PYE57_MISSING, check_scan, is_scan, pye57_missing
 from samcloud.assistant import limit_wait
+from samcloud.drone.env_job import follow_ai
 from samcloud.engine.eta import ProgressEstimator, RateStore, scan_plan
 from samcloud.engine.run_summary import RunSummary
 
@@ -180,6 +181,11 @@ class ScanRun:
         with self.progress_lock:
             self.drawing = True
             _write_progress(self.progress_file, STAGE_TEXT, detail)
+
+    def _outdoor_progress(self, text: str) -> None:
+        from samcloud.engine.auto_dxf import outdoor_detail
+
+        self._draw_progress(outdoor_detail(text))
 
     def _beat(self, stop: threading.Event) -> None:
         """Keep the times in progress.json current during long steps without a counter (sorting, converters, DXF jobs).
@@ -478,7 +484,8 @@ class ScanRun:
                 command = [sys.executable, "-m", "samcloud.scan_cad.run", "--project", str(self.project)]
                 environment = None
             before = written()
-            code = subprocess.run(command, env=environment).returncode
+            with follow_ai(self.project, self._outdoor_progress):  # indoors the chain never says anything there
+                code = subprocess.run(command, env=environment).returncode
             parts = {}
             if class_set == "indoor":
                 parts = self._parts(_read(report) if written() != before else {})  # an old report says nothing
@@ -597,6 +604,7 @@ class ScanRun:
         """The review of the outdoor zone, then the building IFC and the site plan with what it changed. None without
         an outdoor zone; an empty ``ai_review`` when it failed."""
         from samcloud.bim.building_export import export_building_ifc
+        from samcloud.engine.auto_dxf import REVIEW_DETAIL
         from samcloud.scan_cad.project import activate_scan_profile
 
         site = self.products / "scan_cad" / "outdoor"
@@ -609,7 +617,9 @@ class ScanRun:
         command = [sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(site), "--ai-review-fresh", "1"]
         for option, value in (("--ai-provider", provider), ("--ai-model", model)):
             command += [option, str(value)] if value else []
-        code = subprocess.run(command).returncode
+        self._draw_progress(REVIEW_DETAIL)
+        with follow_ai(site, self._outdoor_progress):
+            code = subprocess.run(command).returncode
         steps = _read(environment / "state.json").get("steps", {})
         if scene.stat().st_mtime_ns != before:
             export_building_ifc(self.project)

@@ -16,9 +16,10 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.core.processes import pid_reused
@@ -33,6 +34,7 @@ ENVIRONMENT_STEPS: tuple[str, ...] = (
 _TERMINAL = {"done", "failed", "skipped"}
 _WINDOWS_NO_CONSOLE = 0x08000000
 _ERROR_MAX_CHARS = 140
+FOLLOW_S = 2.0  # how often :func:`follow_ai` looks
 
 _handles: dict[str, subprocess.Popen] = {}
 _lock = threading.Lock()
@@ -186,6 +188,45 @@ def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, s
     return record
 
 
+def _ai_progress(project_dir: Path | str, since: float) -> tuple[float, str] | None:
+    """(time, text) of the last ``ai_progress.json`` of a chain that started at ``since`` (epoch), None without one."""
+    said = _read_json(environment_dir(project_dir) / "ai_progress.json", None)
+    try:
+        moment = float(said["updated_at"])
+        return (moment, str(said.get("text") or "")) if moment >= since else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+@contextmanager
+def follow_ai(project_dir: Path | str, heard: Callable[[str], None]) -> Iterator[None]:
+    """While a chain of ``project_dir`` runs in a process of its own inside the block: ``heard(text)`` for everything its AI
+    reports, "" = it does nothing now.  The caller stays the only one that writes its own progress file."""
+    since, stop = time.time(), threading.Event()
+
+    def watch() -> None:
+        last = None
+        while True:
+            ended = stop.wait(FOLLOW_S)
+            said = _ai_progress(project_dir, since)
+            if said is not None and said != last:
+                last = said
+                try:
+                    heard(said[1])
+                except Exception as error:  # noqa: BLE001 - progress display only
+                    logger.info("AI progress of the chain not shown (%s)", type(error).__name__)
+            if ended:
+                return
+
+    thread = threading.Thread(target=watch, name="follow-ai", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
 def is_environment_job_running(project_dir: Path | str) -> bool:
     """True while this project's environment job is running."""
     return _current_job(Path(project_dir))[1]
@@ -244,11 +285,10 @@ def environment_job_status(project_dir: Path | str) -> dict[str, Any]:
                       "error": error})
     activity = ""
     if running:
-        said = _read_json(environment_dir(project) / "ai_progress.json", {}) or {}
         try:
-            if float(said["updated_at"]) >= datetime.fromisoformat(str(record["started_at"])).timestamp():
-                activity = str(said.get("text") or "")
-        except (KeyError, TypeError, ValueError):
+            said = _ai_progress(project, datetime.fromisoformat(str(record["started_at"])).timestamp())
+            activity = said[1] if said else ""
+        except (KeyError, ValueError):
             pass
     finished_count = sum(1 for item in steps if item["status"] in _TERMINAL)
     return {

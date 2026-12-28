@@ -27,7 +27,7 @@ def _look() -> float:
         now = time.monotonic()
         if _last is None:
             threading.Thread(target=_tick, name="awake-clock", daemon=True).start()
-        elif not 0 <= now - _last <= GAP_S:
+        elif now - _last > GAP_S:  # a clock that is set back is no sleep: nothing is ever taken away again
             _skipped += now - _last
         _last = now
         return _skipped

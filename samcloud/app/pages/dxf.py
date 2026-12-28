@@ -1396,9 +1396,9 @@ class DxfPage:
         self.assistant_outcome = export_queue.no_outcome()
         self.shared.manual = self.shared.forced = None
         self.assistant_queue = steps
+        self.shared.limit_run = ""  # a new run for the usage limit; a running job has got its own at its start
         if self.assistant_jobs_running():
             return True  # started when the running job ends
-        self.shared.limit_run = ""
         if export_queue.waits_for_splat(self.shared):
             self.show_waiting()
             return True
