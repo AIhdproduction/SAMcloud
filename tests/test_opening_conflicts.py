@@ -3,6 +3,7 @@
 
 import math
 
+import numpy as np
 import pytest
 
 from samcloud.assistant.edits import EditError, EditOp, Proposal, apply_ops
@@ -101,3 +102,54 @@ def test_an_edit_cannot_lay_a_window_on_one_of_a_coincident_wall():
     second.apply(EditOp("add_opening", None, {"wall": "W900", "kind": "window", "position_m": 2.1, "width_m": 1.0}), replay=True)
     # an existing collision does not block the edit that works on it
     second.apply(EditOp("set_opening", second.changes[-1].element_id, {"head_m": 2.0}))
+
+
+def _runs(*lines):
+    """(evidence, start, end) in metres -> runs with their faces; the solid side is on the left."""
+    from samcloud.ortho.vector.double_walls import WallRun, _Face
+
+    faces, runs = [], []
+    for index, (evidence, a, b) in enumerate(lines):
+        face = _Face(index, np.asarray(a, float), np.asarray(b, float), {"type": "polyline", "points": [], "closed": False}, side=1)
+        faces.append(face)
+        runs.append(WallRun(index, 0.0, face.length, 0.37, "exterior", evidence))
+    return runs, faces
+
+
+def test_window_takes_the_direction_of_the_wall_that_goes_on_beside_it():
+    from samcloud.ortho.vector.double_walls import _windows_along_their_wall
+
+    skewed = win(3.0, 0.0, 1.7, 10.4)
+    (turned,), count = _windows_along_their_wall(*_runs(("exterior", (0, 0), (6, 0))), [skewed], 1.0)
+    assert count == 1 and math.sin(turned.axis_angle) == pytest.approx(0.0, abs=1e-6) and turned.width == skewed.width
+    # the wall ends at the window, the window has a wall of its own direction, a bay segment, a door: nothing turns
+    own = (math.cos(math.radians(10.4)), math.sin(math.radians(10.4)))
+    for lines, opening in (
+        ([("exterior", (0, 0), (3.8, 0))], skewed),
+        ([("exterior", (0, 0), (6, 0)), ("exterior", (3 - own[0], -own[1]), (3 + own[0], own[1]))], skewed),
+        ([("exterior", (0, 0), (6, 0))], win(3.0, 0.0, 1.25, 28)),
+        ([("exterior", (0, 0), (6, 0))], win(3.0, 0.0, 0.9, 10.4, kind="DOOR")),
+    ):
+        assert _windows_along_their_wall(*_runs(*lines), [opening], 1.0) == ([opening], 0)
+
+
+def test_assumed_pieces_of_a_turned_line_do_not_stand_in_front_of_the_glass():
+    from samcloud.ortho.vector.double_walls import _cut_window_shadows
+
+    turn = (math.cos(math.radians(10.4)), math.sin(math.radians(10.4)))
+    piece = ((2.5, -0.1), (2.5 + 3 * turn[0], -0.1 + 3 * turn[1]))
+    window = win(3.0, 0.1, 1.7)
+    runs, faces = _runs(("door-fill", (2.1, 0), (3.9, 0)), ("room-edge", *piece))
+    assert _cut_window_shadows(runs, faces, [window], 1.0) == 1
+    assert [run.evidence for run in runs] == ["door-fill", "room-edge"] and faces[1].point(runs[1].start)[0] > 3.8
+    for evidence, line in (("face", piece), ("room-edge", ((3.0, -1.0), (3.0, 1.0)))):  # measured, or a wall that really crosses
+        runs, faces = _runs(("door-fill", (2.1, 0), (3.9, 0)), (evidence, *line))
+        assert _cut_window_shadows(runs, faces, [window], 1.0) == 0 and len(runs) == 2
+
+
+def test_host_is_the_wall_with_the_direction_of_the_opening():
+    from samcloud.ortho.vector.opening_bands import host_index
+
+    lines = [((0.1, 0.0), (1.7, 0.29)), ((0.0, 0.1), (2.0, 0.1))]
+    assert host_index(np.array([0.9, 0.15]), np.array([1.0, 0.0]), 1.0, 0.3, lines, [0.37, 0.37], 1.0) == 1
+    assert host_index(np.array([0.9, 0.15]), np.array([1.0, 0.0]), 1.0, 0.3, lines[:1], [0.37], 1.0) == 0
