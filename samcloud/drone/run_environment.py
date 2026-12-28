@@ -979,7 +979,7 @@ def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False,
         report["ai_review_incomplete"] = ["site"]
         report["ai_review_incomplete_reason"] = f"site: {reason}"
     keys = ("status", "reason", "stop_reason", "stop_error_kind", "provider", "model", "turns", "applied_edits", "rejected_edits", "input_tokens", "output_tokens",
-            "cache_read_tokens", "cache_write_tokens", "cost_usd", "seconds", "line", "scene_rebuilt", "scene_error",
+            "cache_read_tokens", "cache_write_tokens", "cost_usd", "seconds", "limit_wait_seconds", "limit_waits", "line", "scene_rebuilt", "scene_error",
             "undone_edits", "ollama_context", "ollama_unloaded", "score_before", "score_after", "context_overflows",
             "ai_review_incomplete", "ai_review_incomplete_reason", "auto_stage", "auto_applied_edits")
     return {key: report.get(key) for key in keys if key in report}
@@ -1571,6 +1571,8 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
     even on a resumed run, after undoing the earlier automatic-review edits (user edits stay); it implies ``ai_review``
     unless that is False.
     """
+    from samcloud.assistant.limit_wait import working_clock  # waiting for the AI usage limit is no computing time
+
     if ai_review_fresh and ai_review is None:
         ai_review = True
     project=Path(project_dir); out=Path(out_dir) if out_dir else project / "products" / "environment"; out.mkdir(parents=True, exist_ok=True); cache=out / "cache"; cache.mkdir(exist_ok=True)
@@ -1617,7 +1619,7 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
         failed=[] if name == "report" else [d for d in DEPENDENCIES.get(name, ()) if state["steps"].get(d,{}).get("status") in ("failed","skipped") and not (cache / f"{d}.pkl").exists()]
         if failed:
             state["steps"][name]={"status":"skipped","reason":"dependency unavailable: "+", ".join(failed),"seconds":0}; _json(state_path,state); continue
-        started=time.perf_counter()
+        started=working_clock()
         monitor = _PeakRssMonitor(psutil.Process())
         monitor.start()
         try:
@@ -1630,12 +1632,12 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
                 clip = _apply_boundary(name, out, cache)
                 if clip is not None and isinstance(outputs, dict): outputs["boundary_clip"] = clip
             peak_rss_mb = monitor.stop()
-            state["steps"][name]={"status":"done","seconds":round(time.perf_counter()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"outputs":outputs}
+            state["steps"][name]={"status":"done","seconds":round(working_clock()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"outputs":outputs}
             if (name == "ai_review" and isinstance(outputs, dict) and outputs.get("scene_rebuilt")) or any(d in rebuilt for d in DEPENDENCIES.get(name, ())):
                 rebuilt.add(name)  # a resumed run re-exports what the review changed
         except Exception as exc:
             peak_rss_mb = monitor.stop()
-            state["steps"][name]={"status":"failed","seconds":round(time.perf_counter()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"error":str(exc),"traceback":traceback.format_exc(limit=3)}
+            state["steps"][name]={"status":"failed","seconds":round(working_clock()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"error":str(exc),"traceback":traceback.format_exc(limit=3)}
         _json(state_path,state)
     review_out=state["steps"].get("ai_review",{}).get("outputs")
     if state["steps"].get("ai_review",{}).get("status")=="done" and state["steps"].get("export",{}).get("status")=="done" and isinstance(review_out,dict) and review_out.get("score_before") is not None:

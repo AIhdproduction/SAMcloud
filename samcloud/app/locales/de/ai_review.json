@@ -22,6 +22,7 @@
     "unchecked": " ({count} nicht geprüft)",
     "suggestions": "{count} Vorschläge",
     "limit": " (max. {limit} für {objects} Objekte)",
+    "limit_wait": " + {time} Wartezeit auf das Claude-Limit",
     "subscription_equivalent": " (Abo-Äquivalent)"
   },
   "progress": "KI prüft und verbessert …",
@@ -91,6 +92,13 @@
   "progress_object": "KI prüft Objekt {index}/{total} …",
   "progress_batch": "KI prüft Objekte (Gruppe {index}/{total}) …",
   "progress_final": "KI: Schlussprüfung …",
+  "progress_waiting": "KI wartet auf das Claude-Limit, weiter um {time} …",
+  "limit_wait": {
+    "notice": "Das Claude-Limit ist erreicht. Die KI wartet und macht um {time} automatisch mit den offenen Objekten weiter. Bisherige Änderungen sind gesichert.",
+    "stop": "Nicht warten, Bisheriges exportieren",
+    "stopping": "Das Warten wird beendet, das Bisherige wird exportiert …",
+    "over": "Es wird nicht mehr gewartet."
+  },
   "action": {
     "geometry_fixed": "Geometrie korrigiert",
     "type_changed": "Typ geändert",

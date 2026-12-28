@@ -5657,7 +5657,9 @@ def run_auto_dxf_stage() -> None:
         if value is not None:
             os.environ[name] = str(value)
     if request.get("capture_type") == "drone_gps" or request.get("class_set") == "outdoor":
-        started = time.perf_counter()
+        from samcloud.assistant.limit_wait import working_clock  # waiting for the AI usage limit is no computing time
+
+        started = working_clock()
         result = None
         error = None
         try:
@@ -5676,13 +5678,13 @@ def run_auto_dxf_stage() -> None:
                 steps = result.get("steps") or {}
                 if all(step.get("status") != "failed" for step in steps.values()):
                     review = steps.get("ai_review") or {}
-                    _learn_export(time.perf_counter() - started, [{**(review.get("outputs") or {}), "seconds": review.get("seconds")}])
+                    _learn_export(working_clock() - started, [{**(review.get("outputs") or {}), "seconds": review.get("seconds")}])
         except Exception as caught:  # noqa: BLE001 - the classified cloud remains a valid successful result
             error = caught
             print(f"WARNING: Umgebungsmodell konnte nicht erstellt werden: {caught}", flush=True)
         finally:
             if result is not None or error is not None:
-                _record_environment_stage(request["project_dir"], request["progress_file"], result, time.perf_counter() - started, error)
+                _record_environment_stage(request["project_dir"], request["progress_file"], result, working_clock() - started, error)
                 report_path = request["project_dir"] / "products" / "environment" / "environment_report.md"
                 print(f"Umgebungsmodell-Bericht: {report_path}", flush=True)
         return

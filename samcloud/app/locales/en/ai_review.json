@@ -22,6 +22,7 @@
     "unchecked": " ({count} not checked)",
     "suggestions": "{count} suggestions",
     "limit": " (max. {limit} for {objects} objects)",
+    "limit_wait": " + {time} waiting for the Claude usage limit",
     "subscription_equivalent": " (subscription equivalent)"
   },
   "progress": "AI is reviewing and improving …",
@@ -91,6 +92,13 @@
   "progress_object": "AI is checking object {index}/{total} …",
   "progress_batch": "AI is checking objects (group {index}/{total}) …",
   "progress_final": "AI: final check …",
+  "progress_waiting": "The AI waits for the Claude usage limit and goes on at {time} …",
+  "limit_wait": {
+    "notice": "The Claude usage limit is reached. The AI waits and goes on with the open objects automatically at {time}. The changes so far are saved.",
+    "stop": "Do not wait, export what is there",
+    "stopping": "The waiting is being ended, what is there is exported …",
+    "over": "Nothing is waiting any more."
+  },
   "action": {
     "geometry_fixed": "geometry fixed",
     "type_changed": "type changed",

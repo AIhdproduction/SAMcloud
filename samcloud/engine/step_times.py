@@ -272,6 +272,7 @@ def _recent(value: Any, seconds: float) -> bool:
 
 def _running(project: Path, data: dict[str, Any]) -> set[str]:
     """Groups that are being computed now: they have no final time."""
+    from samcloud.assistant import limit_wait
     from samcloud.engine.auto_dxf import STAGE_TEXT
     from samcloud.splat.meta import load_splat_status
 
@@ -283,12 +284,13 @@ def _running(project: Path, data: dict[str, Any]) -> set[str]:
     job_file = project / "products" / "dxf" / "job_status.json"
     job, progress = _read(job_file), _read(project / "reports" / "progress.json")
     # a crash leaves "running" behind for ever, so an old one counts only while its process works
-    if job.get("action") == "run_all" and job.get("state") == "running" and _recent(job_file.stat().st_mtime, 1800):
+    if job.get("action") == "run_all" and job.get("state") == "running" and (
+            _recent(job_file.stat().st_mtime, 1800) or limit_wait.current(project)):
         groups.add(DXF)
     if progress.get("stage") == STAGE_TEXT:
         from samcloud.app.workflow_results import run_alive
 
-        if _recent(progress.get("updated_at"), 1800) or run_alive(project) is not None:
+        if _recent(progress.get("updated_at"), 1800) or run_alive(project) is not None or limit_wait.current(project):
             groups.add(DXF)
     return groups
 

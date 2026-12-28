@@ -13,7 +13,9 @@ from samcloud.acquisition.recordings import is_combined
 from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
+from samcloud.assistant import limit_wait
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.components.protocol_panel import render_protocol_panel
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
 from samcloud.app.components.splat_section import render_splat_step
@@ -834,12 +836,12 @@ def _read_progress(project: dict, project_directory: Path | None) -> dict:
     return progress
 
 
-def _remaining_seconds(snapshot: dict, now: float) -> float | None:
+def _remaining_seconds(snapshot: dict, now: float, waited: float = 0.0) -> float | None:
     """Remaining time of the run. DXF/IFC and AI review have no share to measure, only an expected end; once that has
-    passed there is no number (-1) instead of a wrong one."""
+    passed there is no number (-1) instead of a wrong one. ``waited``: seconds they wait for the AI usage limit on top."""
     if not snapshot.get("export_until"):
         return snapshot.get("eta_seconds")
-    left = float(snapshot["export_until"]) - now
+    left = float(snapshot["export_until"]) + waited - now
     return left if left > 0 else -1.0
 
 
@@ -875,6 +877,7 @@ def _render_processing_progress(project: dict) -> None:
     stage_label = ui.label().classes("sam-muted text-sm")
     photo_label = ui.label().classes("sam-muted text-sm")
     eta_label = ui.label().classes("sam-muted text-sm")
+    limit_wait_notice(lambda: state.active_project_directory)
 
     def refresh() -> None:
         current_project = state.active_project()
@@ -895,7 +898,10 @@ def _render_processing_progress(project: dict) -> None:
                 elapsed = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(started_at)).total_seconds())
             except ValueError:
                 pass
-        eta = _remaining_seconds(snapshot, datetime.now(timezone.utc).timestamp())
+        waited = 0.0
+        if snapshot.get("export_until") and state.active_project_directory is not None and isinstance(snapshot.get("started_at"), (int, float)):
+            waited = limit_wait.seconds_since(state.active_project_directory, float(snapshot["started_at"]))
+        eta = _remaining_seconds(snapshot, datetime.now(timezone.utc).timestamp(), waited)
         if eta is None:
             eta = elapsed * (100.0 - percent) / percent if elapsed and percent > 0 else None
         progress_bar.set_value(percent / 100.0)

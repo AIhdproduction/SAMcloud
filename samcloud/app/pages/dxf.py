@@ -50,6 +50,7 @@ from samcloud.app.export_queue import (
     page_state_for,
     parse_env_action,
 )
+from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.i18n import t, translate_or
 from samcloud.app.ifc_viewer import (
     IfcViewer,
@@ -128,6 +129,7 @@ _INNER_STAGE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         ),
         (r"^batch (?P<index>\d+)/(?P<total>\d+)$", "ai_review.progress_batch"),
         (r"^final check$", "ai_review.progress_final"),
+        (r"^waiting for the Claude usage limit until (?P<time>\d\d:\d\d)$", "ai_review.progress_waiting"),
     )
 )
 
@@ -708,6 +710,7 @@ class DxfPage:
 
     def build(self) -> None:
         with ui.column().classes("w-full gap-4"):
+            limit_wait_notice(lambda: self.controller.project_dir)
             self.body()
         ui.timer(1.0, self.poll)
 

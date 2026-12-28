@@ -94,13 +94,15 @@ class Advisor:
     """Answers the geometry scripts' questions for one run (see module doc).  ``provider`` None = off."""
 
     def __init__(self, project_dir: Path | str, scope: str, settings: Any, provider: Any, *, model: str = "",
-                 log: Callable[[str], None] | None = None, frame: Any = None) -> None:
+                 log: Callable[[str], None] | None = None, frame: Any = None,
+                 cancel_check: Callable[[], bool] | None = None) -> None:
         self.project_dir = Path(project_dir)
         self.scope = str(scope or "site")
         self.settings = settings
         self.provider = provider
         self.model = str(model or "")
         self.log = log
+        self.cancel_check = cancel_check  # of the job: ends a wait for the usage limit
         self.frame = frame  # outdoor LocalFrame (or a callable returning it): site photos of local coordinates
         self.z_hint: tuple[float, float] | None = None  # height range of the building being modelled (set by the script)
         self.max_questions = max(0, int(getattr(settings, "co_decide_max_questions", 60) or 0))
@@ -208,12 +210,17 @@ class Advisor:
                 self.stopped = f"cost limit: {reason}"
                 self._record(topic, question, options, default, fallback=self.stopped)
                 return None
-            remaining = max(1.0, min(self.question_s, self.total_s - self.spent_s))
-            started = time.monotonic()
-            try:
-                text, usage = self._call(prompt, images, remaining)
-            except Exception as error:  # noqa: BLE001 - provider error / timeout: fallback
+            while True:
+                remaining = max(1.0, min(self.question_s, self.total_s - self.spent_s))
+                started = time.monotonic()
+                try:
+                    text, usage = self._call(prompt, images, remaining)
+                    break
+                except Exception as caught:  # noqa: BLE001 - provider error / timeout: fallback
+                    error = caught
                 self.spent_s += time.monotonic() - started
+                if self._wait_for_limit(error):
+                    continue  # the same question again
                 kind = "timeout" if isinstance(error, (FutureTimeout, TimeoutError)) or "timeout" in type(error).__name__.lower() else "error"
                 self._record(topic, question, options, default, fallback=f"{kind}: {type(error).__name__}: {error}"[:300],
                              seconds=time.monotonic() - started, photos=len(images))
@@ -230,6 +237,14 @@ class Advisor:
             self._record(topic, question, options, default, answer=answer, seconds=seconds, photos=len(images), cost=cost)
             self._cache[key] = answer["choice"]
             return answer["choice"]
+
+    def _wait_for_limit(self, error: Exception) -> bool:
+        """True when the used-up limit of the subscription was waited for (its time is no time of the questions)."""
+        from samcloud.assistant import limit_wait
+
+        result = limit_wait.wait(self.project_dir, limit_wait.reset_of(error), scope=self.scope, log=self.log or LOGGER.info,
+                                 cancelled=self.cancel_check)
+        return result is not None and result.resumed
 
     def _cost_block(self, prompt: str, images: list[bytes]) -> str | None:
         from samcloud.assistant.costs import CostLedger, check_limits, estimate_request_cost, price_for
@@ -341,7 +356,8 @@ class Advisor:
 
 
 def build_advisor(project_dir: Path | str, scope: str, *, ai_review: bool | None = None, provider: str | None = None,
-                  model: str | None = None, log: Callable[[str], None] | None = None, frame: Any = None) -> tuple[Advisor | None, str]:
+                  model: str | None = None, log: Callable[[str], None] | None = None, frame: Any = None,
+                  cancel_check: Callable[[], bool] | None = None) -> tuple[Advisor | None, str]:
     """(advisor, "") when the co-decision is on for this run, else (None, reason).  Never raises."""
     try:
         forced = _flag(os.environ.get(ENV_CODECIDE))
@@ -371,16 +387,20 @@ def build_advisor(project_dir: Path | str, scope: str, *, ai_review: bool | None
         creds = load_ai_credentials()
         chosen = effective_model(settings, creds, network=automatic_opus(name, settings.model))
         adapter = get_provider(name, settings, creds)
-        return Advisor(project_dir, scope, settings, adapter, model=chosen, log=log, frame=frame), ""
+        if name == "claude_code":
+            adapter.allow_extra_usage = False
+        return Advisor(project_dir, scope, settings, adapter, model=chosen, log=log, frame=frame, cancel_check=cancel_check), ""
     except Exception as error:  # noqa: BLE001 - no advisor: every script decides as before
         return None, f"{type(error).__name__}: {error}"
 
 
 @contextmanager
 def codecide_run(project_dir: Path | str, scope: str, *, ai_review: bool | None = None, provider: str | None = None,
-                 model: str | None = None, log: Callable[[str], None] | None = None, frame: Any = None) -> Iterator[Advisor | None]:
+                 model: str | None = None, log: Callable[[str], None] | None = None, frame: Any = None,
+                 cancel_check: Callable[[], bool] | None = None) -> Iterator[Advisor | None]:
     """Make the run's advisor :func:`current` for the block; afterwards write its report and log its summary line."""
-    advisor, reason = build_advisor(project_dir, scope, ai_review=ai_review, provider=provider, model=model, log=log, frame=frame)
+    advisor, reason = build_advisor(project_dir, scope, ai_review=ai_review, provider=provider, model=model, log=log, frame=frame,
+                                    cancel_check=cancel_check)
     if advisor is None:
         LOGGER.info("advisor: AI co-decision off (%s)", reason)
         yield None

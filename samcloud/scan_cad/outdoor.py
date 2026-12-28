@@ -266,12 +266,13 @@ def build_site(project: Path, review: dict[str, Any] | None = None) -> dict[str,
     """Outside of a capture with both sides: site model in the frame of the storeys, its review, then one IFC and the
     drawings with both.  ``status`` "failed" keeps the storeys; ``warnings`` are what the user must know although the
     files are written."""
+    from samcloud.assistant import limit_wait
     from samcloud.bim.building_export import export_building_ifc, level_plan_models
     from samcloud.dxf.ai_review import run_override
     from samcloud.scan_cad.drawing import write_site_drawings
 
     review = review or {}
-    started, clock = datetime.now(timezone.utc), time.monotonic()
+    started, clock, waited = datetime.now(timezone.utc), time.monotonic(), limit_wait.run_waited(project)
     result: dict[str, Any] = {"level": "site", "status": "completed", "started_at": started.isoformat(), "ai_review": {}, "warnings": []}
     try:
         plans = level_plan_models(project)
@@ -296,7 +297,9 @@ def build_site(project: Path, review: dict[str, Any] | None = None) -> dict[str,
         write_site_drawings(project)
     except Exception as error:  # noqa: BLE001
         result.update(status="failed", reason="; ".join(filter(None, (result.get("reason"), f"{type(error).__name__}: {error}"))))
-    return {**result, "finished_at": datetime.now(timezone.utc).isoformat(), "total_seconds": round(time.monotonic() - clock, 1)}
+    waited = limit_wait.run_waited(project) - waited
+    return {**result, "finished_at": datetime.now(timezone.utc).isoformat(), "total_seconds": round(time.monotonic() - clock - waited, 1),
+            **({"limit_wait_seconds": round(waited, 1)} if waited else {})}
 
 
 def _outside(element: Any, house: Any) -> bool:

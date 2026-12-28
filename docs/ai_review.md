@@ -13,7 +13,15 @@ just now do not stop the review: it is asked again and then starts with a warnin
 settings and the project form show which account the `claude` program is logged in with and until when (`claude auth login`
 changes it); the account is only shown on the screen and never written to a log, report or shared page.
 
-When a limit or an expired login stops a review in the middle, its changes stay and the report lists the open objects. Go on
+When the 5-hour limit of the Claude subscription is used up during a run and its reset is known and at most 5 h 15 min away,
+the AI review (every storey and the surroundings) and the AI co-decision **wait** until two minutes after the reset and go on
+with what is open; the changes so far stay. A run waits at most three times. The waiting time counts towards no time limit and
+no learned duration; the summary line and the report name it separately (`limit_wait_seconds`, `limit_waits`). The start page
+and the DXF page show until when it waits and offer "Do not wait, export what is there": the run then goes on without the AI.
+A weekly limit, an unknown or a more distant reset is not waited for. Automatic runs never use paid extra usage: when the
+`claude` program reports it, the session is stopped at once and treated like a used-up limit.
+
+When a limit that is not waited for or an expired login stops a review in the middle, its changes stay and the report lists the open objects. Go on
 with only these: the button on the DXF page ("Continue with the open objects") or `--ai-review-fresh open`
 (`samcloud.dxf.jobs run_all`, `samcloud.engine.auto_dxf`, `samcloud.drone.run_environment`). If the plan was computed again in
 the meantime, everything is checked. Settings:

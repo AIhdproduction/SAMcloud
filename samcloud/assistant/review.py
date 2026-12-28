@@ -328,6 +328,10 @@ _TEXTS: dict[str, dict[str, str]] = {
     },
 }
 
+_TEXTS["wait_stopped"] = {
+    "de": "Warten auf das Claude-Limit vom Benutzer beendet",
+    "en": "Waiting for the Claude usage limit was ended by the user",
+}
 _TEXTS["incomplete"] = {
     "de": "KI-Prüfung unvollständig: {checked}/{total} Elemente geprüft ({reason}).",
     "en": "AI review incomplete: {checked}/{total} elements checked ({reason}).",
@@ -383,7 +387,9 @@ class ReviewReport:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     cost_usd: float | None = None
-    seconds: float = 0.0
+    seconds: float = 0.0  # without the waiting time
+    limit_wait_seconds: float = 0.0  # waited for the reset of the subscription's usage limit
+    limit_waits: list[dict[str, Any]] = field(default_factory=list)  # {resets_at, seconds, outcome}
     summary: str = ""
     context_overflows: int = (
         0  # turns that ended with a context error (the budget keeps this at 0)
@@ -544,6 +550,7 @@ class ReviewReport:
                 data.pop(name)
         data["total_tokens"] = self.total_tokens
         data["seconds"] = round(float(self.seconds), 1)
+        data["limit_wait_seconds"] = round(float(self.limit_wait_seconds), 1)
         if self.cost_usd is not None:
             data["cost_usd"] = round(float(self.cost_usd), 6)
         return data
@@ -2076,7 +2083,7 @@ def run_review(
                                        getattr(learning, "_domain", None))
     _edit_stats(project, str(scope), str(kind), report)
     _k8_after(learning, project, str(scope), report, log)
-    report.seconds = time.monotonic() - started
+    report.seconds = time.monotonic() - started - report.limit_wait_seconds
     report.elements_unchecked = max(0, report.elements_total - report.elements_checked)
     try:
         plan = (
@@ -2108,6 +2115,7 @@ def run_review(
         + f" | tokens in {report.input_tokens} out {report.output_tokens} cache r/w {report.cache_read_tokens}/"
         f"{report.cache_write_tokens} | cost {report.cost_usd if report.cost_usd is not None else '-'} | "
         f"{report.seconds:.0f} s"
+        + (f" (+ {report.limit_wait_seconds:.0f} s waiting for the usage limit)" if report.limit_wait_seconds else "")
         + (f" | stalls {report.stall_count}" if report.stall_count else "")
     )
     return report
@@ -2337,7 +2345,9 @@ def _review(
     started: float,
     holder: dict[str, Any] | None = None,
 ) -> None:
-    from samcloud.assistant import prompts
+    from datetime import datetime
+
+    from samcloud.assistant import limit_wait, prompts
     from samcloud.assistant.agent import LEAN_REVIEW_WINDOW, run_turn, turn_tools
     from samcloud.assistant.review_learning import ReviewLearning
     from samcloud.assistant.costs import CostLedger
@@ -2392,6 +2402,8 @@ def _review(
     except (ProviderError, ValueError) as error:
         report.status, report.reason = "failed", str(error)
         return
+    if report.provider == "claude_code":  # an automatic run never goes on with paid extra usage
+        provider.allow_extra_usage = False
     report.cost_kind = {
         "ollama": "local",
         "claude_code": "subscription_equivalent",
@@ -2984,7 +2996,31 @@ def _review(
 
     answered = False
 
-    def ask(
+    def wait_for_limit(value: Any) -> bool:
+        """True when the used-up limit of the subscription was waited for: the time limit moves by the waiting time."""
+        nonlocal deadline
+        result = limit_wait.wait(project, getattr(value, "limit_reset", None), scope=scope, log=log,
+                                 tick=lambda text: step(last_fraction[0], text))
+        if result is None:
+            return False
+        deadline += result.seconds
+        report.limit_wait_seconds += result.seconds
+        report.limit_waits.append({"resets_at": datetime.fromtimestamp(result.resets_at).astimezone().isoformat(timespec="minutes"),
+                                   "seconds": round(result.seconds, 1), "outcome": result.outcome})
+        if result.resumed:
+            _usage_add(report, value)  # what the unanswered turn used
+        elif result.outcome == "stopped":
+            value.error = f"{_text('wait_stopped')}: {value.error}"
+        return result.resumed
+
+    def ask(*args: Any, **kwargs: Any) -> tuple[bool, Any]:
+        """:func:`ask_once`; when the subscription's limit is used up, the same turn again after its reset."""
+        while True:
+            finished, value = ask_once(*args, **kwargs)
+            if not finished or getattr(value, "error_kind", None) != "rate_limited" or not wait_for_limit(value):
+                return finished, value
+
+    def ask_once(
         prompt_text: str,
         selection: list[dict[str, Any]],
         tool_calls: int = MAX_TOOL_CALLS_PER_BATCH,
@@ -3328,12 +3364,12 @@ def _review(
             stop_reason = _text("token_budget", tokens=token_budget)
             break
         step((index - 1) / max(1, len(batches)), f"batch {index}/{len(batches)}")
-        batch_started = time.monotonic()
+        batch_started = limit_wait.working_clock()
         finished, result, prompt_text, live = _turn(batch, index, str(index))
         if not live:
             continue
         report.batches += 1
-        lean_plan.note_batch(time.monotonic() - batch_started)
+        lean_plan.note_batch(limit_wait.working_clock() - batch_started)
         if lean_plan.lean:
             lean_ids.update(str(row["id"]) for row in live)
         if finished:

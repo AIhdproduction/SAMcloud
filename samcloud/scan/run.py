@@ -27,6 +27,7 @@ import traceback
 
 
 from samcloud.acquisition.scan import PYE57_MISSING, check_scan, is_scan, pye57_missing
+from samcloud.assistant import limit_wait
 from samcloud.engine.eta import ProgressEstimator, RateStore, scan_plan
 from samcloud.engine.run_summary import RunSummary
 
@@ -127,7 +128,7 @@ class ScanRun:
         print(f"\n[scan] {name}", flush=True)
         self.state["stages"][name] = {"input": digest, "done": False}
         self._save()
-        started = time.perf_counter()
+        started, waited = time.perf_counter(), limit_wait.run_waited(self.project)
         problem = {}
         try:
             finished = work() is not False
@@ -139,7 +140,9 @@ class ScanRun:
             self.measured = False
             finished, problem = False, {"error": str(error) or type(error).__name__, **getattr(error, "details", {})}
             print(f"WARNING: {name}: {problem['error']}", flush=True)
-        seconds = round(time.perf_counter() - started, 1)
+        waited = limit_wait.run_waited(self.project) - waited  # for the usage limit of the AI: no computing time
+        seconds = round(time.perf_counter() - started - waited, 1)
+        self.summary.started_clock += waited
         self.summary.record_stage(name, seconds)
         self.state["stages"][name] = {"input": digest, "done": finished, "seconds": seconds, **problem}
         self._save()
@@ -448,6 +451,7 @@ class ScanRun:
         if error := summary.settings.get("lines3d", {}).get("error"):
             raise StageError(str(error))
 
+    @limit_wait.one_run()
     def _drawings(self, class_set: str) -> None:
         """DXF/IFC and AI review. As for photo projects, a problem here does not undo the classified cloud."""
         report = self.reports / "scan_cad.json"
@@ -601,6 +605,7 @@ class ScanRun:
             return None
         activate_scan_profile(self.project)  # also for the process below
         before, started = scene.stat().st_mtime_ns, datetime.now(timezone.utc)
+        waited = limit_wait.run_waited(self.project)
         command = [sys.executable, "-m", "samcloud.drone.run_environment", "--project", str(site), "--ai-review-fresh", "1"]
         for option, value in (("--ai-provider", provider), ("--ai-model", model)):
             command += [option, str(value)] if value else []
@@ -610,9 +615,10 @@ class ScanRun:
             export_building_ifc(self.project)
             self._site_drawing()
         broken = code or any(steps.get(name, {}).get("status") == "failed" for name in ("ai_review", "scene", "export"))
-        finished = datetime.now(timezone.utc)
+        finished, waited = datetime.now(timezone.utc), limit_wait.run_waited(self.project) - waited
         return {"level": "site", "status": "failed" if broken else "completed", "started_at": started.isoformat(),
-                "finished_at": finished.isoformat(), "total_seconds": round((finished - started).total_seconds(), 1),
+                "finished_at": finished.isoformat(), "total_seconds": round((finished - started).total_seconds() - waited, 1),
+                **({"limit_wait_seconds": round(waited, 1)} if waited else {}),
                 "ai_review": {} if broken else steps.get("ai_review", {}).get("outputs") or {}}
 
     def _write_summary(self, crs: str, class_set: str) -> None:
