@@ -287,6 +287,17 @@ def test_refusing_shows_the_next_proposal_and_then_marking_by_hand(proposed: Pat
     assert gcp_review.marks_ready(proposed) and _adjust(proposed, proposed / "products" / "sparse" / "pre_gcp") is not None
 
 
+def test_refusing_keeps_clicks_that_are_switched_off(proposed: Path) -> None:
+    path = proposed / "control_points" / "detections.json"
+    clicks = _clicks(TARGETS["T2"], 3)[:2]
+    _mark(proposed, "T2", clicks)
+    for click in clicks:
+        application.toggle_control_point_observation({"name": "T2", "image": click["image"], "enabled": False})
+    application.decide_control_point_proposal({"accept": False})
+    kept = [item for item in load_detections(path)["T2"]["observations"] if item["source"] == "manual"]
+    assert [item["image"] for item in kept] == [click["image"] for click in clicks] and not any(item["enabled"] for item in kept)
+
+
 def test_single_points_can_be_corrected_left_out_and_added(proposed: Path) -> None:
     path = proposed / "control_points" / "detections.json"
     before = load_detections(path)["T2"]["observations"]

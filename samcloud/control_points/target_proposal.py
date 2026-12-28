@@ -127,9 +127,10 @@ def apply_solution(detections: dict[str, dict[str, Any]], solution: dict[str, An
     for name, entry in detections.items():
         entry.pop("proposed", None)
         entry.pop("residual_m", None)
-        entry["observations"] = marks_of({**entry, "proposed": False})
+        entry["observations"] = [item for item in entry["observations"] if item.get("source") == "manual"]  # also those switched off
         entry["triangulated_model_xyz"] = None
         found = (solution or {}).get("points", {}).get(name)
-        if found and not entry["observations"]:
-            entry["observations"] = [dict(item) for item in found["observations"]]
+        if found and not marks_of(entry):
+            clicked = {item["image"] for item in entry["observations"]}
+            entry["observations"] += [dict(item) for item in found["observations"] if item["image"] not in clicked]
             entry["proposed"], entry["residual_m"] = True, float(found["residual_m"])
