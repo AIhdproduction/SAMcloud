@@ -364,3 +364,26 @@ def test_outdoors_a_scanned_tree_and_fence_stay_and_a_phantom_may_go(tmp_path: P
     proposal = domain.new_proposal(haunted)
     proposal.apply(EditOp("delete_tree", "ghost", {}))
     assert "ghost" not in proposal.plan.elements
+
+
+@pytest.mark.parametrize("trimmed, beside, goes", [(0.9, True, True), (0.9, False, False), (0.6, True, False), ("moved", True, False)])
+def test_an_edge_trimmed_off_a_window_before_is_not_lost_again_when_the_rest_goes(trimmed, beside, goes) -> None:
+    from samcloud.assistant.visible_guard import window_losses
+
+    start = make_plan()
+    window = start.openings[1]
+    x, width = float(window.center[0]), float(window.width_m)
+    last = copy.deepcopy(start)
+    if trimmed == "moved":  # onto the other window: its own place is bare
+        last.openings[1].center = [x + 1.5 * width, 0.0]
+    else:
+        last.openings[1].width_m = trimmed * width
+        last.openings[1].center = [x - (1 - trimmed) / 2 * width, 0.0]
+    if beside:  # another window takes what is left of it, not the trimmed edge
+        other = copy.deepcopy(last.openings[1])
+        other.id, other.width_m = "O009", other.width_m + 0.02
+        last.openings.append(other)
+    after = copy.deepcopy(last)
+    after.openings = [item for item in after.openings if item.id != window.id]
+    assert window_losses(start, after, None, only={window.id})[window.id] > 0.05
+    assert (sum(window_losses(start, after, None, only={window.id}, last=last).values()) <= 0.05) == goes

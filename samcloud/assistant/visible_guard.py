@@ -67,6 +67,7 @@ GROUND_KINDS = ("curb", "pavement", "manhole", "marking")  # flush with the grou
 KEY_GROUND = "assistant.edit.visible_ground"
 CURB_TWIN_M = 0.15  # two curbs this close are the same one
 WINDOW_COVERAGE_TOLERANCE_M = 0.05
+TRIMMED_SHARE = 0.3  # like the share of an opening a new size may leave uncovered
 CLOSED_WINDOW_MIN_COVER = 0.85
 CLOSED_WINDOW_MAX_OFFSET_M = 0.015
 CLOSED_WINDOW_MAX_STEP_M = 0.02
@@ -595,8 +596,11 @@ def _closed_window(plan: Any, opening: Any, cloud: Any) -> bool:
     return _closed_window_status(plan, opening, cloud)[0]
 
 
-def window_losses(before: Any, after: Any, cloud: Any, *, only: set[str] | None = None) -> dict[str, float]:
-    """Lost metres per wall plane. Project both plans onto the same axis, including nearly coincident hosts."""
+def window_losses(before: Any, after: Any, cloud: Any, *, only: set[str] | None = None, last: Any = None) -> dict[str, float]:
+    """Lost metres per wall plane. Project both plans onto the same axis, including nearly coincident hosts.
+
+    ``last``: the plan right before this change.  An edge accepted changes trimmed off a window earlier (less than
+    ``TRIMMED_SHARE`` of it) is not lost once more; of a window they moved or cut further, all counts."""
     from shapely.geometry import LineString
     from shapely.ops import unary_union
 
@@ -632,6 +636,11 @@ def window_losses(before: Any, after: Any, cloud: Any, *, only: set[str] | None 
         for item in group:
             if item.id in old and item.id not in remaining and not new.covers(old[item.id]) and _safe(_closed_window, before, item, cloud):
                 old.pop(item.id)
+        if last is not None:
+            seen = unary_union([line for item in last.openings if _glazing(item) and (line := span(last, item)) is not None])
+            for key, line in old.items():
+                if 0.0 < line.difference(seen).length < TRIMMED_SHARE * line.length:
+                    old[key] = line.intersection(seen)
         covered = unary_union(list(old.values()))
         lost = covered.difference(new)
         # A position correction can move an edge without reducing the union length.
@@ -708,7 +717,7 @@ def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, 
     }
     removed = openings - {item.id for item in after.openings if _glazing(item)} - with_wall
     if any(item.id in removed and _glazing(item) for item in start.openings):
-        losses = window_losses(start, after, cloud, only=removed)
+        losses = window_losses(start, after, cloud, only=removed, last=before)
         unsettled = dict(losses)
         recorded: list[dict[str, Any]] = []
         for item in start.openings:
