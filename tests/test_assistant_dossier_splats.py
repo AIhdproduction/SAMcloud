@@ -132,8 +132,15 @@ def test_review_delivers_splats_without_a_tool_call(scene, monkeypatch, agentic,
     assert report.status in ("ok", "no_changes"), report.reason
     assert bool(received) == photos and bool(scene.calls) == photos
     if photos:
-        assert any("O002 front, O002 oblique" in text for text, _ in received)
-        assert all(len(images) <= 2 and all(data.startswith(b"\xff\xd8") for data in images) for _, images in received)
+        assert any("O002 (front+oblique)" in text for text, _ in received)
+        for text, images in received:
+            line = next(part for part in text.splitlines() if part.startswith("Splat views in order"))
+            names = line.split(": ", 1)[1].split(", ")
+            assert 1 <= len(images) == len(names) <= 2
+            for data in images:
+                assert data.startswith(b"\xff\xd8")
+                decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                assert decoded is not None and decoded.shape[1] > decoded.shape[0]
         assert report.photos_used == sum(len(images) for _, images in received)
         assert any(prompts_review.splat_hint(review._lang()) in text for text, _ in received)
     else:
@@ -204,3 +211,29 @@ def test_add_splats_logs_warning_on_renderer_error(scene, monkeypatch, caplog):
         dossier = DossierBuilder(scene.adapter).build(scene.adapter.item("O002"))
     assert dossier.get("splat_pending") is True
     assert any(record.levelno == logging.WARNING and "boom" in record.message for record in caplog.records)
+
+
+def test_review_batch_renders_splats_only_for_openings_and_doubtful_objects(scene):
+    from samcloud.assistant import review_tools_dossier
+
+    builder = DossierBuilder(scene.adapter)
+    data = builder.build_all(ids=["O002", "F001"], clusters=False, review=True)["dossiers"]
+    assert len(scene.calls) == 1
+    assert len(scene.calls[0][0]) == 2  # only O002 (front + oblique), not F001
+    assert [v["view"] for v in data["O002"]["splats"]] == ["front", "oblique"]
+    assert "splats" not in data["F001"]
+
+    # A single object_dossier call still renders splats for F001.
+    ctx = SimpleNamespace(
+        project=scene.project,
+        level_id=LEVEL_ID,
+        proposal=SimpleNamespace(plan=scene.adapter.model),
+        images_allowed=True,
+        settings=_settings(),
+        get_cloud=lambda: None,
+    )
+    payload, images = review_tools_dossier.object_dossier(ctx, "F001", max_images=3)
+    assert len(scene.calls) == 2
+    assert len(images) == 3 and images[2].startswith(b"\xff\xd8")
+    assert payload["images_sent"] == ["top.png", "side.png", "splat_front+oblique.jpg"]
+    assert [v["view"] for v in payload["splats"]] == ["front", "oblique"]

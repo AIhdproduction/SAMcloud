@@ -110,7 +110,7 @@ def _count_images(ctx: Any, images: list[bytes]) -> None:
 
 
 def object_dossier(ctx: Any, element_id: str, max_images: int = 3) -> tuple[dict[str, Any], list[bytes]]:
-    from samcloud.assistant.dossier import DossierBuilder, dossier_dir
+    from samcloud.assistant.dossier import DossierBuilder, dossier_dir, splats
 
     adapter = _adapter(ctx)
     item = _item(adapter, element_id)
@@ -121,15 +121,45 @@ def object_dossier(ctx: Any, element_id: str, max_images: int = 3) -> tuple[dict
     dossier = builder.build(item)
     folder = dossier_dir(adapter.project, adapter.scope, item.id)
     images: list[bytes] = []
+    sent_names: list[str] = []
     if want_images:
-        for name in (dossier.get("images") or [])[: int(max_images)]:
+        plan_views: list[tuple[str, bytes]] = []
+        photos: list[tuple[str, bytes]] = []
+        for name in dossier.get("images") or []:
+            if str(name).startswith("splat_"):
+                continue
             try:
-                images.append((folder / name).read_bytes())
+                raw = (folder / name).read_bytes()
             except OSError:
                 continue
-    payload = {key: value for key, value in dossier.items() if key not in ("key", "version", "built_s")}
+            if str(name).startswith("photo_"):
+                photos.append((str(name), raw))
+            else:
+                plan_views.append((str(name), raw))
+        splat_views: list[tuple[str, bytes]] = []
+        for entry in dossier.get("splats") or []:
+            fname = entry.get("file") if isinstance(entry, dict) else None
+            if not fname:
+                continue
+            try:
+                splat_views.append((str(entry.get("view") or "splat"), (folder / str(fname)).read_bytes()))
+            except OSError:
+                continue
+        splat_entry: list[tuple[str, bytes]] = []
+        if splat_views:
+            combined = splats.combine_views(splat_views)
+            if combined:
+                splat_entry.append((f"splat_{'+'.join(view for view, _ in splat_views)}.jpg", combined))
+        if getattr(item, "kind", "") == "opening" and splat_entry:
+            ordered = [*plan_views, *splat_entry, *photos]
+        else:
+            ordered = [*plan_views, *photos[:1], *splat_entry, *photos[1:]]
+        for name, raw in ordered[: int(max_images)]:
+            sent_names.append(name)
+            images.append(raw)
+    payload = {key: value for key, value in dossier.items() if key not in ("key", "version", "built_s", "splat_deferred")}
     if images:
-        payload["images_sent"] = (dossier.get("images") or [])[: len(images)]
+        payload["images_sent"] = sent_names
     _add_realism(ctx, item.id, payload, images, want_images, int(max_images))
     return payload, images
 

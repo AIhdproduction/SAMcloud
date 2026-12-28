@@ -166,6 +166,7 @@ def test_build_order_gives_buildings_photos_before_the_cut(
         photos: bool | None = None,
         force: bool = False,
         pending: Any = None,
+        auto_splat: bool = False,
     ) -> dict[str, Any]:
         seen[item.id] = photos
         return {

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import math
-import tempfile
+import shutil
 import time
 from itertools import product
 from pathlib import Path
@@ -102,8 +102,9 @@ def draw(adapter: Adapter, items: list[Item], deadline: float | None,
             return {key: {} for key in expected}
         rendered: dict[str, dict[str, bytes]] = {}
         checked: dict[str, int] = {}
-        with tempfile.TemporaryDirectory(prefix=splat_view.TEMP_PREFIX) as folder:
-            paths = splat_view._renderer().render_views(adapter.project, [row[2] for row in requests], Path(folder),
+        folder = splat_view._drawing_folder()
+        try:
+            paths = splat_view._renderer().render_views(adapter.project, [row[2] for row in requests], folder,
                                                         timeout_s=remaining())
             for (key, label, _), path in zip(requests, paths):
                 if remaining() <= 0:
@@ -118,9 +119,44 @@ def draw(adapter: Adapter, items: list[Item], deadline: float | None,
                                 rendered.setdefault(key, {})[label] = data
                 except Exception as error:
                     LOGGER.info("Splat view withheld for %s (%s)", key, type(error).__name__)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
         for key, count in expected.items():
             if rendered.get(key) or checked.get(key, 0) >= count:
                 results[key] = rendered.get(key, {})
     finally:
         splat_view.RENDER_LOCK.release()
     return results
+
+
+def combine_views(views: list[tuple[str, bytes]], *, quality: int = 72) -> bytes:
+    """Place an object's splat views side by side at equal height with short labels in one JPEG."""
+    import cv2
+
+    decoded: list[tuple[str, np.ndarray]] = []
+    for label, data in views:
+        if not data:
+            continue
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if image is not None:
+            decoded.append((str(label), image))
+    if not decoded:
+        return b""
+    target_h = max(image.shape[0] for _, image in decoded)
+    bar_h, gap_w = 24, 4
+    panels: list[np.ndarray] = []
+    for index, (label, image) in enumerate(decoded):
+        h, w = image.shape[:2]
+        if h != target_h:
+            new_w = max(1, round(w * target_h / float(h)))
+            interp = cv2.INTER_AREA if target_h < h else cv2.INTER_LINEAR
+            image = cv2.resize(image, (new_w, target_h), interpolation=interp)
+        bar = np.full((bar_h, image.shape[1], 3), 30, dtype=np.uint8)
+        cv2.putText(bar, label[:24], (8, bar_h - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (240, 240, 240), 1, cv2.LINE_AA)
+        panel = np.vstack((bar, image))
+        if index > 0:
+            panels.append(np.full((panel.shape[0], gap_w, 3), 24, dtype=np.uint8))
+        panels.append(panel)
+    combined = np.hstack(panels)
+    ok, encoded = cv2.imencode(".jpg", combined, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    return encoded.tobytes() if ok else b""

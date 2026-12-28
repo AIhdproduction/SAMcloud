@@ -1944,7 +1944,7 @@ def _prepare_dossiers(
     if not bool(getattr(settings, "review_dossiers", True)):
         return {}, []
     try:
-        from samcloud.assistant.dossier import DossierBuilder, adapter_for, public_row
+        from samcloud.assistant.dossier import DossierBuilder, adapter_for, auto_splat_dossier, public_row
         from samcloud.assistant.dossier.build import quality_findings
 
         seconds = float(getattr(settings, "review_dossier_seconds", 0) or 0) or min(
@@ -1963,11 +1963,14 @@ def _prepare_dossiers(
         builder = DossierBuilder(
             adapter, photos=photos, log=log, quality=quality_findings(card)
         )
-        built = builder.build_all(deadline=deadline)
+        built = builder.build_all(deadline=deadline, review=True)
         if photos and splat_images is not None:
             from samcloud.assistant.dossier import dossier_dir
 
+            has_ifc_props = bool(adapter.props())
             for key, dossier in built["dossiers"].items():
+                if not auto_splat_dossier(dossier, has_ifc_props):
+                    continue
                 for view in dossier.get("splats", []):
                     try:
                         image = (dossier_dir(project, scope, key) / view["file"]).read_bytes()
@@ -3287,22 +3290,6 @@ def _review(
             log("visual pass: no todo items (batch order unchanged)")
 
     splat_limit = min(budget["photos_per_batch"], profile.images_per_call, profile.images_per_turn)
-    if vision and splat_images and splat_limit:
-        # A prompt is one image call. Keep both views together where the profile permits it.
-        split = []
-        for batch in batches:
-            part, count = [], 0
-            for row in batch:
-                size = min(splat_limit, len(splat_images.get(str(row["id"]), [])))
-                if count + size > splat_limit:
-                    split.append(part)
-                    part, count = [], 0
-                part.append(row)
-                count += size
-            if part:
-                split.append(part)
-        batches[:] = split
-        max_turns = max(max_turns, 2 * len(batches) + 2)
 
     def _turn(
         live: list[dict[str, Any]], index: int, label: str
@@ -3345,8 +3332,9 @@ def _review(
         ]
         batch_tool_calls = batch_calls(live)
         images = []
-        if vision and splat_images:
+        if vision and splat_images and splat_limit:
             from samcloud.assistant import prompts_review
+            from samcloud.assistant.dossier import splats
 
             hint = prompts_review.splat_hint(_lang())
             limit = min(splat_limit, lean_plan.photos) if lean_plan.lean else splat_limit
@@ -3354,10 +3342,17 @@ def _review(
                 limit = min(limit, max(0, int((max_prompt - len(prompt_text) / 3 - 100 - len(hint) / 3) // 2000)))
             labels = []
             for row in live:
+                if len(images) >= limit:
+                    break
                 key = str(row["id"])
-                for view, image in splat_images.get(key, [])[:limit - len(images)]:
-                    labels.append(f"{key} {view}")
-                    images.append(image)
+                views = splat_images.get(key)
+                if not views:
+                    continue
+                combined = splats.combine_views(views)
+                if not combined:
+                    continue
+                labels.append(f"{key} ({'+'.join(view for view, _ in views)})")
+                images.append(combined)
             if images:
                 prompt_text += f"\nSplat views in order (target centred): {', '.join(labels)}\n{hint}"
         finished, result = ask(prompt_text, selection, batch_tool_calls, label=label, images=images)

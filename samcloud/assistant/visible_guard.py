@@ -65,6 +65,14 @@ GROUND_KINDS = ("curb", "pavement", "manhole", "marking")  # flush with the grou
 KEY_GROUND = "assistant.edit.visible_ground"
 CURB_TWIN_M = 0.15  # two curbs this close are the same one
 WINDOW_COVERAGE_TOLERANCE_M = 0.05
+CLOSED_WINDOW_MIN_COVER = 0.85
+CLOSED_WINDOW_MAX_OFFSET_M = 0.015
+CLOSED_WINDOW_MAX_STEP_M = 0.02
+CLOSED_WINDOW_REF_REACH_M = 0.50
+CLOSED_WINDOW_EDGE_INNER_M = 0.20
+CLOSED_WINDOW_EDGE_OUTER_M = 0.30
+CLOSED_WINDOW_MIN_SIDE_POINTS = 10
+CLOSED_WINDOW_MIN_EDGE_POINTS = 8
 
 
 def _inside(polygon: Any, xy: np.ndarray) -> np.ndarray:
@@ -451,26 +459,103 @@ def _glazing(item: Any) -> bool:
     return item.kind == "window" or bool(getattr(item, "glazed", False))
 
 
-def _closed_window(plan: Any, opening: Any, cloud: Any) -> bool:
-    """Require a dense, continuous wall across the opening, with no evidence of glazing or a view outside."""
+def _closed_window_status(plan: Any, opening: Any, cloud: Any) -> tuple[bool, str]:
+    """Require a dense, continuous, flush wall across the opening, with no glazing or view outside."""
+    from shapely.geometry import LineString
+
     from samcloud.assistant.edits_review_rooms import ADD_OPENING_MAX_WALL_POINTS_M2
     from samcloud.assistant.review_tools import _opening_fit
 
     if cloud is None or opening.kind != "window" or opening.glazed:
-        return False
+        return False, ""
     fit = _opening_fit(cloud, plan, opening)
     if fit["wall_points_per_m2"] <= ADD_OPENING_MAX_WALL_POINTS_M2:
-        return False
+        return False, ""
     volume = _indoor_volume(plan, "opening", opening)
+    if volume is None:
+        return False, ""
     points, tags = _Scan(cloud).pick(volume[0].buffer(MARGIN_M, join_style=2), *volume[1:])
     counts = cloud.class_counts(tags)
     if any(counts.get(name) for name in ("window", "door", "glass", "light", "sky", "outside", "exterior")):
-        return False
-    if any(word in opening.evidence.lower() for word in ("glazing", "glass", "light", "outside", "exterior", "sky")):
-        return False
-    axis = np.asarray((math.cos(opening.axis_angle), math.sin(opening.axis_angle)))
-    wall = points[(cloud.cls[tags] == 2) & _inside(volume[0].buffer(0.01), points[:, :2])]
-    return len(wall) >= MIN_POINTS and _cover(volume, wall, CELL_M, axis) >= CONTAINED
+        return False, ""
+    if any(word in (opening.evidence or "").lower() for word in ("glazing", "glass", "light", "outside", "exterior", "sky")):
+        return False, ""
+    upm = float(plan.units_per_metre or 1.0)
+    centre = np.asarray(opening.center, dtype=float)[:2] / upm
+    axis = np.asarray((math.cos(opening.axis_angle), math.sin(opening.axis_angle)), dtype=float)
+    normal = np.asarray((-axis[1], axis[0]), dtype=float)
+    half_w = float(opening.width_m) / 2.0
+    sill, head = float(opening.sill_m), float(opening.head_m)
+    half_t = max(float(getattr(opening, "wall_thickness_m", 0.0) or 0.0), 0.1) / 2.0
+    storey = cloud.storey_height_m() or 2.5
+    ref_high = min(storey - 0.05, head + CLOSED_WINDOW_REF_REACH_M)
+    ref_poly = LineString([
+        tuple(centre - axis * (half_w + CLOSED_WINDOW_REF_REACH_M)),
+        tuple(centre + axis * (half_w + CLOSED_WINDOW_REF_REACH_M)),
+    ]).buffer(half_t + MARGIN_M, cap_style=2)
+    host = next((w for w in plan.walls if w.id == opening.host_wall_id), None)
+    if host is not None and (host_vol := _safe(_indoor_volume, plan, "wall", host)) is not None:
+        ref_poly = ref_poly.intersection(host_vol[0].buffer(MARGIN_M, join_style=2))
+    for other in plan.walls:
+        if host is not None and other.id == host.id or len(other.centreline) < 2:
+            continue
+        p0, p1 = np.asarray(other.centreline[0][:2], float), np.asarray(other.centreline[-1][:2], float)
+        length = float(np.linalg.norm(p1 - p0))
+        if length <= 1e-6 or abs(float(axis @ ((p1 - p0) / length))) >= 0.9:
+            continue
+        if (other_vol := _safe(_indoor_volume, plan, "wall", other)) is not None:
+            ref_poly = ref_poly.difference(other_vol[0].buffer(0.03, join_style=2).difference(volume[0].buffer(0.03, join_style=2)))
+    all_pts, all_tags = _Scan(cloud).pick(ref_poly, sill, max(head, ref_high))
+    wall_pts = all_pts[cloud.cls[all_tags] == 2]
+    if not len(wall_pts):
+        return False, ""
+    rel = wall_pts[:, :2] - centre
+    u, n, z = rel @ axis, rel @ normal, wall_pts[:, 2]
+    open_mask = (np.abs(u) <= half_w) & (np.abs(n) <= half_t + 0.03) & (z >= sill) & (z <= head)
+    if int(open_mask.sum()) < MIN_POINTS:
+        return False, ""
+    nu = max(1, math.ceil(float(opening.width_m) / CELL_M))
+    nz = max(1, math.ceil(max(head - sill, 1e-6) / CELL_M))
+    cu = np.clip(np.floor((u[open_mask] + half_w) / CELL_M).astype(int), 0, nu - 1)
+    cz = np.clip(np.floor((z[open_mask] - sill) / CELL_M).astype(int), 0, nz - 1)
+    cover = len(np.unique(np.column_stack((cu, cz)), axis=0)) / float(nu * nz)
+    if cover < CLOSED_WINDOW_MIN_COVER:
+        return False, f"only {cover:.0%} of the opening is covered in 0.10 m cells (need 85%)"
+    ref_low = max(0.08, sill)
+    left_ref = (u < -half_w - 0.02) & (u >= -half_w - CLOSED_WINDOW_REF_REACH_M) & (z >= ref_low) & (z <= head)
+    right_ref = (u > half_w + 0.02) & (u <= half_w + CLOSED_WINDOW_REF_REACH_M) & (z >= ref_low) & (z <= head)
+    top_ref = (np.abs(u) <= half_w) & (z > head + 0.02) & (z <= ref_high)
+    ref_mask = left_ref | right_ref | top_ref
+    edges = (
+        (open_mask & (u <= -half_w + CLOSED_WINDOW_EDGE_INNER_M), left_ref & (u >= -half_w - CLOSED_WINDOW_EDGE_OUTER_M)),
+        (open_mask & (u >= half_w - CLOSED_WINDOW_EDGE_INNER_M), right_ref & (u <= half_w + CLOSED_WINDOW_EDGE_OUTER_M)),
+        (open_mask & (z >= head - CLOSED_WINDOW_EDGE_INNER_M), top_ref & (z <= head + CLOSED_WINDOW_EDGE_OUTER_M)),
+    )
+    compared = 0
+    for sign in (1.0, -1.0):
+        side_mask = (n >= 0.0) if sign > 0 else (n < 0.0)
+        open_side = n[open_mask & side_mask]
+        if len(open_side) < CLOSED_WINDOW_MIN_SIDE_POINTS:
+            continue
+        ref_side = n[ref_mask & side_mask]
+        if len(ref_side) < CLOSED_WINDOW_MIN_SIDE_POINTS:
+            return False, "surface is offset or unverified on one wall side: blinds or curtain possible"
+        if abs(float(np.median(open_side)) - float(np.median(ref_side))) > CLOSED_WINDOW_MAX_OFFSET_M:
+            return False, "surface is offset from the wall: blinds or curtain possible"
+        for inner_mask, outer_mask in edges:
+            inner_side, outer_side = n[inner_mask & side_mask], n[outer_mask & side_mask]
+            if len(inner_side) >= CLOSED_WINDOW_MIN_EDGE_POINTS and len(outer_side) >= CLOSED_WINDOW_MIN_EDGE_POINTS:
+                if abs(float(np.median(inner_side)) - float(np.median(outer_side))) > CLOSED_WINDOW_MAX_STEP_M:
+                    return False, "step at opening edge: blinds or curtain possible"
+        compared += 1
+    if compared == 0:
+        return False, "surface is offset or unverified against the wall: blinds or curtain possible"
+    return True, ""
+
+
+def _closed_window(plan: Any, opening: Any, cloud: Any) -> bool:
+    """Require a dense, continuous, flush wall across the opening, with no evidence of glazing or a view outside."""
+    return _closed_window_status(plan, opening, cloud)[0]
 
 
 def window_losses(before: Any, after: Any, cloud: Any, *, only: set[str] | None = None) -> dict[str, float]:
@@ -550,19 +635,23 @@ def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, 
         if opening.id not in openings:
             continue
         there = any(item.id == opening.id for item in after.openings)
-        if not there and not _glazing(opening) and opening.host_wall_id in old and opening.host_wall_id not in new:
+        if not there and opening.host_wall_id in old and opening.host_wall_id not in new:
             continue  # judged with its wall
         volume = _safe(_indoor_volume, start, "opening", opening)
         if volume is not None:
             links |= _check_opening(start, after, opening, volume, scan, params, removed=not there)
-    removed = openings - {item.id for item in after.openings if _glazing(item)}
+    with_wall = {item.id for item in start.openings if item.host_wall_id in old and item.host_wall_id not in new}
+    removed = openings - {item.id for item in after.openings if _glazing(item)} - with_wall
     if any(item.id in removed and _glazing(item) for item in start.openings):
         losses = window_losses(start, after, cloud, only=removed)
         if sum(losses.values()) > WINDOW_COVERAGE_TOLERANCE_M:
             from samcloud.assistant.edits import EditError
 
             key = next(iter(losses))
-            raise EditError(f"{key}: no other window covers this span and the points do not prove a closed wall. "
+            item = next((opening for opening in start.openings if opening.id == key), None)
+            why = _safe(_closed_window_status, start, item, cloud) if item is not None else None
+            detail = f" ({why[1]})" if isinstance(why, tuple) and why[1] else ""
+            raise EditError(f"{key}: no other window covers this span and the points do not prove a closed wall{detail}. "
                             "Keep the window or correct its size and position.", key=KEY, params={"id": key})
     return links
 

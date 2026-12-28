@@ -1171,6 +1171,7 @@ def _attempt(
         result.images_seen = True
         if review:
             ctx.stats["images"] = len(images)
+            ctx.stats["splat_images"] = len(images)
     conv.versions = context_versions or conv.versions
     if conv.versions[0][0]:
         inner = conv._context_for
@@ -1448,6 +1449,38 @@ def _review_budget(settings: Any, max_calls: int, domain: Any, tier: str, extra:
     return ToolBudget.for_turn(settings, max_calls, edit_names=edit_names, script_names=list(extra or {}))
 
 
+def _call_has_splats(ctx: Any, call: ToolCall, result: ToolResult) -> bool:
+    """True when the turn or this tool call includes splat images."""
+    stats = getattr(ctx, "stats", None)
+    if isinstance(stats, dict) and stats.get("splat_images"):
+        return True
+    name = str(getattr(call, "name", "") or "").rsplit("__", 1)[-1]
+    if name == "splat_view":
+        return True
+    if name == "object_dossier":
+        try:
+            payload = json.loads(result.content)
+            return any(str(item).startswith("splat") for item in (payload.get("images_sent") or []))
+        except (TypeError, ValueError, AttributeError):
+            return False
+    return False
+
+
+def _note_dropped_images(content: str, kept: int, dropped: int) -> str:
+    note = f"{dropped} image(s) omitted due to the turn image budget ({kept} attached)."
+    try:
+        payload = json.loads(content)
+        if isinstance(payload, dict):
+            payload["images_omitted"] = dropped
+            payload["image_budget_note"] = note
+            if isinstance(payload.get("images_sent"), list):
+                payload["images_sent"] = payload["images_sent"][:kept]
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        pass
+    return f"{content}\n{note}" if content else note
+
+
 def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None, requests: Any = None) -> ToolResult:
     """Run one tool call: a tool of ``extra`` (a run's own tools, also under a prefixed name) through its handler,
     everything else through :func:`samcloud.assistant.tools.dispatch`.  Never raises.  ``requests``: the turn's
@@ -1460,9 +1493,13 @@ def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None, requests: 
         allowed, _ = images_left(ctx)
         used = ctx.stats.get("images", 0)
         result = _run_tool(ctx, call, extra)
-        if result.images:
+        if result.images and _call_has_splats(ctx, call, result):
+            before = len(result.images)
             result.images = result.images[:allowed]
             ctx.stats["images"] = used + len(result.images)
+            dropped = before - len(result.images)
+            if dropped > 0:
+                result.content = _note_dropped_images(result.content, len(result.images), dropped)
         return result
     return _run_tool(ctx, call, extra)
 
