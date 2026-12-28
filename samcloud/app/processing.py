@@ -18,7 +18,7 @@ from samcloud.acquisition.video import effective_image_directory
 from samcloud.app import splat_jobs
 from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import catalogue, t
-from samcloud.app.workflow_results import job_alive, steps_of_finished_cloud, stopped_after_cloud
+from samcloud.app.workflow_results import job_alive, shown_workflow, steps_of_finished_cloud, stopped_after_cloud
 from samcloud.classification.custom import project_classes_path
 from samcloud.colmap.depth_prior import project_depth_model
 from samcloud.core.configuration import load_global_config
@@ -101,27 +101,21 @@ class ProcessingManager:
     def __init__(self, app_state: ApplicationState) -> None:
         self._state = app_state
         self._jobs: dict[Path, subprocess.Popen[str]] = {}
-        self._review_jobs: set[Path] = set()
+        self._stopping: set[Path] = set()
         self._lock = Lock()
+        self._stop_lock = Lock()
 
     def is_running(self, project_directory: Path) -> bool:
         """Return whether a pipeline or export job is still running."""
         project_directory = project_directory.resolve()
         with self._lock:
-            if project_directory in self._review_jobs:
-                return True
             process = self._jobs.get(project_directory)
-            if process is None:
-                return False
-            if process.poll() is None:
-                return True
-            self._jobs.pop(project_directory, None)
-            return False
+            return (process is not None and process.poll() is None) or project_directory in self._stopping
 
     def any_running(self) -> bool:
         """Whether a pipeline, export or control-point job of any project is still running."""
         with self._lock:
-            return bool(self._review_jobs) or any(process.poll() is None for process in self._jobs.values())
+            return bool(self._stopping) or any(process.poll() is None for process in self._jobs.values())
 
     def optimize_control_points(self, project_directory: Path) -> None:
         """Start only the reviewed GCP adjustment, never a new dense pipeline."""
@@ -139,31 +133,58 @@ class ProcessingManager:
             "progress": {"percent": 56, "stage": "Optimizing control points", "detail": ""},
         })
         self._state.projects.save(project_directory, project)
-        with self._lock:
-            self._review_jobs.add(project_directory)
-        Thread(target=self._watch_control_point_optimization, args=(project_directory, project), daemon=True).start()
-
-    def _watch_control_point_optimization(self, project_directory: Path, project: dict[str, Any]) -> None:
+        command = [sys.executable, "-m", "samcloud.app.processing", "--project", str(project_directory)]
         try:
-            optimize_control_points(project_directory, project)
-            refreshed = self._state.projects.load(project_directory)
-            refreshed.setdefault("workflow", {})["control_points"] = "waiting"
-            refreshed.setdefault("processing", {}).update({
-                "completed_at": datetime.now(timezone.utc).isoformat(),
-                "progress": {"percent": 57, "stage": "Control points optimized", "detail": ""},
-            })
-            self._state.projects.save(project_directory, refreshed)
-        except (OSError, ValueError, RuntimeError) as error:
-            refreshed = self._state.projects.load(project_directory)
-            refreshed.setdefault("workflow", {})["control_points"] = "waiting"
-            refreshed.setdefault("processing", {}).update({
-                "last_error": str(error),
-                "progress": {"percent": 57, "stage": "Control-point optimization failed", "detail": str(error)},
-            })
-            self._state.projects.save(project_directory, refreshed)
+            process = self._launch(command, project_directory / "reports" / "control_points.log")
+        except OSError as error:
+            project["workflow"]["control_points"] = "waiting"
+            project["processing"]["last_error"] = str(error)
+            self._state.projects.save(project_directory, project)
+            raise
+        self._track(project_directory, "control_points", process)
+
+    def _track(self, directory: Path, mode: str, process: subprocess.Popen) -> None:
+        """Keep the launcher visible even before the engine writes its own lock, and across app restarts."""
+        phase = {"control_points": "control_points", "resume": "dense_cloud", "reclassify": "classification",
+                 "refine": "refinement", "export": "splat", "continue": "splat"}.get(mode, "acquisition")
+        if getattr(process, "pid", None):
+            record_run(directory / "products", phase, process.pid)
+        with self._lock:
+            self._jobs[directory] = process
+        if mode == "export":
+            Thread(target=self._watch_export, args=(directory, process), daemon=True).start()
+        else:
+            Thread(target=self._watch_pipeline, args=(directory, mode, process), daemon=True).start()
+
+    def current_process(self, directory: Path) -> subprocess.Popen | None:
+        with self._lock:
+            process = self._jobs.get(directory)
+            return process if process is not None and process.poll() is None else None
+
+    def stop(self, directory: Path, expected: tuple) -> bool:
+        """Claim the run before terminating it so its watcher cannot publish a failure."""
+        from samcloud.app.stop_run import stop_run
+
+        directory = directory.resolve()
+        with self._lock:
+            if directory in self._stopping:
+                return False
+            self._stopping.add(directory)
+        try:
+            with self._stop_lock:
+                return stop_run(self, self._state.projects, directory, expected)
         finally:
             with self._lock:
-                self._review_jobs.discard(project_directory)
+                self._stopping.discard(directory)
+
+    def forget_stopped(self, directory: Path, pids: set[int]) -> None:
+        with self._lock:
+            if getattr(self._jobs.get(directory), "pid", None) in pids:
+                self._jobs.pop(directory)
+
+    def _owns_result(self, directory: Path, process: subprocess.Popen) -> bool:
+        with self._stop_lock, self._lock:
+            return self._jobs.get(directory) is process
 
     def start_pipeline(self, project_directory: Path) -> None:
         """Run alignment, dense reconstruction, and SAM3, leaving LAS manual."""
@@ -185,6 +206,7 @@ class ProcessingManager:
             if pye57_missing():
                 raise ValueError(t("projects.scan.error.pye57_missing"))
             mode = "scan"
+        project.setdefault("processing", {})["previous_workflow"] = shown_workflow(project, project_directory)
         workflow["alignment"] = "skipped" if scan else "running"
         workflow["control_points"] = "not_started" if mode in {"after_alignment", "automatic", "auto"} else "skipped"
         workflow["dense_cloud"] = "skipped" if scan else "queued"
@@ -210,13 +232,7 @@ class ProcessingManager:
             project.setdefault("processing", {})["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
-        with self._lock:
-            self._jobs[project_directory] = process
-        Thread(
-            target=self._watch_pipeline,
-            args=(project_directory, mode, process),
-            daemon=True,
-        ).start()
+        self._track(project_directory, mode, process)
 
     def export_las(self, project_directory: Path) -> None:
         """Export the classified PLY to LAS as a separate manual action."""
@@ -298,10 +314,7 @@ class ProcessingManager:
             project.setdefault("processing", {})["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
-        record_run(project_directory / "products", "splat", getattr(process, "pid", None))  # everything up to the exports is done
-        with self._lock:
-            self._jobs[project_directory] = process
-        Thread(target=self._watch_export, args=(project_directory, process), daemon=True).start()
+        self._track(project_directory, "export", process)
 
     def refine_from_cache(self, project_directory: Path) -> None:
         """Re-run only workflow step 6 from the project's processing cache."""
@@ -331,9 +344,7 @@ class ProcessingManager:
             project["processing"]["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
-        with self._lock:
-            self._jobs[project_directory] = process
-        Thread(target=self._watch_pipeline, args=(project_directory, "refine", process), daemon=True).start()
+        self._track(project_directory, "refine", process)
 
     def continue_after_cloud(self, project_directory: Path, *, without_splat: bool = False) -> None:
         """Continue a run that stopped after its cloud was finished: splat, then the exports. Nothing is classified again."""
@@ -364,10 +375,7 @@ class ProcessingManager:
             self._state.projects.save(project_directory, project)
             raise
         supersede_finished_cloud(project_directory / "products", False)
-        record_run(project_directory / "products", "splat", getattr(process, "pid", None))  # until it does so itself
-        with self._lock:
-            self._jobs[project_directory] = process
-        Thread(target=self._watch_pipeline, args=(project_directory, "refine", process), daemon=True).start()
+        self._track(project_directory, "continue", process)
 
     def settings_changed_since_cloud(self, project_directory: Path, note: dict[str, Any]) -> bool:
         """Whether the project asks for another classified cloud than the one of the stopped run."""
@@ -405,9 +413,7 @@ class ProcessingManager:
             project["processing"]["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
-        with self._lock:
-            self._jobs[project_directory] = process
-        Thread(target=self._watch_pipeline, args=(project_directory, "reclassify", process), daemon=True).start()
+        self._track(project_directory, "reclassify", process)
 
     def continue_after_control_points(self, project_directory: Path) -> None:
         """Start Phase B after validating that enough GCP clicks are available."""
@@ -451,9 +457,7 @@ class ProcessingManager:
             project["processing"]["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
-        with self._lock:
-            self._jobs[project_directory] = process
-        Thread(target=self._watch_pipeline, args=(project_directory, "resume", process), daemon=True).start()
+        self._track(project_directory, "resume", process)
 
     @staticmethod
     def _ensure_georeference(project_directory: Path) -> Path | None:
@@ -632,6 +636,8 @@ class ProcessingManager:
     def _watch_pipeline(self, project_directory: Path, mode: str, process: subprocess.Popen[str]) -> None:
         launched_at = time.time()
         return_code = process.wait()
+        if not self._owns_result(project_directory, process):
+            return
         try:  # per-run copy of pipeline.log for the processing protocol (never overwrites, never raises)
             from samcloud.report.run_metrics_writer import archive_pipeline_log
 
@@ -640,7 +646,18 @@ class ProcessingManager:
             pass
         project = self._state.projects.load(project_directory)
         workflow = project.setdefault("workflow", {})
-        if return_code == 0 and mode == "refine":
+        if mode == "control_points":
+            workflow["control_points"] = "waiting"
+            stage = "Control-point optimization failed" if return_code else "Control points optimized"
+            detail = ""
+            if return_code:
+                try:
+                    detail = (project_directory / "reports" / "control_points.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1]
+                except (OSError, IndexError):
+                    detail = stage
+            project["processing"].update(completed_at=datetime.now(timezone.utc).isoformat(), last_error=detail,
+                                         progress={"percent": 57, "stage": stage, "detail": detail})
+        elif return_code == 0 and mode in {"refine", "continue"}:
             workflow["refinement"] = "completed"
             project.setdefault("processing", {}).update({
                 "completed_at": datetime.now(timezone.utc).isoformat(),
@@ -692,7 +709,7 @@ class ProcessingManager:
                 "progress": {"percent": 100, "stage": "Complete", "detail": ""},
             })
         else:
-            current = ("refinement" if mode == "refine" else "classification" if mode in ("reclassify", "scan")
+            current = ("refinement" if mode in {"refine", "continue"} else "classification" if mode in ("reclassify", "scan")
                        else "alignment" if workflow.get("dense_cloud") == "queued" else "dense_cloud")
             workflow[current] = "failed"
             project.setdefault("processing", {})["last_error"] = (
@@ -702,12 +719,19 @@ class ProcessingManager:
                 "stage": "Failed",
                 "detail": project["processing"]["last_error"],
             })
+        project["processing"].pop("previous_workflow", None)
+        # A failed run or a pause for control points has no pending workers.
+        for key, value in workflow.items():
+            if value in ("running", "queued"):
+                workflow[key] = "not_started"
         self._state.projects.save(project_directory, project)
         with self._lock:
             self._jobs.pop(project_directory, None)
 
     def _watch_export(self, project_directory: Path, process: subprocess.Popen[str]) -> None:
         return_code = process.wait()
+        if not self._owns_result(project_directory, process):
+            return
         project = self._state.projects.load(project_directory)
         workflow = project.setdefault("workflow", {})
         if return_code == 0:
@@ -817,6 +841,7 @@ _SCAN_DETAIL_KEYS = {  # details of samcloud.scan.run: "<label> <done>/<total>"
 _SCAN_DETAIL_KEYS["Video analysis"] = "processing.video_analysis"  # samcloud.acquisition.video.extract_frames
 _SCAN_DETAIL = re.compile(r"(.+) (\d+)/(\d+)")
 _AI_REVIEW_DETAIL = re.compile(r"(?:(.+): )?AI review")  # samcloud.engine.auto_dxf.REVIEW_DETAIL
+_LIMIT_WAIT_DETAIL = re.compile(r"waiting for the Claude usage limit until (\d\d:\d\d)")  # samcloud.assistant.limit_wait
 
 
 def display_progress_text(text: object) -> object:
@@ -833,6 +858,9 @@ def display_progress_text(text: object) -> object:
     review = _AI_REVIEW_DETAIL.fullmatch(text)
     if review is not None:  # automatic DXF/IFC stage while the AI review of a storey runs
         return t("ai_review.progress_level", level=review.group(1)) if review.group(1) else t("ai_review.progress")
+    waiting = _LIMIT_WAIT_DETAIL.fullmatch(text)
+    if waiting is not None:
+        return t("ai_review.progress_waiting", time=waiting.group(1))
     counted = _SCAN_DETAIL.fullmatch(text)
     if counted is not None and counted.group(1) in _SCAN_DETAIL_KEYS:
         return t(_SCAN_DETAIL_KEYS[counted.group(1)], done=counted.group(2), total=counted.group(3))
@@ -845,3 +873,15 @@ def display_progress_text(text: object) -> object:
         if value == text and catalogue_key.startswith(_KNOWN_TEXT_PREFIXES):
             return t(catalogue_key)
     return text
+
+
+if __name__ == "__main__":
+    import argparse
+
+    from samcloud.core.project_manager import ProjectManager
+
+    parser = argparse.ArgumentParser(description="Optimize reviewed control points")
+    parser.add_argument("--project", type=Path, required=True)
+    directory = parser.parse_args().project.resolve()
+    record_run(directory / "products", "control_points")
+    optimize_control_points(directory, ProjectManager().load(directory))

@@ -338,6 +338,7 @@ def empty_report(
         "cache_write_tokens": 0,
         "cost_usd": None,
         "seconds": round(float(seconds), 3),
+        "limit_wait_seconds": 0.0,
         "summary": "",
         "elements_total": 0,
         "elements_checked": 0,
@@ -705,6 +706,8 @@ def format_time(report: dict[str, Any]) -> str:
             limit=format_duration(limit),
             objects=_count(report, "elements_total"),
         )
+    if waited := _count(report, "limit_wait_seconds"):
+        text += _t("ai_review.line.limit_wait", " + {time} waiting for the usage limit", time=format_duration(waited))
     return text
 
 
@@ -1387,8 +1390,11 @@ def run_review_step(
     DXF and IFC are exported again (:func:`refresh_exports`, ``exporter`` replaces the in-process export in tests) in
     ``language`` (the DXF job's ``--lang``, the language its final export writes; None = none, as in that export).
     """
+    from samcloud.assistant import limit_wait
+    from samcloud.core import awake
+
     log = safe_logger(logger)
-    started = time.monotonic()
+    started = limit_wait.working_clock()  # waiting for the usage limit counts towards no time limit
     if fresh and ai_review is None:
         ai_review = True
     override = run_override(ai_review, project_dir)
@@ -1449,11 +1455,14 @@ def run_review_step(
     abandoned = threading.Event()
     box: dict[str, Any] = {}
     # progress = any progress call or log line of the review (the long pre-steps log heartbeats); the last one is
-    # named in a hang guard / timeout report so the step that hung is visible
-    alive: dict[str, Any] = {"at": time.monotonic(), "text": ""}
+    # named in a hang guard / timeout report so the step that hung is visible.  A sleeping computer is no silence.
+    def now() -> float:
+        return awake.clock(time.monotonic())
+
+    alive: dict[str, Any] = {"at": now(), "text": ""}
 
     def guarded_progress(fraction: float, stage: str) -> None:
-        alive["at"] = time.monotonic()
+        alive["at"] = now()
         alive["text"] = str(stage or "")
         if abandoned.is_set():
             raise _Abandoned("AI review abandoned")
@@ -1461,7 +1470,7 @@ def run_review_step(
             progress(fraction, stage)
 
     def review_log(text: str) -> None:
-        alive["at"] = time.monotonic()
+        alive["at"] = now()
         alive["text"] = str(text or "")
         log(text)
 
@@ -1489,7 +1498,7 @@ def run_review_step(
         extras["gpu"] = gpu
     thread = threading.Thread(target=target, name=f"ai-review-{scope}", daemon=True)
     # the hang guard watches the review itself: the fresh undo and the GPU release above do not count as silence
-    alive["at"] = time.monotonic()
+    alive["at"] = now()
     thread.start()
     cancelled = False
     stalled = False
@@ -1498,14 +1507,15 @@ def run_review_step(
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
-        if limit is not None and time.monotonic() - started > limit:
+        if limit is not None and limit_wait.working_clock() - started > limit:
             break
-        if time.monotonic() - alive["at"] > STALL_SECONDS:
+        if now() - alive["at"] > STALL_SECONDS:
             stalled = True
             break
-    seconds = time.monotonic() - started
+    seconds = limit_wait.working_clock() - started
     if thread.is_alive():
         abandoned.set()
+        limit_wait.abort()
         if cancelled:
             from samcloud.dxf.cancel import Cancelled
 
@@ -1521,7 +1531,7 @@ def run_review_step(
         last = alive["text"].replace("[AI review] ", "", 1).strip()
         if last:
             report["last_activity"] = last[:300]
-            report["last_activity_age_s"] = round(time.monotonic() - alive["at"], 1)
+            report["last_activity_age_s"] = round(now() - alive["at"], 1)
             log(
                 f"AI review: last activity {report['last_activity_age_s']:.0f} s before the stop: {report['last_activity']}"
             )

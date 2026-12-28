@@ -32,6 +32,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from samcloud.assistant import limit_wait
+from samcloud.drone.env_job import follow_ai
+
 STAGE_TEXT = "DXF/IFC export"
 REVIEW_DETAIL = "AI review"
 """Progress detail suffix while the AI review of a storey runs (translated via ``ai_review.progress_level``)."""
@@ -129,6 +132,7 @@ def _combine_metrics(project_dir: Path, runs: list[dict[str, Any]], levels: list
     for run in runs:
         for name, seconds in (run.get("step_seconds") or {}).items():
             steps[name] = round(steps.get(name, 0.0) + float(seconds), 3)
+    waited = sum(float(run.get("limit_wait_seconds") or 0.0) for run in runs)
     all_done = all(run.get("status") == "completed" for run in runs) and len(runs) == len(levels)
     reviews = [{"level": run.get("level"), **run["ai_review"]} for run in runs if isinstance(run.get("ai_review"), dict)]
     write_dxf_run_metrics(project_dir, {
@@ -140,6 +144,7 @@ def _combine_metrics(project_dir: Path, runs: list[dict[str, Any]], levels: list
         "started_at": runs[0].get("started_at"),
         "finished_at": runs[-1].get("finished_at"),
         "total_seconds": round(sum(float(run.get("total_seconds") or 0.0) for run in runs), 3),
+        **({"limit_wait_seconds": round(waited, 1)} if waited else {}),
         "step_seconds": steps,
     })
 
@@ -203,6 +208,12 @@ def _review_ticker(progress_path: Path | None, detail: str) -> Any:
     return tick
 
 
+def outdoor_detail(text: str, usual: str = "") -> str:
+    """Detail in progress.json for what the AI of the outdoor chain reports: its wait for the usage limit word by word,
+    otherwise only that it works; ``usual`` while it does nothing."""
+    return text if text.startswith("waiting for the Claude usage limit") else REVIEW_DETAIL if text else usual
+
+
 def _outside(project_dir: Path, review: dict[str, Any]) -> dict[str, Any] | None:
     """The surroundings of a capture with both sides (:func:`samcloud.scan_cad.outdoor.build_site`); None for every other project."""
     from samcloud.scan_cad.project import is_combined
@@ -237,6 +248,7 @@ def _collect_reviews(result: dict[str, Any], runs: list[dict[str, Any]], project
     record_in_run_summary(project_dir, lines)
 
 
+@limit_wait.one_run()
 def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = None, ai_review: bool | None = None,
                  ai_provider: str | None = None, ai_model: str | None = None, ai_review_fresh: bool | str = False) -> dict[str, Any]:
     """Run the final DXF/IFC stage for a finished project and return the recorded result (never raises).
@@ -250,7 +262,7 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
               "ai_review_fresh": ai_review_fresh or None}
     project_dir = Path(project_dir).resolve()
     progress_path = Path(progress_file) if progress_file else project_dir / "reports" / "progress.json"
-    started = time.monotonic()
+    started, waited_before = time.monotonic(), limit_wait.run_waited(project_dir)
     result: dict[str, Any] = {
         "status": "failed", "reason": "", "mode": None, "levels": [], "failed_levels": [],
         "started_at": datetime.now(timezone.utc).isoformat(), "total_seconds": 0.0,
@@ -325,7 +337,9 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                 if reruns:
                     result["levels_updated"] = reruns
                 _write_progress(progress_path, STAGE_TEXT, "outside")
-                outside = _outside(project_dir, review)
+                with follow_ai(project_dir / "products" / "scan_cad" / "outdoor",
+                               lambda text: _write_progress(progress_path, STAGE_TEXT, outdoor_detail(text, "outside"))):
+                    outside = _outside(project_dir, review)
                 if outside is not None:
                     result["outside"] = {key: outside.get(key) for key in ("status", "reason", "total_seconds")}
                     result["warnings"] = outside["warnings"]
@@ -343,7 +357,10 @@ def run_auto_dxf(project_dir: Path | str, *, progress_file: Path | str | None = 
                     result["status"] = "completed"
     except Exception as error:  # the stage must never fail the processing run
         result.update(status="failed", reason=f"{type(error).__name__}: {error}")
-    result["total_seconds"] = round(time.monotonic() - started, 3)
+    waited = limit_wait.run_waited(project_dir) - waited_before
+    result["total_seconds"] = round(time.monotonic() - started - waited, 3)
+    if waited:
+        result["limit_wait_seconds"] = round(waited, 1)
     result["finished_at"] = datetime.now(timezone.utc).isoformat()
     try:
         (project_dir / "reports").mkdir(parents=True, exist_ok=True)
@@ -386,6 +403,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and "
                              "ignore the review stamp; open = continue the last reviews with the elements they left open")
     args = parser.parse_args(argv)
+    from samcloud.core.processes import record_run
+
+    record_run(args.project / "products", "splat")
     result = run_auto_dxf(args.project, ai_review=None if args.ai_review is None else args.ai_review == "1",
                           ai_provider=args.ai_provider, ai_model=args.ai_model, ai_review_fresh="open" if args.ai_review_fresh == "open" else args.ai_review_fresh == "1")
     print(json.dumps(result, indent=2))

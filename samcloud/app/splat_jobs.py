@@ -25,6 +25,7 @@ from samcloud.app import export_queue
 from samcloud.app.i18n import t, translate_or
 from samcloud.core.paths import PROJECT_ROOT
 from samcloud.app.workflow_results import run_alive, shown_workflow
+from samcloud.assistant import limit_wait
 from samcloud.splat import trainer
 from samcloud.splat.meta import cancel_run, ended, load_splat_meta, load_splat_status, splat_directory, write_json
 from samcloud.splat.settings import read_splat_settings, splat_settings, write_splat_settings
@@ -146,6 +147,14 @@ def require_idle() -> None:
         raise ValueError(t("splat.error.blocks_other_jobs", project=project_dir.name))
 
 
+def waiting_hint() -> str:
+    """Why a requested splat has not started: another job computes, or keeps the card while its AI waits for its limit."""
+    waits = [entry for project_dir in _projects() if (entry := limit_wait.current(project_dir))]
+    if waits:
+        return t("splat.waiting_hint_limit", time=limit_wait.clock_text(max(float(entry["resume_at"]) for entry in waits)))
+    return t("splat.waiting_hint")
+
+
 def busy() -> bool:
     return (_manager().processing.any_running() or export_queue.any_running() or export_queue.gpu_step_waiting()
             or running_project() is not None or any(run_alive(project_dir) is not None for project_dir in _projects()))
@@ -214,6 +223,8 @@ def tick() -> None:
             _check_thread.start()
         return
     with _lock:
+        if not _waiting:
+            return
         project_dir = _waiting.pop(0)
         try:
             _processes[project_dir] = _launch(project_dir)
@@ -230,6 +241,13 @@ def _launch(project_dir: Path) -> subprocess.Popen:
     with log.open("w", encoding="utf-8") as output:
         return subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=output, stderr=subprocess.STDOUT,
                                 creationflags=_WINDOWS_NO_CONSOLE if sys.platform == "win32" else 0)
+
+
+def drop_waiting(project_dir: Path) -> None:
+    """Forget only this project's pending splat when its source run is stopped."""
+    with _lock:
+        if project_dir in _waiting:
+            _waiting.remove(project_dir)
 
 
 def cancel(project_dir: Path | str) -> None:

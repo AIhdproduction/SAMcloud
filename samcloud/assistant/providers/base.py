@@ -188,6 +188,8 @@ class ConnectionResult:
     message: str
     model_info: ModelInfo | None = None
     quota: bool = False  # rate_limited: see RateLimited.quota
+    retry_after: float | None = None  # rate_limited: see RateLimited
+    window: str = ""
 
 
 class ProviderError(Exception):
@@ -232,10 +234,11 @@ class RateLimited(ProviderError):
 
     kind = "rate_limited"
 
-    def __init__(self, message: str, retry_after: float | None = None, *, quota: bool = False) -> None:
+    def __init__(self, message: str, retry_after: float | None = None, *, quota: bool = False, window: str = "") -> None:
         super().__init__(message)
         self.retry_after = retry_after
         self.quota = quota  # the 5-hour or weekly limit of a subscription is used up, not only too many requests just now
+        self.window = window  # which limit, when the server said so: "five_hour", "seven_day", ...
 
 
 class ProviderTimeout(ProviderError):
@@ -639,7 +642,8 @@ class BaseProvider:
         try:
             return self._probe((model or "").strip() or None)
         except ProviderError as error:
-            return ConnectionResult(False, error.kind, str(error), quota=bool(getattr(error, "quota", False)))
+            return ConnectionResult(False, error.kind, str(error), quota=bool(getattr(error, "quota", False)),
+                                    retry_after=getattr(error, "retry_after", None), window=getattr(error, "window", ""))
         except Exception as error:  # never raise from a connection test
             LOGGER.info(
                 "AI provider connection test failed: %s",

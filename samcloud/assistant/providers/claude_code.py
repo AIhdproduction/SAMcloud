@@ -63,6 +63,7 @@ from samcloud.assistant.providers.base import (
     claude_context_length,
     claude_max_output,
 )
+from samcloud.core import awake
 
 LOGGER = logging.getLogger(__name__)
 
@@ -125,6 +126,10 @@ _TEXTS = {
     "limit_reached": {
         "de": "Claude (Abo): das Nutzungslimit ist erreicht ({detail}).",
         "en": "Claude (subscription): the usage limit is reached ({detail}).",
+    },
+    "no_extra_usage": {
+        "de": "Das Limit des Abos ist erreicht; bezahlte Zusatznutzung wird nicht verwendet",
+        "en": "The limit of the subscription is reached; paid extra usage is not used",
     },
     "tools_unsupported": {
         "de": "Claude (Abo) führt Werkzeuge nur über run_agent aus.",
@@ -325,10 +330,12 @@ with a warning (``warn``) when that did not help.  Never raises; kept for five m
             LOGGER.info("claude login state unknown (%s)", type(error).__name__)
     if ask:
         try:
+            from samcloud.assistant import limit_wait
             from samcloud.assistant.providers.base import get_provider
 
             adapter = get_provider("claude_code", settings, dict(creds or {}))
             adapter.timeout = 60.0
+            adapter.allow_extra_usage = False
             model = str(getattr(settings, "model", "") or "") or None
             answer = adapter.test_connection(model)
             if probe and answer.kind == RateLimited.kind and not answer.quota:
@@ -338,6 +345,8 @@ with a warning (``warn``) when that did not help.  Never raises; kept for five m
                 problem = _text("login_expired")
             elif probe and answer.kind == RateLimited.kind and not answer.quota:
                 warn(f"WARNING: Claude answers with too many requests just now ({answer.message}); the AI review is tried anyway.")
+            elif probe and answer.kind == RateLimited.kind and limit_wait.near(limit_wait.reset_of(answer)):
+                warn(f"WARNING: {_text('limit_reached').format(detail=answer.message)} The AI review waits for the reset if it needs to.")
             elif probe and answer.kind == RateLimited.kind:
                 problem = _text("limit_reached").format(detail=answer.message)
         except Exception as error:  # noqa: BLE001 - no network or a limit is no missing login
@@ -401,7 +410,23 @@ def _add_usage(total: Usage, part: Usage) -> None:
         total.cost_usd = max(float(total.cost_usd or 0.0), float(part.cost_usd))
 
 
-def _result_error(message: Any, secrets: tuple[str, ...], resets_at: float | None = None) -> ProviderError:
+def _uses_extra_usage(limit: Any) -> bool:
+    """The limit of the subscription is used up and the CLI goes on with paid extra usage (a setting of the account)."""
+    raw = getattr(limit, "raw", None) or {}
+    return bool(raw.get("isUsingOverage")) or (
+        limit.status == "rejected" and getattr(limit, "overage_status", None) in ("allowed", "allowed_warning"))
+
+
+def _extra_usage_error(limit: Any) -> RateLimited:
+    resets_at, detail = limit.resets_at, _text("no_extra_usage")
+    if resets_at:
+        detail += datetime.fromtimestamp(resets_at).strftime(" - reset: %Y-%m-%d %H:%M")
+    return RateLimited(t("assistant.settings.error.rate_limited", detail=detail),
+                       max(0.0, resets_at - time.time()) if resets_at else None, quota=True,
+                       window=str(getattr(limit, "rate_limit_type", "") or ""))
+
+
+def _result_error(message: Any, secrets: tuple[str, ...], resets_at: float | None = None, window: str = "") -> ProviderError:
     """The ProviderError of a ResultMessage with ``is_error``."""
     parts = [str(getattr(message, "result", "") or "")]
     parts.extend(str(item) for item in (getattr(message, "errors", None) or []))
@@ -430,7 +455,7 @@ def _result_error(message: Any, secrets: tuple[str, ...], resets_at: float | Non
         if resets_at:  # the CLI's own text often names only the time of day
             detail += datetime.fromtimestamp(resets_at).strftime(" - reset: %Y-%m-%d %H:%M")
         return RateLimited(t("assistant.settings.error.rate_limited", detail=detail),
-                           max(0.0, resets_at - time.time()) if resets_at else None, quota=quota)
+                           max(0.0, resets_at - time.time()) if resets_at else None, quota=quota, window=window)
     if (
         status == 404
         or "model" in lowered
@@ -548,7 +573,7 @@ def _new_clock() -> dict[str, Any]:
 def _paused_s(clock: dict[str, Any] | None, now: float | None = None) -> float:
     if not clock:
         return 0.0
-    now = time.monotonic() if now is None else now
+    now = awake.clock() if now is None else now
     since = clock.get("since")
     return float(clock.get("paused") or 0.0) + (now - since if since is not None else 0.0)
 
@@ -557,10 +582,10 @@ async def _wait_excluding_pauses(coro: Any, timeout: float, clock: dict[str, Any
     """``asyncio.wait_for(coro, timeout)`` whose clock stops while the caller's followup runs (see :func:`_new_clock`).
     Raises :class:`asyncio.TimeoutError` (the task is cancelled) when the model / tool time exceeds ``timeout``."""
     task = asyncio.ensure_future(coro)
-    start = time.monotonic()
+    start = awake.clock()
     try:
         while True:
-            now = time.monotonic()
+            now = awake.clock()
             remaining = start + timeout + _paused_s(clock, now) - now
             if remaining <= 0:
                 raise asyncio.TimeoutError
@@ -594,10 +619,10 @@ def _run_coroutine(
 
     thread = threading.Thread(target=worker, name="claude-code-run", daemon=True)
     thread.start()
-    start = time.monotonic()
+    start = awake.clock()
     limit = max(1.0, float(timeout)) + THREAD_GRACE_S
     while thread.is_alive():
-        now = time.monotonic()
+        now = awake.clock()
         left = start + limit + _paused_s(clock, now) - now
         if left <= 0:
             break
@@ -686,6 +711,7 @@ class ClaudeCodeProvider(BaseProvider):
         self.cli_path = cli_path or None
         self.timeout = float(timeout)
         self.cwd = cwd
+        self.allow_extra_usage = True  # False (automatic runs): stop when the CLI would go on with paid extra usage
         self._run_lock = threading.Lock()
         self._loop: Any = None
         self._task: Any = None
@@ -1000,6 +1026,7 @@ class ClaudeCodeProvider(BaseProvider):
                     await client.query(_with_images(message, images) if images and message is prompt else message)
                     texts: list[str] = []
                     result = resets_at = None
+                    window = ""
                     async for item in client.receive_response():
                         kind = type(item).__name__
                         if kind == "AssistantMessage":
@@ -1013,7 +1040,10 @@ class ClaudeCodeProvider(BaseProvider):
                                 texts = parts  # the last assistant text is the answer
                         elif kind == "RateLimitEvent":
                             limit = item.rate_limit_info
+                            if not self.allow_extra_usage and _uses_extra_usage(limit):
+                                raise _extra_usage_error(limit)
                             resets_at = limit.resets_at if limit.status == "rejected" else None
+                            window = str(getattr(limit, "rate_limit_type", "") or "")
                         elif kind == "ResultMessage":
                             result = item
                     if result is None:
@@ -1033,7 +1063,7 @@ class ClaudeCodeProvider(BaseProvider):
                     if subtype == "error_max_turns":
                         run.stop_reason = "max_turns"
                     elif getattr(result, "is_error", False):
-                        raise _result_error(result, secrets, resets_at)
+                        raise _result_error(result, secrets, resets_at, window)
                     else:
                         run.stop_reason = "end_turn"
                     final = (
@@ -1044,7 +1074,7 @@ class ClaudeCodeProvider(BaseProvider):
                     message = None
                     if followup is not None and run.stop_reason == "end_turn":
                         # the followup is SAMcloud's QA (minutes on a large drone site): not counted as session time
-                        clock["since"] = time.monotonic()
+                        clock["since"] = awake.clock()
                         try:
                             message = await asyncio.to_thread(followup, run.text)
                         finally:

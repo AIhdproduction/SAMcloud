@@ -20,6 +20,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from samcloud.bim.jobs import ifc_export_status, run_ifc_export
+from samcloud.core.processes import process_started
 from samcloud.dxf.alignment import estimate_alignment
 from samcloud.dxf.assistant_hooks import apply_to_result_safely, edits_newer_than, ensure_applied_safely, level_key_of, levels_with_edits, reported_errors
 from samcloud.dxf.cancel import CancelToken, Cancelled, ProgressCallback
@@ -148,6 +149,8 @@ def write_job_status(
         "finished": finished,
         "pid": pid if pid is not None else os.getpid(),
     }
+    if state == "running":
+        data["pid_started_at"] = process_started(data["pid"])
     payload = json.dumps(data, indent=2).encode("utf-8")
     descriptor, temp_path = tempfile.mkstemp(prefix=".status.", suffix=".tmp", dir=status_file.parent)
     try:
@@ -1095,7 +1098,10 @@ def _run_workflow_steps(
     """Run or skip ordered workflow steps while keeping overall progress monotonic.
 
     When ``timings`` is given, each step's wall seconds are stored in it as soon as the step ends
-    (skipped steps count 0), so a caller still has them after a failure or cancel."""
+    (skipped steps count 0; waiting for the AI usage limit does not count), so a caller still has them after a failure or
+    cancel."""
+    from samcloud.assistant.limit_wait import working_clock
+
     total = len(steps)
     for index, (name, operation, skip_when) in enumerate(steps, start=1):
         if cancel.is_cancelled():
@@ -1108,12 +1114,12 @@ def _run_workflow_steps(
                 timings[name] = 0.0
             continue
         report(0.0, "starting")
-        step_started = time.monotonic()
+        step_started = working_clock()
         try:
             operation(report)
         finally:
             if timings is not None:
-                timings[name] = round(time.monotonic() - step_started, 3)
+                timings[name] = round(working_clock() - step_started, 3)
         if cancel.is_cancelled():
             raise Cancelled("Combined job cancelled")
         report(1.0, "complete")
@@ -1206,7 +1212,20 @@ def run_all(
     The wall time and per-step seconds are recorded in reports/dxf_run_metrics.json, also on failure (with the review
     report as ``ai_review``)."""
     started_at = datetime.now(timezone.utc).isoformat()
-    started_clock = time.monotonic()
+    from samcloud.assistant import limit_wait
+
+    started_clock, waited_before = limit_wait.working_clock(), limit_wait.waited()
+    shown: dict[str, Any] = {"fraction": 0.0, "stage": "Starting"}
+
+    def report(fraction: float, stage: str) -> None:
+        shown.update(fraction=fraction, stage=stage)
+        progress(fraction, stage)
+
+    def waiting(text: str) -> None:
+        """The co-decision waits for the usage limit: keep the step, show ``text`` ("" = it goes on)."""
+        step, dash, _ = str(shown["stage"]).partition(" – ")
+        progress(shown["fraction"], (f"{step}{dash}{text}" if dash else text) if text else shown["stage"])
+
     step_seconds: dict[str, float] = {}
     review: dict[str, Any] = {}
     status = "failed"
@@ -1219,10 +1238,11 @@ def run_all(
                                               ai_provider, ai_model)
         # AI co-decision inside the geometry scripts of this run (on with the AI review; the scripts' rules are the fallback)
         with codecide_run(project_dir, str(level_id or "site"), ai_review=True if ai_review_fresh and ai_review is None else ai_review,
-                          provider=ai_provider, model=ai_model, log=logger.info) as advisor:
+                          provider=ai_provider, model=ai_model, log=logger.info, cancel_check=cancel.is_cancelled,
+                          tick=waiting) as advisor:
             if ai_second_pass:
                 _load_advisor_answers(project_dir, advisor, logger)
-            _run_all_steps(project_dir, las_path, level_id, progress, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
+            _run_all_steps(project_dir, las_path, level_id, report, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
                            language=language, ai_review=False if ai_second_pass == "reviewed" else ai_review, ai_provider=ai_provider, ai_model=ai_model, review=review,
                            ai_review_fresh=ai_review_fresh, refresh_levels=refresh_levels)
             _save_advisor_answers(project_dir, advisor, logger)
@@ -1231,13 +1251,15 @@ def run_all(
         status = "cancelled"
         raise
     finally:
+        waited = limit_wait.waited() - waited_before
         metrics: dict[str, Any] = {
             "action": "run_all",
             "level": level_id,
             "status": status,
             "started_at": started_at,
             "finished_at": datetime.now(timezone.utc).isoformat(),
-            "total_seconds": round(time.monotonic() - started_clock, 3),
+            "total_seconds": round(limit_wait.working_clock() - started_clock, 3),
+            **({"limit_wait_seconds": round(waited, 1)} if waited else {}),
             "step_seconds": step_seconds,
         }
         if review:

@@ -44,7 +44,9 @@ def _load(path: Path, default=None):
 
 
 def _json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, indent=2, default=str) + "\n", encoding="utf-8")
+    from samcloud.drone.env_job import _write_json
+
+    _write_json(path, value)
 
 
 class _PeakRssMonitor:
@@ -929,7 +931,7 @@ def _step_scene(project, out, cfg, cache):
     _dump(cache / "scene.pkl", {"scene": scene, "dxf": dxf, "qa": qa}); return {"elements": len(scene.elements)}
 
 
-def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False, provider=None, model=None, fresh=False):
+def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False, provider=None, model=None, fresh=False, progress=None):
     """Automatic AI review of the site scene (``samcloud.dxf.ai_review``), between ``scene`` and ``export``.
 
     Never raises: an inactive, unavailable, failing or timed-out review only gives a report, and the export uses the
@@ -958,7 +960,7 @@ def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False,
             report["line"] = format_summary_line(report)
         else:
             report = run_review_step(project, "site", "outdoor", ai_review=ai_review, provider=provider, model=model, logger=log,
-                                     fresh=fresh)
+                                     fresh=fresh, progress=progress)
             record_in_run_summary(project, [str(report.get("line") or "")])
         if (int(report.get("applied_edits") or 0) > 0 or int(report.get("undone_edits") or 0) > 0
                 or int(report.get("auto_applied_edits") or 0) > 0):  # auto-stage edits reach the scene too
@@ -979,7 +981,7 @@ def _step_ai_review(project, out, cfg, cache, *, ai_review=None, cad_only=False,
         report["ai_review_incomplete"] = ["site"]
         report["ai_review_incomplete_reason"] = f"site: {reason}"
     keys = ("status", "reason", "stop_reason", "stop_error_kind", "provider", "model", "turns", "applied_edits", "rejected_edits", "input_tokens", "output_tokens",
-            "cache_read_tokens", "cache_write_tokens", "cost_usd", "seconds", "line", "scene_rebuilt", "scene_error",
+            "cache_read_tokens", "cache_write_tokens", "cost_usd", "seconds", "limit_wait_seconds", "limit_waits", "line", "scene_rebuilt", "scene_error",
             "undone_edits", "ollama_context", "ollama_unloaded", "score_before", "score_after", "context_overflows",
             "ai_review_incomplete", "ai_review_incomplete_reason", "auto_stage", "auto_applied_edits")
     return {key: report.get(key) for key in keys if key in report}
@@ -1533,14 +1535,30 @@ def _apply_boundary(name: str, out: Path, cache: Path) -> dict | None:
     return dict(counts) if name in ("pavement", "vegetation", "site") else None
 
 
+def _ai_progress(out: Path, forward):
+    """Progress of the AI in the outdoor chain: ``ai_progress.json`` for the page (:func:`env_job.environment_job_status`),
+    then ``forward`` of the caller."""
+    def progress(fraction, text):
+        try:
+            _json(out / "ai_progress.json", {"fraction": round(float(fraction), 4), "text": str(text or ""), "updated_at": time.time()})
+        except OSError as exc:  # only shown
+            LOGGER.info("AI progress not written: %s", exc)
+        if forward is not None:
+            forward(fraction, text)
+
+    return progress
+
+
 def run_environment(project_dir, *, out_dir=None, config=None, steps=None, resume=True, cad_only=False, ai_review=None,
-                    ai_provider=None, ai_model=None, ai_review_fresh=False) -> dict:
+                    ai_provider=None, ai_model=None, ai_review_fresh=False, progress=None) -> dict:
     """Run the resumable outdoor chain (:func:`_run_environment`) with the AI co-decision of the run
     (:func:`samcloud.assistant.advisor.codecide_run`: on with the AI review, never for a ``cad_only`` rebuild unless
-    ``ai_review`` is True; the geometry scripts fall back to their own rules without it)."""
+    ``ai_review`` is True; the geometry scripts fall back to their own rules without it).  ``progress(fraction, text)``
+    hears what the AI does."""
     from samcloud.assistant.advisor import codecide_run
 
-    cache = (Path(out_dir) if out_dir else Path(project_dir) / "products" / "environment") / "cache"
+    out = Path(out_dir) if out_dir else Path(project_dir) / "products" / "environment"
+    cache, progress = out / "cache", _ai_progress(out, progress)
     frame: dict = {}
 
     def load_frame():  # the photos need the load frame; read once, only when a question has photos
@@ -1554,13 +1572,14 @@ def run_environment(project_dir, *, out_dir=None, config=None, steps=None, resum
     from samcloud.dxf.ai_review import pin_run_model
 
     ai_provider, ai_model = pin_run_model(project_dir, codecide, ai_provider, ai_model)
-    with codecide_run(project_dir, "site", ai_review=codecide, provider=ai_provider, model=ai_model, log=print, frame=load_frame):
+    with codecide_run(project_dir, "site", ai_review=codecide, provider=ai_provider, model=ai_model, log=print, frame=load_frame,
+                      tick=lambda text: progress(0.0, text)):
         return _run_environment(project_dir, out_dir=out_dir, config=config, steps=steps, resume=resume, cad_only=cad_only, ai_review=ai_review,
-                                ai_provider=ai_provider, ai_model=ai_model, ai_review_fresh=ai_review_fresh)
+                                ai_provider=ai_provider, ai_model=ai_model, ai_review_fresh=ai_review_fresh, progress=progress)
 
 
 def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resume=True, cad_only=False, ai_review=None,
-                     ai_provider=None, ai_model=None, ai_review_fresh=False) -> dict:
+                     ai_provider=None, ai_model=None, ai_review_fresh=False, progress=None) -> dict:
     """Run the resumable outdoor chain; failures are recorded and independent steps continue.
 
     ``cad_only`` (used after AI-assistant edits, typically with ``steps="scene,export,qa"``) makes the export step write
@@ -1571,6 +1590,8 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
     even on a resumed run, after undoing the earlier automatic-review edits (user edits stay); it implies ``ai_review``
     unless that is False.
     """
+    from samcloud.assistant.limit_wait import working_clock  # waiting for the AI usage limit is no computing time
+
     if ai_review_fresh and ai_review is None:
         ai_review = True
     project=Path(project_dir); out=Path(out_dir) if out_dir else project / "products" / "environment"; out.mkdir(parents=True, exist_ok=True); cache=out / "cache"; cache.mkdir(exist_ok=True)
@@ -1604,7 +1625,7 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
         for name, dependencies in DEPENDENCIES.items():
             if name not in active and any(item in active for item in dependencies):
                 active.add(name); changed = True
-    rebuilt=set()  # steps whose result changed in this run because the AI review rebuilt the scene
+    rebuilt=set()  # dependencies changed by a review or an interrupted recomputation
     for name in STEPS:
         if name not in active: continue
         previous=state["steps"].get(name, {})
@@ -1617,25 +1638,30 @@ def _run_environment(project_dir, *, out_dir=None, config=None, steps=None, resu
         failed=[] if name == "report" else [d for d in DEPENDENCIES.get(name, ()) if state["steps"].get(d,{}).get("status") in ("failed","skipped") and not (cache / f"{d}.pkl").exists()]
         if failed:
             state["steps"][name]={"status":"skipped","reason":"dependency unavailable: "+", ".join(failed),"seconds":0}; _json(state_path,state); continue
-        started=time.perf_counter()
+        # A stopped recomputation must not leave an earlier success pointing at a partial checkpoint.
+        state["steps"][name] = {"status": "pending"}
+        _json(state_path, state)
+        started=working_clock()
         monitor = _PeakRssMonitor(psutil.Process())
         monitor.start()
         try:
             if name == "ai_review":
                 outputs=_step_ai_review(project,out,cfg,cache,ai_review=ai_review,cad_only=cad_only,provider=ai_provider,model=ai_model,
-                                        fresh=ai_review_fresh)
+                                        fresh=ai_review_fresh, progress=progress)
+                if progress is not None: progress(1.0, "")
             else:
                 outputs=_step_report(project,out,cfg,cache,state) if name=="report" else (_step_export(project,out,cfg,cache,cad_only=True) if name=="export" and cad_only else HANDLERS[name](project,out,cfg,cache))
             if name in ("terrain", "pavement", "tin", "vegetation", "site"):
                 clip = _apply_boundary(name, out, cache)
                 if clip is not None and isinstance(outputs, dict): outputs["boundary_clip"] = clip
             peak_rss_mb = monitor.stop()
-            state["steps"][name]={"status":"done","seconds":round(time.perf_counter()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"outputs":outputs}
-            if (name == "ai_review" and isinstance(outputs, dict) and outputs.get("scene_rebuilt")) or any(d in rebuilt for d in DEPENDENCIES.get(name, ())):
-                rebuilt.add(name)  # a resumed run re-exports what the review changed
+            state["steps"][name]={"status":"done","seconds":round(working_clock()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"outputs":outputs}
+            if (previous.get("status") == "pending" or (name == "ai_review" and isinstance(outputs, dict) and outputs.get("scene_rebuilt"))
+                    or any(d in rebuilt for d in DEPENDENCIES.get(name, ()))):
+                rebuilt.add(name)
         except Exception as exc:
             peak_rss_mb = monitor.stop()
-            state["steps"][name]={"status":"failed","seconds":round(time.perf_counter()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"error":str(exc),"traceback":traceback.format_exc(limit=3)}
+            state["steps"][name]={"status":"failed","seconds":round(working_clock()-started,3),"peak_rss_mb":round(peak_rss_mb,3),"error":str(exc),"traceback":traceback.format_exc(limit=3)}
         _json(state_path,state)
     review_out=state["steps"].get("ai_review",{}).get("outputs")
     if state["steps"].get("ai_review",{}).get("status")=="done" and state["steps"].get("export",{}).get("status")=="done" and isinstance(review_out,dict) and review_out.get("score_before") is not None:
@@ -1655,6 +1681,9 @@ def main(argv=None):
                         help="1 = fresh AI review: undo the earlier automatic-review edits (undoable, user edits stay) and rerun the review step; "
                              "open = continue the last review with the elements it left open")
     args=parser.parse_args(argv)
+    from samcloud.core.processes import record_run
+
+    record_run(Path(args.project) / "products", "splat")
     review=None if args.ai_review is None else args.ai_review=="1"
     print(json.dumps(run_environment(args.project,steps=args.steps,resume=not args.no_resume,cad_only=args.cad_only,ai_review=review,
                                      ai_provider=args.ai_provider,ai_model=args.ai_model,ai_review_fresh="open" if args.ai_review_fresh=="open" else args.ai_review_fresh=="1"),

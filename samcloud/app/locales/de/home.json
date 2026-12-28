@@ -20,6 +20,12 @@
     }
   },
   "title_empty": "Bereit für die nächste Rekonstruktion?",
+  "stop": {
+    "button": "Stoppen",
+    "confirm": "Lauf stoppen? Fertige Ergebnisse bleiben, die laufende Arbeit geht verloren.",
+    "stopped": "Von dir gestoppt",
+    "error": "Der Lauf konnte nicht gestoppt werden. Prüfe das Projektprotokoll."
+  },
   "workspace": {
     "continue_hint_earlier": "Die klassifizierte und gefilterte Punktwolke eines früheren Laufs ist noch vollständig da. Dieser Lauf kann fortgesetzt werden. Es fehlt noch: {steps}.",
     "continue_settings_changed": "Einstellungen oder Klassen wurden seit der Berechnung dieser Punktwolke geändert. Sie gelten erst nach einer neuen Klassifizierung. Beim Fortsetzen bleibt die bisherige Punktwolke.",
@@ -41,6 +47,7 @@
     "review_control_points": "Passpunkte prüfen",
     "start_after_alignment": "Ausrichtung starten und auf Passpunkte warten",
     "start_automatic": "Automatische Verarbeitung starten",
+    "no_control_points": "Keine Passpunkte geladen",
     "export_las": "LAS manuell exportieren",
     "refine_from_cache": "Verbessern & filtern neu rechnen (aus Zwischenstand)",
     "refine_from_cache_tooltip": "Verbessern & filtern mit den aktuellen Einstellungen wiederholen – ohne COLMAP und SAM neu zu rechnen",

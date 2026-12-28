@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from samcloud.core.paths import PROJECT_ROOT
-from samcloud.core.processes import pid_reused
+from samcloud.core.processes import pid_reused, process_started
 from samcloud.dxf.jobs import replace_with_retry
 
 _WINDOWS_NO_CONSOLE = 0x08000000
@@ -94,8 +94,9 @@ class DxfJobRunner:
     def _recorded_pid(status: dict[str, Any]) -> int | None:
         """The pid of the status file while the job itself still has it."""
         pid = status.get("pid")
-        if isinstance(pid, int) and is_process_alive(pid) and not pid_reused(pid, status.get("started")):
-            return pid
+        if isinstance(pid, int) and (process_started(pid) is not None or is_process_alive(pid)):
+            if not pid_reused(pid, status.get("started"), status.get("pid_started_at")):
+                return pid
         return None
 
     def status(self) -> dict[str, Any]:
@@ -298,9 +299,12 @@ class DxfJobRunner:
                                 except OSError:
                                     pass
 
-        # Ensure status file reflects cancellation if not already updated
+        self.mark_cancelled()
+
+    def mark_cancelled(self, pid: int | None = None) -> None:
+        """Record a cancellation only for the job that was stopped."""
         current = self.status()
-        if current.get("state") == "running":
+        if current.get("state") == "running" and (pid is None or current.get("pid") == pid):
             current["state"] = "cancelled"
             current["stage"] = "Cancelled"
             current["message"] = "Job was cancelled."

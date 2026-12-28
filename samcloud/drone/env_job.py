@@ -11,17 +11,17 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from samcloud.core.paths import PROJECT_ROOT
-from samcloud.core.processes import pid_reused
+from samcloud.core.processes import pid_reused, process_started
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,7 @@ ENVIRONMENT_STEPS: tuple[str, ...] = (
 _TERMINAL = {"done", "failed", "skipped"}
 _WINDOWS_NO_CONSOLE = 0x08000000
 _ERROR_MAX_CHARS = 140
+FOLLOW_S = 2.0  # how often :func:`follow_ai` looks
 
 _handles: dict[str, subprocess.Popen] = {}
 _lock = threading.Lock()
@@ -71,24 +72,10 @@ def _now() -> str:
 
 
 def _pid_alive(pid: int) -> bool:
-    """True while a process with ``pid`` exists (no psutil needed)."""
-    if not pid or pid <= 0:
-        return False
-    if sys.platform == "win32":
-        try:
-            result = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
-            return str(pid) in result.stdout
-        except Exception:  # noqa: BLE001
-            return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    """Prefer the native process query. Windows may deny access to tasklist."""
+    from samcloud.dxf.job_runner import is_process_alive
+
+    return process_started(pid) is not None or is_process_alive(pid)
 
 
 def _short(text: Any) -> str:
@@ -124,7 +111,7 @@ def build_command(project_dir: Path | str, rerun_all: bool, *, steps: str | list
 
 def _is_running(record: dict[str, Any]) -> bool:
     pid = int(record.get("pid") or 0)
-    return record.get("state") == "running" and _pid_alive(pid) and not pid_reused(pid, record.get("started_at"))
+    return record.get("state") == "running" and _pid_alive(pid) and not pid_reused(pid, record.get("started_at"), record.get("pid_started_at"))
 
 
 def _current_job(project: Path) -> tuple[dict[str, Any], bool]:
@@ -145,11 +132,20 @@ def _watch(project_dir: Path, process: subprocess.Popen, started_at: str) -> Non
         if _handles.get(str(project_dir)) is process:  # a newer job of the project may have taken the place
             del _handles[str(project_dir)]
         record = _read_json(job_status_path(project_dir), {}) or {}
-        if record.get("started_at") != started_at:
+        if record.get("started_at") != started_at or record.get("state") == "cancelled":
             return
         record.update(state="finished" if code == 0 else "failed", returncode=code, finished_at=_now(),
                       error=None if code == 0 else f"exit code {code}")
         _write_json(job_status_path(project_dir), record)
+
+
+def mark_cancelled(project: Path, pid: int) -> None:
+    """The launcher was stopped by the user. Its watcher may have recorded its exit already."""
+    with _lock:
+        record = _read_json(job_status_path(project), {}) or {}
+        if record.get("pid") == pid and record.get("state") in {"running", "failed"}:
+            record.update(state="cancelled", finished_at=_now(), error=None, returncode=None)
+            _write_json(job_status_path(project), record)
 
 
 def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, steps: str | list[str] | tuple[str, ...] | None = None,
@@ -177,6 +173,7 @@ def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, s
             )
         record = {"state": "running", "pid": process.pid, "started_at": started_at, "finished_at": None,
                   "rerun_all": bool(rerun_all), "returncode": None, "error": None, "command": command}
+        record["pid_started_at"] = process_started(process.pid)
         if steps or cad_only:
             record["steps"] = command[command.index("--steps") + 1] if "--steps" in command else None
             record["cad_only"] = bool(cad_only)
@@ -184,6 +181,45 @@ def start_environment_job(project_dir: Path | str, rerun_all: bool = False, *, s
         _handles[str(project)] = process
     threading.Thread(target=_watch, args=(project, process, started_at), daemon=True).start()
     return record
+
+
+def _ai_progress(project_dir: Path | str, since: float) -> tuple[float, str] | None:
+    """(time, text) of the last ``ai_progress.json`` of a chain that started at ``since`` (epoch), None without one."""
+    said = _read_json(environment_dir(project_dir) / "ai_progress.json", None)
+    try:
+        moment = float(said["updated_at"])
+        return (moment, str(said.get("text") or "")) if moment >= since else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+@contextmanager
+def follow_ai(project_dir: Path | str, heard: Callable[[str], None]) -> Iterator[None]:
+    """While a chain of ``project_dir`` runs in a process of its own inside the block: ``heard(text)`` for everything its AI
+    reports, "" = it does nothing now.  The caller stays the only one that writes its own progress file."""
+    since, stop = time.time(), threading.Event()
+
+    def watch() -> None:
+        last = None
+        while True:
+            ended = stop.wait(FOLLOW_S)
+            said = _ai_progress(project_dir, since)
+            if said is not None and said != last:
+                last = said
+                try:
+                    heard(said[1])
+                except Exception as error:  # noqa: BLE001 - progress display only
+                    logger.info("AI progress of the chain not shown (%s)", type(error).__name__)
+            if ended:
+                return
+
+    thread = threading.Thread(target=watch, name="follow-ai", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 
 def is_environment_job_running(project_dir: Path | str) -> bool:
@@ -206,7 +242,8 @@ def environment_job_status(project_dir: Path | str) -> dict[str, Any]:
 
     Keys: ``state`` (idle / running / finished / failed), ``running``, ``pid``, ``started_at``, ``finished_at``,
     ``rerun_all``, ``error``, ``steps`` (one ``{name, status, seconds, error}`` per chain step; status is done / failed /
-    skipped / running / pending), ``progress`` (0..1) and ``qa``.
+    skipped / running / pending), ``progress`` (0..1), ``activity`` (what the AI of the running job does now, "" = nothing) and
+    ``qa``.
     """
     project = Path(project_dir)
     record, running = _current_job(project)
@@ -241,10 +278,17 @@ def environment_job_status(project_dir: Path | str) -> dict[str, Any]:
         seconds = item.get("seconds")
         steps.append({"name": name, "status": status, "seconds": float(seconds) if isinstance(seconds, (int, float)) else None,
                       "error": error})
+    activity = ""
+    if running:
+        try:
+            said = _ai_progress(project, datetime.fromisoformat(str(record["started_at"])).timestamp())
+            activity = said[1] if said else ""
+        except (KeyError, ValueError):
+            pass
     finished_count = sum(1 for item in steps if item["status"] in _TERMINAL)
     return {
         "state": state, "running": running, "pid": record.get("pid"), "started_at": record.get("started_at"),
         "finished_at": record.get("finished_at"), "rerun_all": bool(record.get("rerun_all")),
         "error": record.get("error"), "steps": steps, "progress": finished_count / len(ENVIRONMENT_STEPS),
-        "qa": qa_summary(project),
+        "activity": activity, "qa": qa_summary(project),
     }

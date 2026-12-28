@@ -405,7 +405,7 @@ def _progress(project_dir: Path, state: str, redraw: Callable[[], Any]) -> None:
     with ui.column().classes("w-full gap-2").mark("splat-progress"):
         step = ui.label().classes("text-sm").mark("splat-step")
         bar = ui.linear_progress(show_value=False).props("rounded size=8px" + (" indeterminate" if state == "waiting" else ""))
-        ui.label(t("splat.waiting_hint" if state == "waiting" else "splat.running_hint")).classes("sam-muted text-sm")
+        hint = ui.label(t("splat.running_hint")).classes("sam-muted text-sm").mark("splat-hint")
         ui.button(t("splat.cancel"), icon="stop", on_click=cancel).props("outline no-caps").classes(
             "sam-button-secondary q-mt-sm").mark("splat-cancel")
 
@@ -413,6 +413,7 @@ def _progress(project_dir: Path, state: str, redraw: Callable[[], Any]) -> None:
         current = splat_jobs.status(project_dir)
         if current["state"] == "waiting":
             step.set_text(t("splat.waiting"))
+            hint.set_text(splat_jobs.waiting_hint())
         elif current["state"] == "running":
             step.set_text(f"{splat_jobs.step_text(current.get('step'))} · {_percent(current)} %")
             bar.set_value(_percent(current) / 100)

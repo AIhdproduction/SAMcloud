@@ -9,6 +9,7 @@
   "cancel": "Abbrechen",
   "waiting": "Wartet, bis die Grafikkarte frei ist",
   "waiting_hint": "Eine andere Berechnung läuft noch. Der Splat startet danach von selbst, solange SAMcloud geöffnet bleibt.",
+  "waiting_hint_limit": "Eine andere Berechnung ist noch nicht fertig: Ihre KI wartet auf das Claude-Limit und macht um {time} weiter. Bis sie fertig ist, bleibt die Grafikkarte für sie reserviert. Der Splat startet danach von selbst, solange SAMcloud geöffnet bleibt.",
   "running_hint": "Du kannst diese Seite verlassen, die Berechnung läuft weiter. Andere Berechnungen mit der Grafikkarte sind so lange gesperrt.",
   "failed": "Die Berechnung ist fehlgeschlagen",
   "cancelled": "Die letzte Berechnung wurde abgebrochen.",

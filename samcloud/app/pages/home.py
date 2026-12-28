@@ -13,10 +13,13 @@ from samcloud.acquisition.recordings import is_combined
 from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
+from samcloud.assistant import limit_wait
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.components.protocol_panel import render_protocol_panel
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
 from samcloud.app.components.splat_section import render_splat_step
+from samcloud.app.components.stop_run import stop_button
 from samcloud.app.components.workflow_display import (
     KIND_COMPLETED,
     apriltag_step_display,
@@ -117,6 +120,7 @@ _STAGE_TEXT_KEYS = {
     "Exporting LAS": "home.stage.exporting_las",
     "Complete": "home.stage.complete",
     "Failed": "home.stage.failed",
+    "Stopped by you": "home.stop.stopped",
     "Fertig": "home.stage.finished",
 }
 
@@ -176,7 +180,8 @@ def _dxf_ifc_step(project_directory: Path | None) -> dict:
     except (OSError, ValueError):
         job, job_age = {}, 0.0
     # A crashed job would leave "running" behind forever, so only a recently updated status counts.
-    if isinstance(job, dict) and job.get("action") == "run_all" and job.get("state") == "running" and job_age < 1800:
+    if isinstance(job, dict) and job.get("action") == "run_all" and job.get("state") == "running" and (
+            job_age < 1800 or limit_wait.current(project_directory)):
         return {"status": "running", "percent": max(0.0, min(100.0, float(job.get("fraction") or 0.0) * 100.0))}
     problems = scan_status.problems(project_directory, "dxf")
     if drawing := problems.get("DXF/IFC"):  # drawings of an earlier run or of the other storeys do not hide it
@@ -225,6 +230,8 @@ def _dxf_step_display(project: dict | None, project_dir: Path | None, processing
     ``ready`` step into ``queued`` while the point-cloud pipeline is processing.
     """
     step = _dxf_ifc_step(project_dir)
+    if wait := limit_wait.current(project_dir):
+        return {"status": "running", "percent": step["percent"], "wait": wait}
     if (
         step["status"] == "ready"
         and project is not None
@@ -237,6 +244,9 @@ def _dxf_step_display(project: dict | None, project_dir: Path | None, processing
 
 def _dxf_status_display(step: dict) -> str:
     """Display text of a DXF/IFC step, with the AI-review suffix for the queued state."""
+    if wait := step.get("wait"):
+        return t("ai_review.limit_wait.stopping") if wait["stopping"] else t(
+            "ai_review.progress_waiting", time=limit_wait.clock_text(wait["resume_at"]))
     if step.get("status") == "queued" and step.get("ai_review"):
         return _status_text("queued_ai_review")
     return _status_text(str(step.get("status")))
@@ -364,6 +374,7 @@ def _render_project_workspace(project: dict | None) -> None:
         processing_active = state.processing.is_running(state.active_project_directory) if state.active_project_directory else False
         if state.active_project_directory and run_alive(state.active_project_directory) is not None:
             processing_active = True  # started from the command line
+        limit_wait_notice(lambda: state.active_project_directory)
         mode = workflow.get("control_points_mode", "none")
         if processing_active:
             ui.label(t("home.workspace.processing_running")).classes("sam-muted text-sm q-mt-md")
@@ -371,6 +382,9 @@ def _render_project_workspace(project: dict | None) -> None:
         note = None if processing_active or is_scan(project) else stopped_after_cloud(state.active_project_directory)
         if note is not None and note.get("superseded"):  # the state shown is the one of the run after it
             _render_continue(project, state.active_project_directory, note)
+        progress = project.get("processing", {}).get("progress", {})
+        if state.active_project_directory:
+            stop_button(state.active_project_directory, progress)
         if active:
             _render_processing_progress(project)
         elif note is not None and not note.get("superseded"):
@@ -386,13 +400,20 @@ def _render_project_workspace(project: dict | None) -> None:
                 icon="my_location",
                 on_click=lambda: ui.navigate.to("/control-points"),
             ).props("outline").classes("sam-button-secondary q-mt-md q-ml-sm")
-        elif workflow.get("classification") != "completed":
+        elif workflow.get("classification") != "completed" or progress.get("restart"):
             action_label = (
                 t("home.workspace.start_after_alignment")
                 if mode == "after_alignment"
                 else t("home.workspace.start_automatic")
             )
-            ui.button(action_label, icon="play_arrow", on_click=lambda: _start_processing()).classes("sam-button-primary q-mt-md")
+            with ui.row().classes("items-center gap-3 q-mt-md"):
+                ui.button(action_label, icon="play_arrow", on_click=lambda: _start_processing()).classes("sam-button-primary")
+                if (mode in {"auto", "after_alignment"} and not is_scan(project)
+                        and workflow.get("alignment") == "not_started" and not acquisition.get("locked")
+                        and not (project.get("processing") or {}).get("started_at")
+                        and state.active_project_directory
+                        and not (state.active_project_directory / "control_points" / "control_points.csv").is_file()):
+                    ui.link(t("home.workspace.no_control_points"), "/control-points").classes("text-sm")
         elif is_scan(project):
             folder, full = scan_status.full_cloud(state.active_project_directory)
             if full.get("state") == "complete":
@@ -787,7 +808,8 @@ def _read_progress(project: dict, project_directory: Path | None) -> dict:
     progress = dict(processing.get("progress", {}))
     if project_directory is not None:
         file_progress = _load_progress_file(project_directory / "reports" / "progress.json") or {}
-        if progress.get("stage") == "Preparing images" and _progress_file_is_stale(file_progress, project):
+        if file_progress.get("stage") == "Stopped by you" or (
+                progress.get("stage") == "Preparing images" and _progress_file_is_stale(file_progress, project)):
             file_progress = {}  # left over from an earlier run: the run just started has not written its own yet
         progress.update(file_progress)
 
@@ -834,12 +856,12 @@ def _read_progress(project: dict, project_directory: Path | None) -> dict:
     return progress
 
 
-def _remaining_seconds(snapshot: dict, now: float) -> float | None:
+def _remaining_seconds(snapshot: dict, now: float, waited: float = 0.0) -> float | None:
     """Remaining time of the run. DXF/IFC and AI review have no share to measure, only an expected end; once that has
-    passed there is no number (-1) instead of a wrong one."""
+    passed there is no number (-1) instead of a wrong one. ``waited``: seconds they wait for the AI usage limit on top."""
     if not snapshot.get("export_until"):
         return snapshot.get("eta_seconds")
-    left = float(snapshot["export_until"]) - now
+    left = float(snapshot["export_until"]) + waited - now
     return left if left > 0 else -1.0
 
 
@@ -895,7 +917,10 @@ def _render_processing_progress(project: dict) -> None:
                 elapsed = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(started_at)).total_seconds())
             except ValueError:
                 pass
-        eta = _remaining_seconds(snapshot, datetime.now(timezone.utc).timestamp())
+        waited = 0.0
+        if snapshot.get("export_until") and state.active_project_directory is not None and isinstance(snapshot.get("started_at"), (int, float)):
+            waited = limit_wait.seconds_since(state.active_project_directory, float(snapshot["started_at"]))
+        eta = _remaining_seconds(snapshot, datetime.now(timezone.utc).timestamp(), waited)
         if eta is None:
             eta = elapsed * (100.0 - percent) / percent if elapsed and percent > 0 else None
         progress_bar.set_value(percent / 100.0)
@@ -1083,14 +1108,8 @@ def _render_workflow(project: dict | None) -> None:
 
             render_project_share(project)
 
-    register_dxf_timer = project is not None and dxf_status_label is not None and (
-        dxf_step["status"] == "running"
-        or (
-            auto_dxf_requested(project.get("settings"))
-            and dxf_step["status"] in {"queued", "ready"}
-        )
-    )
-    if register_dxf_timer:
+    # A manual review can start while this page is open. Active workflows already poll this step below.
+    if project is not None and dxf_status_label is not None and not _workflow_is_active(project.get("workflow", {})):
         def refresh_dxf_step() -> None:
             nonlocal previous_dxf_status
             current_project = state.active_project()

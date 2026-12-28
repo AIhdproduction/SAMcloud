@@ -172,6 +172,7 @@ class TurnResult:
     tool_log: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
     error_kind: str | None = None
+    limit_reset: float | None = None  # epoch time of a limit reset worth waiting for (samcloud.assistant.limit_wait)
     provider: str = ""
     model: str = ""
     notes: list[str] = field(default_factory=list)
@@ -884,6 +885,9 @@ def run_turn(
     except ProviderError as error:
         if isinstance(error, OutputLimitError) and not review:
             return _error_result(result, t("assistant.agent.output_limit", tokens=error.tokens), "output_limit", secrets)
+        from samcloud.assistant.limit_wait import reset_of
+
+        result.limit_reset = reset_of(error)
         return _error_result(result, str(error), error.kind, secrets)
     except _Stop as stop:
         return _error_result(result, stop.message, stop.kind, secrets)
