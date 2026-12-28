@@ -3,16 +3,20 @@
 
 Two levels:
 
-* :func:`model_consistency` (in memory, no files, every turn of the score guard): the plan model against the IFC scene
+* :func:`model_consistency` (in memory, no files, every turn of the score guard, every export): what was measured and
+  edited (the plan model) against what is built, the IFC scene
   the exporter builds from it (:func:`samcloud.bim.scene_builder.build_scene`, the source of the IFC file and of the
   DXF furniture outlines): the same walls (matched geometrically: the exporter merges and splits pieces; axis ends,
   thickness), openings (global position, width), rooms (area, centre), furniture, custom elements and ceiling objects
   (centre, oriented size, angle, bottom / top), the same counts and
   one storey per level.  The guard takes back an edit that creates a NEW deviation (a deviation that exists before the
-  review is reported, not blamed on an edit).
+  review is reported, not blamed on an edit).  A deviation: an element that is not built or any
+  size more than 2 cm off; only thicknesses, openings and rooms as measured may be adapted by up to 5 cm
+  (:data:`BUILT_TOL_M`, never a size set by an edit), which is listed with its reason (``adapted``).
 * :func:`files_consistency` (after the re-export, ``samcloud/dxf/ai_review.refresh_exports``): the DXF file
   (``ezdxf``: furniture outlines with their element id in XDATA, door / window symbols) and the IFC file
-  (``ifcopenshell``: products by ``Tag``, storeys, furniture size properties) against the plan model and each other.
+  (``ifcopenshell``: products by ``Tag``, storeys, furniture size properties) against the plan model, and directly
+  against each other (:func:`drawn_against_built`: outlines of walls, openings and rooms within 2 cm, no plan involved).
 
 Tolerances: ``review_dxf_ifc_tol_m`` (0.02 m) for positions / sizes, ``review_dxf_ifc_tol_deg`` (0.5 deg) for angles.
 Result: ``{"ok", "checked", "mismatches": [{"element", "kind", "what", "a", "b", "delta", "source"}], "counts"}``.
@@ -32,6 +36,9 @@ LOGGER = logging.getLogger(__name__)
 
 TOL_M = 0.02
 TOL_DEG = 0.5
+BUILT_TOL_M = 0.05  # built against measured, only for ADAPTED_SIZES: up to here an adaptation (listed), beyond a deviation
+BODY_SHARE = 2.0 / 3.0  # less of a measured wall built: its body is lost (mostly) to a neighbour or a join cut
+ADAPTED_SIZES = {("wall", "thickness"), ("opening", "position"), ("opening", "width"), ("room", "centre")}  # all else and edited sizes: TOL_M
 MAX_MISMATCHES = 60
 
 
@@ -62,7 +69,8 @@ def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
     rows: dict[str, dict[str, Any]] = {}
     for wall in getattr(plan, "walls", None) or []:
         a, b = (np.asarray(wall.centreline[0], float)[:2] / upm, np.asarray(wall.centreline[-1], float)[:2] / upm)
-        rows[str(wall.id)] = {"kind": "wall", "a": a.tolist(), "b": b.tolist(), "thickness": float(wall.thickness_m)}
+        rows[str(wall.id)] = {"kind": "wall", "a": a.tolist(), "b": b.tolist(), "thickness": float(wall.thickness_m),
+                              "edited": list(getattr(wall, "edited_sizes", None) or [])}
     walls = {str(wall.id): wall for wall in getattr(plan, "walls", None) or []}
     for opening in getattr(plan, "openings", None) or []:
         host = walls.get(str(getattr(opening, "host_wall_id", "") or ""))
@@ -75,6 +83,7 @@ def plan_rows(plan: Any) -> dict[str, dict[str, Any]]:
         rows[str(opening.id)] = {"kind": "opening", "host": str(getattr(opening, "host_wall_id", "") or ""),
                                  "station": station, "width": float(opening.width_m),
                                  "centre": (np.asarray(opening.center, float)[:2] / upm).tolist()}
+        rows[str(opening.id)]["edited"] = list(opening.edited_sizes)
         # only heights set by an edit: the exporter gives detected ones standard sizes, and a passage is open to the ceiling
         if opening.kind != "passage":
             rows[str(opening.id)] |= {key[:-2]: float(getattr(opening, key)) for key in ("sill_m", "head_m") if key in opening.edited_sizes}
@@ -234,7 +243,7 @@ def _wall_mismatches(plan_walls: dict[str, dict[str, Any]], scene_walls: dict[st
             start, other_axis, other_length = _segment(scene_walls[tag])
             lo, hi = sorted((float((start - a) @ axis), float((start + other_axis * other_length - a) @ axis)))
             overlaps.append((min(hi, length) - max(lo, 0.0), tag))
-        main = scene_walls[max(overlaps)[1]]
+        main = scene_walls[wall_id if wall_id in tags else max(overlaps)[1]]  # its own body, not a neighbour along it
         if abs(row["thickness"] - main["thickness"]) > tol_m:
             add(wall_id, "thickness", row["thickness"], main["thickness"], row["thickness"] - main["thickness"])
     for tag in sorted(set(scene_walls) - carried):
@@ -350,8 +359,105 @@ def _result(mismatches: list[dict[str, Any]], checked: int, counts: dict[str, An
                                                                for row in mismatches}), "counts": counts}
 
 
-def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None) -> dict[str, Any]:
-    """Plan model against the exporter's IFC scene (in memory)."""
+def _plan_covers(wall_id: str, walls: dict[str, dict[str, Any]], share: float = 0.95) -> bool:
+    """The band of a plan wall lies inside the bands of other plan walls: measured twice, one body is built."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    def band(row: dict[str, Any]) -> Any:
+        return LineString([row["a"], row["b"]]).buffer(max(float(row["thickness"]), 1e-3) / 2.0, cap_style=2)
+
+    own = band(walls[wall_id])
+    rest = unary_union([band(row) for key, row in walls.items() if key != wall_id])
+    return own.area > 0 and own.intersection(rest).area >= share * own.area
+
+
+def lost_bodies(walls: dict[str, dict[str, Any]], carriers: dict[str, list[str]], shapes: dict[str, Any], source: str = "plan/ifc") -> list[dict[str, Any]]:
+    """Plan walls whose built (or drawn) body is much smaller than length x thickness: less than :data:`BODY_SHARE` of the part
+    no other plan wall covers.  ``shapes``: {scene wall: plan outline in metres, openings not cut out}.  A wall can keep its
+    axis and thickness and still be cut down to a triangle by its joins, which the comparison of sizes does not see."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    bands = {key: LineString([row["a"], row["b"]]).buffer(max(float(row["thickness"]), 1e-3) / 2.0, cap_style=2) for key, row in walls.items()}
+    found = []
+    for key, band in bands.items():
+        others = [other for name, other in bands.items() if name != key and other.intersects(band)]
+        own = band.difference(unary_union(others).buffer(1e-3)) if others else band
+        if not carriers.get(key) or own.area < 0.2 * band.area or own.area < 0.02:  # not built at all, or measured twice
+            continue
+        built = own.intersection(unary_union([shapes[tag] for tag in carriers[key] if tag in shapes])).area
+        if built < BODY_SHARE * own.area:
+            found.append({"element": key, "kind": "wall", "what": "body", "a": round(own.area, 3), "b": round(built, 3), "delta": round(own.area - built, 4), "source": source})
+    return found
+
+
+def grade_built(rows: list[dict[str, Any]], plan_side: dict[str, dict[str, Any]], scene: Any,
+                edited: Any = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(deviations, adaptations) of what is built from what was measured or edited (rows of the 2 cm comparison).
+
+    A deviation is every such row but these: a thickness, an opening or a room up to :data:`BUILT_TOL_M` off, unless the size
+    was set on purpose by an edit (``edited_sizes`` of openings and walls; objects in ``edited``).  The rest are adaptations with a
+    reason: small closings of the shell, a piece measured twice, the exporter's own pieces, parts of a divided room."""
+    build = (getattr(scene, "derived", None) or {}).get("samcloud_build") or {}
+    fills = {str(name) for name in build.get("facade_slits_closed") or []}
+    under_stairs = {str(name) for name in build.get("walls_under_stairs") or []}
+    walls = {key: row for key, row in plan_side.items() if row["kind"] == "wall"}
+    edited = {str(name) for name in edited or ()}
+    sizes = {"thickness": "thickness_m", "width": "width_m", "sill": "sill_m", "head": "head_m", "position": "center"}
+    hard: list[dict[str, Any]] = []
+    soft: list[dict[str, Any]] = []
+    for row in rows:
+        element, what, delta = str(row["element"]), str(row["what"]), row.get("delta")
+        own = plan_side.get(element) or {}
+        deliberate = (element in edited and row["kind"] in ("furniture", "custom")) or sizes.get(what, what) in (own.get("edited") or ())
+        reason = None
+        if what == "missing in plan" and element in fills:
+            reason = "slit of the facade closed"
+        elif what == "missing in plan" and row["kind"] == "room" and element.rsplit(".", 1)[0] in plan_side:
+            reason = "part of a room divided by a wall"
+        elif row["kind"] == "wall" and element in walls and not deliberate and (what == "missing in ifc" or what == "thickness") \
+                and _plan_covers(element, walls):
+            reason = "measured twice"
+        elif what == "body" and element in under_stairs:
+            reason = "ends under a flight of stairs"
+        elif delta is not None and (str(row["kind"]), what) in ADAPTED_SIZES and not deliberate and abs(float(delta)) <= BUILT_TOL_M:
+            reason = f"within {BUILT_TOL_M:.2f} m"
+        elif delta is not None and what == "area" and not deliberate \
+                and abs(float(delta)) <= BUILT_TOL_M * max(1.0, math.sqrt(float(row["a"]))) * 4:
+            reason = f"within {BUILT_TOL_M:.2f} m along the outline"
+        if reason:
+            soft.append({**row, "reason": reason})
+        else:
+            hard.append({**row, "edited": True} if deliberate else row)
+    return hard, soft
+
+
+def deviation_texts(result: dict[str, Any], limit: int = 20) -> list[str]:
+    """One line per deviation of :func:`model_consistency` for the warnings of an export."""
+    texts = []
+    for row in (result.get("mismatches") or [])[:limit]:
+        a, b = (f"{value:.3f}" if isinstance(value, float) else str([round(v, 2) for v in value]) if isinstance(value, list) else None
+                for value in (row.get("a"), row.get("b")))
+        source = "set by an edit" if row.get("edited") else "measured"
+        texts.append(f"{row['kind']} {row['element']}: {row['what']}" + (f", {source} {a}, built {b}" if a and b else "")
+                     + (f" ({abs(float(row['delta'])):.2f} {'m2' if row['what'] in ('area', 'body') else 'm'} off)" if row.get("delta") is not None and row["what"] != "angle" else ""))
+    more = int(result.get("mismatch_count") or 0) - len(texts)
+    return texts + ([f"{more} more deviations of the export from the plan"] if more > 0 else [])
+
+
+def _scene_bodies(scene: Any) -> dict[str, Any]:
+    """{wall: plan outline (metres) of its finished body} as both files get it."""
+    from samcloud.dxf.plan_sync import _standing, _wall_geometries
+
+    geometries = _wall_geometries(scene)
+    return {str(element.tag or element.id): _standing(geometries[key]).buffer(0) for key, element in scene.elements.items()
+            if key in geometries and geometries[key].footprint}
+
+
+def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None, edited: Any = ()) -> dict[str, Any]:
+    """Plan model (measured + edits) against the exporter's IFC scene (in memory): ``mismatches`` = deviations,
+    ``adapted`` = the smaller adaptations with their reason (:func:`grade_built`)."""
     tol_m, tol_deg = _settings_tol(settings)
     try:
         if scene is None:
@@ -368,12 +474,14 @@ def model_consistency(plan: Any, settings: Any = None, *, scene: Any = None) -> 
     mismatches += compare_rows({k: v for k, v in left.items() if k not in walls[0]},
                                {k: v for k, v in right.items() if k not in walls[1]},
                                tol_m=tol_m, tol_deg=tol_deg, source="plan/ifc")
+    mismatches += lost_bodies(walls[0], match_walls(*walls, tol_m=tol_m), _scene_bodies(scene))
+    mismatches, adapted = grade_built(mismatches, left, scene, edited)
     storeys = len(getattr(scene, "storeys", {}) or {})
     if storeys != 1:
         mismatches.append({"element": "-", "kind": "storey", "what": f"{storeys} storeys in the IFC scene of one level",
                            "a": 1, "b": storeys, "delta": None, "source": "plan/ifc"})
     counts = {"plan": _count(left), "ifc": _count(right), "storeys": storeys}
-    return _result(mismatches, len(left), counts)
+    return {**_result(mismatches, len(left), counts), "adapted": adapted[:MAX_MISMATCHES], "adapted_count": len(adapted)}
 
 
 def _count(rows: dict[str, dict[str, Any]]) -> dict[str, int]:
@@ -470,6 +578,8 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
     ifc: dict[str, dict[str, Any]] = {}
     scene_walls: dict[str, dict[str, Any]] = {}
     grounded: set[str] = set()
+    own_pieces: set[str] = set()
+    under_stairs: set[str] = set()
     built: dict[str, dict[str, Any]] = {}
     upm = float(getattr(plan, "units_per_metre", 1.0) or 1.0)
     items = {str(item.id): item for item in getattr(plan, "furniture", None) or []}
@@ -484,6 +594,8 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                 from samcloud.bim.scene_builder import build_scene
 
                 scene = build_scene(plan)
+                under_stairs = {str(name) for name in scene.derived["samcloud_build"].get("walls_under_stairs") or []}
+                own_pieces = {str(name) for name in scene.derived["samcloud_build"].get("facade_slits_closed") or []}
                 tags = {str(element.id): str(element.tag or element.id) for element in scene.elements.values()}
                 ifc = {tags.get(key, key): row for key, row in ifc.items()}
                 built = scene_rows(scene, plan)
@@ -506,7 +618,8 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
     for element, row in expected.items():
         kind = "furniture" if row["kind"] in ("furniture", "custom", "ceiling") else row["kind"]
         if kind == "wall" and ifc and scene_walls:
-            if not any(tag in ifc for tag in carriers.get(element) or []):
+            if not any(tag in ifc for tag in carriers.get(element) or []) and not _plan_covers(
+                    element, {key: item for key, item in expected.items() if item["kind"] == "wall"}):
                 mismatches.append({"element": element, "kind": "wall", "what": "missing in ifc", "a": True, "b": False,
                                    "delta": None, "source": "plan/ifc"})
             continue
@@ -530,7 +643,7 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
                                    "source": "plan/ifc"})
     for element, row in ifc.items():
         if element not in expected and row["kind"] in ("wall", "opening", "furniture") and element not in carried \
-                and not _is_lintel(element, expected):
+                and element not in own_pieces and not _is_lintel(element, expected):
             mismatches.append({"element": element, "kind": row["kind"], "what": "missing in plan", "a": False,
                                "b": True, "delta": None, "source": "plan/ifc"})
     if dxf_path is not None and Path(dxf_path).is_file():
@@ -593,7 +706,142 @@ def files_consistency(project: Path | str, scope: str, plan: Any, settings: Any 
         except Exception as error:  # noqa: BLE001 - an unreadable DXF is a deviation
             mismatches.append({"element": "-", "kind": "file", "what": f"DXF unreadable ({type(error).__name__})",
                                "a": None, "b": None, "delta": None, "source": "dxf"})
+    if dxf_path is not None and Path(dxf_path).is_file() and ifc:
+        assert ifc_path is not None
+        direct, counts["dxf_ifc_compared"] = drawn_against_built(Path(dxf_path), Path(ifc_path), plan, tol_m, carriers if scene_walls else None)
+        mismatches += [row for row in direct if not (row["what"] == "body" and row["element"] in under_stairs)]
     return _result(mismatches, len(expected), counts)
+
+
+def _wide_parts(shape: Any, tol_m: float) -> list[Any]:
+    """The parts of a difference of two outlines that are wider than ``tol_m``."""
+    from shapely.geometry import JOIN_STYLE
+
+    kept = shape.buffer(-tol_m / 2.0, join_style=JOIN_STYLE.mitre)
+    return [part for part in getattr(kept, "geoms", [kept]) if not part.is_empty and part.area > 1e-6]
+
+
+def _drawn_areas(path: Path, plan: Any) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """({GlobalId: {"tag", "class", "shape"}}, all GlobalIds) of the DXF: walls by their hatch (else their closed outline)
+    and rooms by their outline, in plan metres."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    from samcloud.assistant.quality.common import plan_modelspace
+
+    upm = float(getattr(plan, "units_per_metre", 1.0) or 1.0)
+    fills: dict[str, list[Any]] = {}
+    outlines: dict[str, list[Any]] = {}
+    names: dict[str, tuple[str, str]] = {}
+
+    def with_holes(rings: list[Any]) -> Any:
+        shape = Polygon()
+        for ring in sorted(rings, key=lambda ring: -ring.area):  # a ring inside another one is a hole
+            shape = shape.symmetric_difference(ring)
+        return shape
+
+    for entity in plan_modelspace(path, plan):
+        if not entity.has_xdata("SAMCLOUD"):
+            continue
+        values = [str(tag.value) for tag in entity.get_xdata("SAMCLOUD")]
+        if len(values) < 3 or not values[2]:
+            continue
+        names[values[2]] = (values[0], values[1])
+        if values[1] not in ("IfcWall", "IfcSpace"):
+            continue
+        if entity.dxftype() == "HATCH":
+            rings = [Polygon([(v[0] / upm, v[1] / upm) for v in item.vertices]).buffer(0) for item in entity.paths if hasattr(item, "vertices") and len(item.vertices) >= 3]
+            fills.setdefault(values[2], []).append(with_holes(rings))
+        elif entity.dxftype() == "LWPOLYLINE" and entity.closed and len(entity) >= 3:
+            outlines.setdefault(values[2], []).append(Polygon([(x / upm, y / upm) for x, y in entity.get_points("xy")]).buffer(0))
+    areas = {guid: {"tag": names[guid][0], "class": names[guid][1], "shape": unary_union(fills[guid]) if guid in fills else with_holes(outlines[guid]),
+                    "uncut": guid not in fills}  # a wall that is all opening is drawn as its outline
+             for guid in {*fills, *outlines}}
+    return areas, set(names)
+
+
+def drawn_against_built(dxf_path: Path, ifc_path: Path, plan: Any, tol_m: float = TOL_M, carriers: dict[str, list[str]] | None = None) -> tuple[list[dict[str, Any]], int]:
+    """The finished DXF against the finished IFC, element by element through the GlobalId both carry; the plan only gives the
+    scale.  Walls (body minus its openings, so also the place and width of every opening) and rooms: no part of the
+    difference of both outlines is wider than ``tol_m``; doors, windows and furniture: in both files.  With ``carriers``
+    (:func:`match_walls`) also the plan walls either file shows with much less body than measured (:func:`lost_bodies`)."""
+    import ifcopenshell
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    from samcloud.drone.qa_cad import _world_mesh
+
+    found: list[dict[str, Any]] = []
+
+    def add(element: str, kind: str, what: str, a: Any, b: Any, delta: float | None = None) -> None:
+        found.append({"element": element, "kind": kind, "what": what, "a": a, "b": b, "delta": None if delta is None else round(delta, 4), "source": "dxf/ifc"})
+
+    def footprint(product: Any) -> Any:
+        mesh = _world_mesh(product, subtract_openings=False)
+        if mesh is None:
+            return Polygon()
+        triangles = mesh[0][mesh[1]][:, :, :2]
+        edges = triangles[:, 1:] - triangles[:, :1]
+        flat = np.abs(edges[:, 0, 0] * edges[:, 1, 1] - edges[:, 0, 1] * edges[:, 1, 0]) > 1e-9
+        return unary_union([Polygon(triangle).buffer(0) for triangle in triangles[flat]])
+
+    areas, drawn = _drawn_areas(dxf_path, plan)
+    from shapely.validation import make_valid
+
+    model = ifcopenshell.open(str(ifc_path))
+    guids = {str(product.GlobalId) for product in model.by_type("IfcProduct")}
+    compared = 0
+    bodies: dict[str, dict[str, Any]] = {"plan/ifc": {}, "plan/dxf": {}}
+    solids = {str(wall.GlobalId): footprint(wall) for wall in model.by_type("IfcWall")}
+    # where two walls overlap the IFC cuts one of them: the same wall is there in both files, only counted to the other
+    both = make_valid(unary_union(list(solids.values()))).intersection(
+        unary_union([entry["shape"] for entry in areas.values() if entry["class"] == "IfcWall"])).buffer(0)  # areas only: walls that touch leave lines
+    for product in [*model.by_type("IfcWall"), *model.by_type("IfcSpace")]:
+        kind = "wall" if product.is_a("IfcWall") else "room"
+        guid, name = str(product.GlobalId), str(product.Name or product.GlobalId)
+        entry = areas.get(guid)
+        if entry is None:
+            add(name, kind, "missing in dxf", False, True)
+            continue
+        compared += 1
+        body, voids = solids[guid] if kind == "wall" else footprint(product), []
+        if kind == "wall":
+            for relation in product.HasOpenings or []:
+                opening = relation.RelatedOpeningElement
+                fillings = [item.RelatedBuildingElement for item in opening.HasFillings or []]
+                ids = {str(opening.GlobalId), *(str(item.GlobalId) for item in fillings)}
+                if not ids & drawn:
+                    add(str(opening.Name or opening.GlobalId), "opening", "missing in dxf", False, True)
+                voids.append((str(opening.Name or opening.GlobalId).split()[-1], footprint(opening)))
+            bodies["plan/ifc"][entry["tag"]] = body
+            bodies["plan/dxf"][entry["tag"]] = unary_union([entry["shape"], *(shape for _name, shape in voids)])
+            if voids and not entry["uncut"]:
+                body = body.difference(unary_union([shape for _name, shape in voids]))
+        difference = entry["shape"].symmetric_difference(body).buffer(0)
+        parts = _wide_parts(difference.difference(both) if kind == "wall" else difference, tol_m)
+        blamed: dict[tuple[str, str], float] = {}
+        for part in parts:
+            touched = [label for label, shape in voids if shape.buffer(tol_m).intersects(part)]
+            corners = np.asarray(part.minimum_rotated_rectangle.exterior.coords) if part.minimum_rotated_rectangle.geom_type == "Polygon" else np.zeros((3, 2))
+            width = min(float(np.linalg.norm(corners[1] - corners[0])), float(np.linalg.norm(corners[2] - corners[1]))) + tol_m
+            keys = [(touched[0], "opening")] if touched else [(entry["tag"], kind)]
+            near = unary_union([shape.buffer(max(shape.bounds[2] - shape.bounds[0], shape.bounds[3] - shape.bounds[1])) for label, shape in voids if label in touched])
+            if touched and not part.difference(near).is_empty:  # it goes on well beyond the opening: the wall differs too
+                keys.append((entry["tag"], kind))
+            for key in keys:
+                blamed[key] = max(blamed.get(key, 0.0), width)
+        for (element, group), width in blamed.items():
+            add(element, group, "drawn elsewhere or wider / narrower than built" if group == "opening" else "outline",
+                round(float(entry["shape"].area), 3), round(float(body.area), 3), width)
+    for guid in sorted(set(areas) - guids):
+        add(areas[guid]["tag"], "wall" if areas[guid]["class"] == "IfcWall" else "room", "missing in ifc", True, False)
+    for guid in sorted(drawn - guids - set(areas)):
+        add(guid, "element", "missing in ifc", True, False)
+    if carriers is not None:
+        walls = {key: row for key, row in plan_rows(plan).items() if row["kind"] == "wall"}
+        for source, shapes in bodies.items():
+            found += lost_bodies(walls, carriers, shapes, source)
+    return found, compared
 
 
 # ------------------------------------------------------------------------------------------------------ outdoor
@@ -812,12 +1060,13 @@ def outdoor_model_consistency(scene: Any, settings: Any = None) -> dict[str, Any
     return _result(mismatches, checked, counts)
 
 
-# Known exporter-side causes (outside samcloud/assistant, not changed here; reported in the handover):
+# Exporter-side causes of a deviation, written into the report.
 EXPORTER_NOTES = {
-    "opening width": "samcloud/bim/scene_builder.py:2368 _standard_door snaps door widths to standard sizes",
-    "opening position": "samcloud/bim/scene_builder.py:2391-2397 _clear_join_cut / _clip_at_junctions trim openings",
+    "opening width": "samcloud.bim.scene_builder._clip_at_junctions / _clear_join_cut narrow an opening a wall ends in",
+    "opening position": "samcloud.bim.scene_builder._clear_join_cut / _clip_at_junctions move an opening out of a wall join",
 }
 
-__all__ = ["EXPORTER_NOTES", "OUTDOOR_GEOMETRY_CLASSES", "compare_rows", "files_consistency", "ifc_rows",
+__all__ = ["EXPORTER_NOTES", "OUTDOOR_GEOMETRY_CLASSES", "compare_rows", "deviation_texts", "drawn_against_built",
+           "files_consistency", "grade_built", "ifc_rows",
            "mismatch_keys", "model_consistency", "outdoor_dxf_rows", "outdoor_files_consistency", "outdoor_ifc_rows",
            "outdoor_model_consistency", "plan_rows", "scene_rows"]

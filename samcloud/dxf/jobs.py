@@ -736,11 +736,19 @@ def run_export(
                     assistant_reports.append(assistant_report)
                 # DXF = IFC: walls, openings, rooms and furniture drawn from plan_model.json via the IFC scene, element ids as
                 # XDATA (samcloud.dxf.plan_sync; config plan_sync.enabled; never raises, falls back to the cached drawing)
-                from samcloud.dxf.plan_sync import plan_synced_result, sync_summary
+                from samcloud.dxf.plan_sync import plan_and_scene, plan_synced_result, sync_summary
 
                 cached_result, sync_report = plan_synced_result(cached_result, cache_dir, logger)
                 if sync_report is not None:
                     plan_sync_reports.append(sync_summary(sync_report, level_key_of(lvl)))
+                    loaded = None if sync_report.get("error") else plan_and_scene(cache_dir / "plan_model.json")
+                    if loaded is not None:  # where the drawing (= the IFC) departs from the plan
+                        from samcloud.bim.as_built import export_deviations
+
+                        texts = export_deviations(project_dir, level_key_of(lvl), *loaded)["texts"]
+                        plan_sync_reports[-1]["deviations"] = texts
+                        for text in texts:
+                            logger.warning(f"Level '{level_key_of(lvl)}' is not drawn as in the plan: {text}")
                     logger.info(f"DXF drawn from the plan model: {plan_sync_reports[-1]}")
             if scan_origin is not None:  # laser scan in a local system: original coordinates = those of the scan file
                 frame = cached_result.frame

@@ -367,6 +367,32 @@ def catalogue_entry_for_block(name: str) -> CatalogueEntry | None:
     return next((entry for entries in (*CATALOGUE.values(), SINK_BASINS) for entry in entries if entry.block == key), None)
 
 
+def sanitary_insert(item: dict, original: dict | None = None) -> dict:
+    """Fit a catalogue symbol to the actual 3D limits. Block +Y points towards the front."""
+    import math
+    import numpy as np
+
+    original = original or {}
+    model = item["fit"]["model"]
+    kind = {"toilet": "WC_WALL", "washbasin": "WASHBASIN", "bathtub": "BATHTUB", "shower": "SHOWER"}[model]
+    entry = catalogue_entry_for_block(original.get("name", ""))
+    if entry is None or entry.kind != kind:
+        entry = CATALOGUE[kind][0]
+    angle = math.radians(item["facing_deg"])
+    front = np.asarray((math.cos(angle), math.sin(angle)))
+    across = np.asarray((front[1], -front[0]))
+    xy = np.asarray([p for s in item["solids"] for p in s["outline"]])
+    u, v = xy @ across, xy @ front
+    back = across * (u.min() + u.max()) / 2 + front * v.min()
+    attributes = {"LABEL": item["label"], **original.get("attributes", {})}
+    if item.get("instance_id") is not None:
+        attributes["INSTANCE"] = str(item["instance_id"])
+    return {**original, "type": "insert", "name": entry.block, "point": back.tolist(),
+            "rotation": (item["facing_deg"] - 90) % 360, "_facing_deg": item["facing_deg"],
+            "xscale": float(np.ptp(u) / entry.width_m), "yscale": float(np.ptp(v) / entry.depth_m),
+            "attributes": attributes}
+
+
 def symbol_extents(name: str) -> tuple[float, float, float, float]:
     """Return the (xmin, ymin, xmax, ymax) bounding box of a block in block units."""
     xs: list[float] = []

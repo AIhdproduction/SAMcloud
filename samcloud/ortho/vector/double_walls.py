@@ -558,6 +558,8 @@ def build_double_walls(
         stats["double_wall_leaf_runs_dropped"] = _drop_leaf_runs(runs, faces, openings, upm, settings)
     spans = list(close_spans)
     if settings.refined_openings:
+        openings, turned = _windows_along_their_wall(runs, faces, openings, upm)
+        stats["double_wall_windows_turned"] = turned
         # A refined window is final: its host wall must exist.  Where the measured faces left the window's wall out (glazing
         # reflects no wall points) the wall is continued across the window and up to the neighbouring wall pieces.
         spans.extend(
@@ -567,6 +569,8 @@ def build_double_walls(
     close_stats = _close_spans(spans, runs, faces, upm, keep_open=[opening for opening in openings if str(getattr(opening, "kind", "")).upper() in {"DOOR", "PASSAGE", "WINDOW"}])
     if close_stats:
         stats["double_wall_spans_closed"] = close_stats
+    if settings.refined_openings:
+        stats["double_wall_window_walls"] = _own_walls_of_windows(runs, faces, openings, exterior_value, roomish, grid, upm)
     if evidence is not None and settings.door_detect and not settings.refined_openings:
         openings, rejected = _reject_solid_doors(openings, runs, faces, evidence, grid, upm)
         stats["double_wall_doors_rejected"] = rejected
@@ -585,6 +589,8 @@ def build_double_walls(
     # extend_free_ends is its own switch: independent of stub_peel and close_walls
     if settings.extend_free_ends:
         stats["double_wall_free_ends_extended"] = _extend_free_ends(runs, faces, openings, evidence, free, grid, upm, settings)
+    if settings.refined_openings:
+        stats["double_wall_window_shadows_cut"] = _cut_window_shadows(runs, faces, openings, upm)
     detection = ([replace(run) for run in runs], list(faces))  # what the openings and the 3D refinement were detected on
     if evidence is not None and settings.measured_band:
         doorways = doorway_walls(runs, faces, openings, evidence.wall_points, evidence.storey_height, evidence.sides, upm, settings)
@@ -1563,6 +1569,104 @@ def _close_spans(spans: list[dict[str, Any]], runs: list[WallRun], faces: list[_
             runs.append(WallRun(filler.index, 0.0, filler.length, run.thickness, run.kind, "door-fill", group=run.group))
         closed += 1 if pieces else 0
     return closed
+
+
+def _windows_along_their_wall(runs: list[WallRun], faces: list[_Face], openings: list[Any], upm: float) -> tuple[list[Any], int]:
+    """A window measured on a slightly turned second line takes the direction of the wall that goes on at both of its sides."""
+    face_of = {face.index: face for face in faces}
+    result, turned = [], 0
+    for opening in openings:
+        result.append(opening)
+        if str(getattr(opening, "kind", "")).upper() != "WINDOW" or is_facade_window(opening):
+            continue
+        axis, centre, half = _axis_of(opening), np.asarray(opening.center, dtype=float)[:2], float(opening.width) / 2.0
+        best = None
+        for run in runs:
+            face = face_of[run.face]
+            if run.thickness <= 0.0 or not _parallel(face.direction, axis, 20.0):
+                continue
+            along, across = float(np.dot(centre - face.start, face.direction)), float(np.dot(centre - face.start, face.solid_normal))
+            if not -0.10 * upm <= across <= run.thickness + 0.10 * upm:
+                continue
+            if _parallel(face.direction, axis, 5.0):
+                if run.start <= along <= run.end:
+                    best = None  # it has a wall of its own direction
+                    break
+                continue
+            beside = min(along - half - run.start, run.end - along - half)
+            if beside >= 0.20 * upm and (best is None or beside > best[0]):
+                best = (beside, face, along)
+        if best is not None:
+            _, face, along = best
+            place = face.point(along)
+            sign = 1.0 if float(np.dot(face.direction, axis)) >= 0.0 else -1.0
+            result[-1] = _replace_opening(opening, center=(float(place[0]), float(place[1])), axis_angle=math.atan2(sign * float(face.direction[1]), sign * float(face.direction[0])))
+            turned += 1
+    return result, turned
+
+
+def _own_walls_of_windows(runs: list[WallRun], faces: list[_Face], openings: list[Any], thickness: float, roomish: np.ndarray, grid: RasterGrid, upm: float) -> int:
+    """A window measured by points whose line has no wall piece within reach gets one along its own span.
+
+    Without a host it would be built into the nearest wall of another direction, or not at all."""
+    face_of = {face.index: face for face in faces}
+    added = 0
+    for opening in openings:
+        if (str(getattr(opening, "kind", "")).upper() != "WINDOW" or is_facade_window(opening) or "points" not in str(getattr(opening, "height_source", "") or "")
+                or host_run(opening, runs, face_of, upm) is not None):
+            continue
+        axis, centre = _axis_of(opening), np.asarray(opening.center, dtype=float)[:2]
+        half = float(opening.width) / 2.0 + 0.02 * upm
+        normal = np.asarray((-axis[1], axis[0]))
+        along = np.linspace(-0.8, 0.8, 5)[:, None] * half * axis[None, :]
+        # the opening lies on the room side of its wall: the body goes to the side with less room
+        room = [np.mean([_lookup(roomish, grid, centre + along + normal * sign * depth * upm).mean() for depth in (0.5, 0.75, 1.0)]) for sign in (1, -1)]
+        face = _Face(len(faces), centre - axis * half, centre + axis * half, {"type": "polyline", "points": [], "closed": False, "_source": "window_bridge"},
+                     side=1 if room[0] <= room[1] else -1)
+        faces.append(face)
+        face_of[face.index] = face
+        runs.append(WallRun(face.index, 0.0, face.length, thickness, "exterior", "door-fill"))
+        added += 1
+    return added
+
+
+def _cut_window_shadows(runs: list[WallRun], faces: list[_Face], openings: list[Any], upm: float) -> int:
+    """Take unmeasured wall pieces of a slightly turned second line out of a window that has its own wall.
+
+    A facade a few degrees off the building grid gets pieces along the grid (room edges, assumed exterior walls) besides its own;
+    where they run through the body of a refined window they would stand in front of its glass.  Measured pieces, fillers of
+    openings and walls that really cross (more than 20 degrees) stay."""
+    face_of = {face.index: face for face in faces}
+    changed = 0
+    for opening in openings:
+        if str(getattr(opening, "kind", "")).upper() != "WINDOW":
+            continue
+        host = host_run(opening, runs, face_of, upm)
+        axis = _axis_of(opening)
+        if host is None or not _parallel(face_of[host.face].direction, axis, 5.0):
+            continue
+        wall = face_of[host.face]
+        middle = float(np.dot(np.asarray(opening.center, dtype=float)[:2] - wall.start, wall.direction))
+        half = float(opening.width) / 2.0
+        low, high = middle - half, middle + half
+        if host.evidence == "door-fill":  # built for this window: the whole piece is its wall
+            low, high = min(low, host.start), max(high, host.end)
+        glass = Polygon([wall.point(low), wall.point(high), wall.point(high, host.thickness), wall.point(low, host.thickness)])
+        for run in list(runs):
+            face = face_of[run.face]
+            if (run is host or run.thickness <= 0.0 or run.evidence not in {"exterior", "exterior-reveal", "learned", "room-edge"}
+                    or _parallel(face.direction, axis, 5.0) or not _parallel(face.direction, axis, 20.0)):
+                continue
+            band = Polygon([face.point(run.start), face.point(run.end), face.point(run.end, run.thickness), face.point(run.start, run.thickness)])
+            shared = band.intersection(glass)
+            if shared.area <= 0.01 * upm * upm:
+                continue
+            along = [float(np.dot(np.asarray(point) - face.start, face.direction)) for point in shared.convex_hull.exterior.coords]
+            rest = [(run.start, min(along)), (max(along), run.end)]
+            runs.remove(run)
+            runs.extend(replace(run, start=low, end=high) for low, high in rest if high - low >= 0.20 * upm)
+            changed += 1
+    return changed
 
 
 def _along_spans(face: _Face, openings: list[Any], thickness: float, upm: float) -> list[tuple[float, float]]:

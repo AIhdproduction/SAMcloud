@@ -422,7 +422,7 @@ def test_pipeline_table_and_chair_under_it_keep_their_own_points() -> None:
         assert item.fit["volume_ratio"] < 1.0
 
 
-def test_pipeline_wc_becomes_a_mesh_in_plan_units() -> None:
+def test_pipeline_wc_becomes_parametric_in_plan_units() -> None:
     upm = 1.25  # local units per metre: the plan frame is not metric
     points = wc_points(np.random.default_rng(14))
     local = points.copy()
@@ -431,11 +431,10 @@ def test_pipeline_wc_becomes_a_mesh_in_plan_units() -> None:
     items = [_item("F010", "WC", "WC", shapely_box(4.0 - 0.25 * upm, 3.0 - 0.25 * upm, 4.0 + 0.25 * upm, 3.0 + 0.45 * upm), catalogue_kind="WC_WALL", layer="P-SANI", floor_contact=True)]
     reconstruct_items(items, _cloud((local, "toilet")), units_per_metre=upm, floor_z=0.5, ceiling_z=0.5 + 2.5 * upm, settings=SETTINGS)
     wc = items[0]
-    assert wc.shape_source == "mesh"
-    vertices = np.asarray(wc.mesh["vertices"])
-    assert (vertices[:, 2].max() - 0.5) / upm == pytest.approx(0.80, abs=0.03)
-    assert (vertices[:, 2].min() - 0.5) / upm == pytest.approx(0.0, abs=1e-6)  # stands on the floor
-    assert len(wc.mesh["faces"]) <= SETTINGS.mesh_max_triangles
+    assert wc.shape_source == "parametric" and wc.mesh is None
+    assert (wc.z_max - 0.5) / upm == pytest.approx(0.80, abs=0.03)
+    assert (wc.z_min - 0.5) / upm == pytest.approx(0.0, abs=1e-6)
+    assert any(part.get("holes") for part in wc.solids)
     assert Polygon(wc.footprint).is_valid
     assert wc.fit["after"]["coverage"] > wc.fit["before"]["coverage"]
 
@@ -454,7 +453,9 @@ def test_pipeline_measures_the_worktop_height_of_a_kitchen_run() -> None:
     assert worktop.z_max == pytest.approx(0.92, abs=0.02)
     assert worktop.z_max - worktop.z_min == pytest.approx(SETTINGS.worktop_thickness_m, abs=1e-6)
     assert base.z_max == pytest.approx(worktop.z_min, abs=1e-6) and base.z_min == pytest.approx(0.0)
-    assert sink.z_max == pytest.approx(worktop.z_max, abs=1e-6)
+    rim = next(s for s in sink.solids if s["role"] == "rim")
+    assert rim["z_max"] == pytest.approx(worktop.z_max, abs=1e-6)
+    assert sink.z_min < worktop.z_min and sink.z_max > worktop.z_max
     assert all(item.z_source == "points" for item in items)
     assert sink.solids[0]["part_source"] == "prior"
 
@@ -530,13 +531,13 @@ def reconstructed_ifc(tmp_path_factory: pytest.TempPathFactory):
 
 def test_reconstructed_furniture_ifc_validates(reconstructed_ifc) -> None:
     plan, path, report = reconstructed_ifc
-    assert [item.shape_source for item in plan.furniture] == ["parametric", "parametric", "mesh"]
+    assert [item.shape_source for item in plan.furniture] == ["parametric"] * 3
     assert not report.express_findings
     assert not report.ids_failures
     assert not report.reimport_mismatches
 
 
-def test_ifc_bodies_are_part_solids_cylinders_and_a_tessellation(reconstructed_ifc) -> None:
+def test_ifc_bodies_are_part_solids_cylinders_and_a_taper(reconstructed_ifc) -> None:
     _plan, path, _report = reconstructed_ifc
     model = ifcopenshell.open(str(path))
     bodies = {}
@@ -551,7 +552,9 @@ def test_ifc_bodies_are_part_solids_cylinders_and_a_tessellation(reconstructed_i
     profiles = [item.SweptArea.is_a() for item in round_body.Items]
     assert "IfcCircleProfileDef" in profiles
     wc = bodies["WC 01"]
-    assert wc.RepresentationType == "Tessellation" and wc.Items[0].is_a("IfcTriangulatedFaceSet")
+    assert wc.RepresentationType == "AdvancedSweptSolid"
+    assert any(part.is_a("IfcExtrudedAreaSolidTapered") for part in wc.Items)
+    assert any(part.SweptArea.is_a("IfcArbitraryProfileDefWithVoids") for part in wc.Items)
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
     table = next(p for p in model.by_type("IfcFurniture") if p.Name == "Tisch 01")

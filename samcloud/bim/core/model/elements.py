@@ -100,6 +100,11 @@ class OpaqueParams(ParamsBase):
 
     model_config = ConfigDict(extra="allow")
 
+    @property
+    def solids(self) -> list[dict[str, Any]] | None:
+        """Parametric parts in scene metres, also available to generic extra-field readers."""
+        return (self.model_extra or {}).get("solids")
+
 
 class StairOver(_Strict):
     """Region under a stair flight: a wall in it ends at the underside ``z = a x + b y + c``."""

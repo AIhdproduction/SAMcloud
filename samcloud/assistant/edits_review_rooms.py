@@ -344,7 +344,7 @@ def _op_add_opening(ctx: _Context, op: EditOp) -> list[Change]:
                           height_source="photo" if photo is not None else "assistant",
                           evidence="photo" if photo is not None else "assistant", leaf_detected=False if kind == "door" else None,
                           glazed=bool(op.params.get("glazed")) if kind != "passage" else False,
-                          edited_sizes=[name for name in OPENING_SIZES if op.params.get(name) is not None])
+                          edited_sizes=[name for name in OPENING_SIZES if name == "center" or op.params.get(name) is not None])
     if op.params.get("_user_only"):
         opening.evidence = "manual"
     if ctx.cloud is not None and not op.params.get("_checked"):

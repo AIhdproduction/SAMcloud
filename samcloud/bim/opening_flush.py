@@ -71,13 +71,13 @@ def check_opening_flush(
     upm = float(plan.units_per_metre) or 1.0
     openings = {opening.id: opening for opening in plan.openings}
     pieces = {wall.id: wall for wall in plan.walls}
-    # a deliberate standard-thickness snap of the scene builder moves the faces of a plan piece: the host is compared with
-    # the snapped band (standard thickness, centreline shifted along the piece's left normal)
+    # a deliberate thickness change of the scene builder (a standard, or the common measured thickness of a wall line) moves the
+    # faces of a plan piece: the host is compared with the band it built (centreline shifted along the piece's left normal)
     build = getattr(scene, "derived", {}).get("samcloud_build") or {}
     snapped = {
-        str(item["wall"]): (float(item["standard_m"]), float(item.get("centre_shift_m") or 0.0))
+        str(item["wall"]): (float(item["built_m"] if item.get("built_m") is not None else item["standard_m"]), float(item.get("centre_shift_m") or 0.0))
         for item in build.get("wall_thickness") or []
-        if item.get("standard_m") is not None
+        if item.get("built_m", item.get("standard_m")) is not None
     }
     elements = sorted((e for e in scene.elements.values() if isinstance(e, OpeningElement)), key=lambda e: e.id)
     walls = {e.id: e for e in scene.elements.values() if isinstance(e, WallElement) and e.id in geometry.walls}

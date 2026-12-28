@@ -424,8 +424,6 @@ CUSTOM_NOTES = {"add_custom_element": NOTE}
 def solid_triangles(solids: Iterable[dict[str, Any]]) -> np.ndarray:
     """Triangles of vertical prisms (``outline``, ``z_min``, ``z_max``; native units); non-convex outlines are
     triangulated by shapely."""
-    from samcloud.assistant.review_depth import box_triangles
-
     parts = []
     for solid in solids:
         if solid.get("rings"):
@@ -435,23 +433,10 @@ def solid_triangles(solids: Iterable[dict[str, Any]]) -> np.ndarray:
         ring = solid.get("outline") or []
         if len(ring) < 3:
             continue
-        z0, z1 = float(solid["z_min"]), float(solid["z_max"])
-        if len(ring) <= 4 or solid.get("type") == "cylinder":
-            parts.append(box_triangles(ring, z0, z1))
-            continue
-        from shapely.geometry import Polygon
-        from shapely.ops import triangulate
+        from samcloud.bim.furniture_recon.geometry import read_solid, scene_solid, solid_mesh
 
-        polygon = Polygon(ring)
-        sides = box_triangles(ring, z0, z1)[: 2 * len(ring)]
-        caps = []
-        for triangle in triangulate(polygon):
-            if not polygon.contains(triangle.representative_point()):
-                continue
-            coords = list(triangle.exterior.coords)[:3]
-            for z in (z0, z1):
-                caps.append([[c[0], c[1], z] for c in coords])
-        parts.append(np.concatenate([sides, np.asarray(caps, float).reshape(-1, 3, 3)]))
+        shell = solid_mesh(read_solid(scene_solid(solid, 1.0)))
+        parts.append(shell.vertices[shell.faces])
     return np.concatenate(parts) if parts else np.zeros((0, 3, 3))
 
 

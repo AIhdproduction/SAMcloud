@@ -60,6 +60,7 @@ from samcloud.ortho.vector.indoor import (
     stair_entities,
 )
 from samcloud.ortho.vector.facade_windows import facade_windows, host_walls, is_facade_window
+from samcloud.ortho.vector.opening_conflicts import settle_openings
 from samcloud.ortho.vector.symbols import CATALOGUE, catalogue_entry_for_block
 from samcloud.ortho.vector.buildings import RoofSettings, roof_height_entities, roof_heights
 from samcloud.ortho.vector.spots import SpotSettings, ground_grid_points, points_along, select_spots, spot_entities
@@ -1129,6 +1130,12 @@ def _generate_indoor_clean_plan(
         shown = photo_openings(project, frame, level.floor_z, 0.97 * bands["wall"][1] / 0.94, scan, openings, units_per_metre)
         openings = settle_doors(scan, openings + shown, units_per_metre, measured_openings)
         openings_3d_info["photo_openings"] = photo_report(shown, units_per_metre)
+    # All detectors have reported (3D refinement, facade glazing, photographs of a scan): one physical opening stays once, before
+    # the wall stage closes the walls around every opening.
+    openings, settled = settle_openings(openings, units_per_metre)
+    if settled:
+        openings_3d_info["settled"] = settled
+        _LOGGER.info("openings: %d collision(s) settled: %s", len(settled), settled)
     if point_side_moves and openings_3d_info.get("applied"):
         # Only in the pass with the measured 3D openings: the refinement measured them on the faces as snapped without the
         # point side (pass 1 stays as before), so they are placed there first; the window fronts then go to the point side

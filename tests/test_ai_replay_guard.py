@@ -5,6 +5,7 @@ plan that changed meanwhile.  What the user decided stays.  Also: flat ground el
 from __future__ import annotations
 
 import copy
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -106,6 +107,29 @@ def test_only_the_refused_part_of_a_larger_edit_is_left_out_and_reported(tmp_pat
     before = _history(domain).base_path.read_text(encoding="utf-8")
     ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
     assert _history(domain).base_path.read_text(encoding="utf-8") == before
+
+
+def test_a_window_whose_place_another_one_of_the_same_edit_takes_goes_although_it_is_named_first(tmp_path: Path) -> None:
+    from samcloud.ortho.vector.opening_conflicts import plan_conflicts
+
+    project = make_project(tmp_path, with_cloud=True)
+    domain = IndoorDomain(project, LEVEL_ID)
+    plan = domain.load_base()
+    window = next(item for item in plan.openings if item.kind == "window")
+    narrow = copy.deepcopy(window)  # a second reading of the left part of the same window
+    narrow.id, narrow.width_m = "O009", 0.4
+    narrow.center = [window.center[0] - 0.4 * plan.units_per_metre, window.center[1]]
+    plan.openings.append(narrow)
+    double = copy.deepcopy(window)  # covers it when the edit is made; the next computation no longer finds it twice
+    double.id = "O010"
+    save_plan_model(dataclasses.replace(plan, openings=[*plan.openings, double]), domain.plan_path.parent)
+    shift = {"width_m": window.width_m, "shift_m": 0.4 if np.cos(window.axis_angle) > 0 else -0.4}
+    edit_id = _store(domain, EditOp("delete_opening", window.id, {}), EditOp("set_opening", "O009", shift))
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    assert ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend()).applied == [edit_id]
+    after = domain.load_base()
+    assert [round(item.width_m, 2) for item in after.openings if item.kind == "window"] == [round(window.width_m, 2)]
+    assert not plan_conflicts(after.openings, after.units_per_metre) and not _history(domain).edit(edit_id).get("refused_ops")
 
 
 def test_the_changes_of_an_edit_name_no_deletion_that_did_not_happen(tmp_path: Path) -> None:

@@ -30,6 +30,7 @@ MEASURED_FACES = frozenset({"face", "depth"})
 OTHER_ELEMENTS = frozenset({"niche", "closure", "partition"})  # pieces that are no continuation of a wall: their own band stays
 _STRENGTH = {"face": 5, "depth": 4, "lintel": 4, "face-collinear": 3, "face-beside": 3, "room": 2}
 _PARALLEL_HOST = 0.9  # |cos| between opening axis and host direction
+_OWN_DIRECTION = math.sin(math.radians(5.0))  # of several bodies that hold the opening the one with its direction is the host
 
 
 def _axis(opening: Any) -> np.ndarray:
@@ -50,7 +51,7 @@ def host_index(centre: np.ndarray, axis: np.ndarray, width: float, thickness: fl
 
     The centre may lie anywhere in the body (openings are detected on a face); along the wall the piece may end at the jamb.
     """
-    best: tuple[float, int] | None = None
+    best: tuple[bool, float, int] | None = None
     margin = 0.05 * upm
     for index, (points, own) in enumerate(zip(lines, thicknesses, strict=True)):
         a, b = np.asarray(points[0], dtype=float), np.asarray(points[1], dtype=float)
@@ -64,9 +65,10 @@ def host_index(centre: np.ndarray, axis: np.ndarray, width: float, thickness: fl
         if abs(float(np.dot(centre - a, np.asarray((-direction[1], direction[0]))))) > half + margin:
             continue
         distance = float(LineString(points).distance(Point(float(centre[0]), float(centre[1]))))
-        if distance <= width / 2.0 + half + margin and (best is None or distance < best[0]):
-            best = (distance, index)
-    return None if best is None else best[1]
+        skewed = abs(float(direction[0] * axis[1] - direction[1] * axis[0])) > _OWN_DIRECTION
+        if distance <= width / 2.0 + half + margin and (best is None or (skewed, distance) < best[:2]):
+            best = (skewed, distance, index)
+    return None if best is None else best[2]
 
 
 def host_run(opening: Any, runs: list[Any], face_of: dict[int, Any], upm: float) -> Any | None:

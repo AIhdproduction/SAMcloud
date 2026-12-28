@@ -361,7 +361,7 @@ def test_default_export_still_writes_the_heavy_products(
     assert (out / "outdoor.ifc").is_file() and (out / "outdoor.dxf").is_file()
 
 
-def test_env_job_command_with_steps_and_cad_only() -> None:
+def test_env_job_command_with_steps_and_cad_only(tmp_path: Path) -> None:
     from samcloud.drone.env_job import build_command
 
     plain = build_command("P", False)
@@ -383,8 +383,8 @@ def test_env_job_command_with_steps_and_cad_only() -> None:
     original = env.run_environment
     try:
         env.run_environment = lambda project, **kwargs: calls.append(kwargs) or {}  # type: ignore[assignment]
-        env.main(["--project", "P", "--steps", "scene,export,qa", "--cad-only"])
-        env.main(["--project", "P"])
+        env.main(["--project", str(tmp_path), "--steps", "scene,export,qa", "--cad-only"])
+        env.main(["--project", str(tmp_path)])
     finally:
         env.run_environment = original  # type: ignore[assignment]
     assert (

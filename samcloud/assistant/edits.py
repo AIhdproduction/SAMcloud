@@ -316,6 +316,7 @@ SIGNATURE_ROOM_OVERLAP = 0.60
 SIGNATURE_ROOM_SAME = 0.80  # ... and this share when an edit also changes its outline
 SIGNATURE_LOOSE_SIZE = 0.50  # an element whose size was measured anew, for edits that do not touch its geometry
 FOUND_KEY = "assistant.edit.furniture_found"  # an added piece the plan has already
+SAME_END_M = 0.10  # the end of a wall an edit moves has not moved itself
 LOOSE_OPS = frozenset({"rename_room", "rename_rooms_bulk", "rename_element", "set_room_heights", "set_wall_height", "set_furniture_class"})
 
 
@@ -369,6 +370,23 @@ def same_geometry(plan: BuildingPlan, element_id: str, sig: dict[str, Any]) -> b
         return False
     shared = _shared_floor(sig, signature_of(plan, element_id) or {}) if found[0] == "room" else None
     return shared is None or shared >= SIGNATURE_ROOM_SAME
+
+
+def still_fits(plan: BuildingPlan, element_id: str, sig: dict[str, Any], op: dict[str, Any]) -> bool:
+    """The stored op may be applied to the element found for ``sig``: its geometry is the same, or the op does not depend on what
+    changed (a name; one end of a wall that lies where it did, whatever happened at the other end)."""
+    if op.get("op") in LOOSE_OPS or same_geometry(plan, element_id, sig):
+        return True
+    params = op.get("params") or {}
+    ends = [name for name in ("start", "end") if abs(float(params.get(f"{name}_m") or 0.0)) > 1e-4]
+    now = signature_of(plan, element_id) or {}
+    if op.get("op") != "extend_wall" or len(ends) != 1 or now.get("kind") != "wall" or sig.get("kind") != "wall":
+        return False
+    (a0, a1), (b0, b1) = ((np.asarray(item["p0"], float), np.asarray(item["p1"], float)) for item in (sig, now))
+    u, v = (a1 - a0) / max(np.linalg.norm(a1 - a0), 1e-9), (b1 - b0) / max(np.linalg.norm(b1 - b0), 1e-9)
+    end = b0 - a0 if ends == ["start"] else b1 - a1
+    return bool(u @ v >= math.cos(math.radians(2.0)) and np.linalg.norm(end) <= SAME_END_M
+                and abs(float(sig["thickness_m"]) - float(now["thickness_m"])) <= 0.05)
 
 
 def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str, Any], size_tolerance: float = SIGNATURE_SIZE_TOLERANCE) -> float | None:
@@ -540,6 +558,27 @@ def _check_in_host(plan: BuildingPlan, opening: PlanOpening, allowed_m: float) -
         )
 
 
+OPENING_PLACE_OPS = frozenset({"add_opening", "set_opening", "move_opening_to_wall", "set_opening_kind"})
+
+
+def _check_new_opening_conflicts(before: BuildingPlan, after: BuildingPlan, changes: list[Change]) -> None:
+    """Refuse an edit that lays an opening on another one, also on another wall piece of almost the same place.
+
+    A collision that was there before does not block the edit: it may be a step towards solving it."""
+    from samcloud.ortho.vector.opening_conflicts import plan_conflicts
+
+    touched = {change.element_id for change in changes if change.kind == "opening"}
+    new = {pair for pair in plan_conflicts(after.openings, after.units_per_metre or 1.0) if touched.intersection(pair)}
+    if new:
+        new -= plan_conflicts(before.openings, before.units_per_metre or 1.0).keys()
+    if new:
+        first, second = min(new)
+        own, other = (first, second) if first in touched else (second, first)
+        wall = next((item.host_wall_id for item in after.openings if item.id == other), None)
+        raise EditError(f"Opening {own} would lie on opening {other} (wall {wall}), at the same place: change that one, or delete it first when it is the same opening.",
+                        key="assistant.edit.overlap", params={"id": own, "other": other})
+
+
 def _storey_height_m(plan: BuildingPlan) -> float:
     if plan.ceiling_z is not None and plan.ceiling_z > plan.floor_z:
         return (float(plan.ceiling_z) - float(plan.floor_z)) / (plan.units_per_metre or 1.0)
@@ -555,6 +594,7 @@ class _Context:
     notes: list[str] = field(default_factory=list)
     resolved: dict[str, Any] = field(default_factory=dict)  # parameters stored with the op for a deterministic re-apply
     confirm: list[str] = field(default_factory=list)  # reasons why the proposal needs an explicit confirmation
+    replay: bool = False  # a stored edit applied again
     scan: Any = None  # () -> cloud when the edit is an automatic one (Proposal.visible_cloud)
 
     @property
@@ -1017,8 +1057,11 @@ def _op_set_wall_thickness(ctx: _Context, op: EditOp) -> list[Change]:
     else:
         delta_a, delta_c, delta_b = 2.0 * grow, grow, 0.0
     chain = collinear_chain(ctx.plan, wall) if op.params.get("chain", True) else [wall]
-    return _shift_wall(ctx, wall, delta_a=delta_a, delta_c=delta_c, delta_b=delta_b, thickness_m=thickness, parallel=None,
-                       change="modified", note=f"anchor {anchor}", chain=chain)
+    changes = _shift_wall(ctx, wall, delta_a=delta_a, delta_c=delta_c, delta_b=delta_b, thickness_m=thickness, parallel=None,
+                          change="modified", note=f"anchor {anchor}", chain=chain)
+    for piece in chain:
+        piece.edited_sizes = ["thickness_m"]
+    return changes
 
 
 def _op_delete_wall(ctx: _Context, op: EditOp) -> list[Change]:
@@ -1069,7 +1112,7 @@ def _op_set_opening(ctx: _Context, op: EditOp) -> list[Change]:
                 axis_u = _wall_axis(host[1])[2]
                 axis = axis_u if float(axis_u @ axis) >= 0 else -axis_u
         opening.center = [float(opening.center[0] + axis[0] * shift * upm), float(opening.center[1] + axis[1] * shift * upm)]
-    opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or op.params.get(name) is not None]
+    opening.edited_sizes = [name for name in OPENING_SIZES if name in opening.edited_sizes or op.params.get(name) is not None or (name == "center" and shift)]
     _check_in_host(plan, opening, allowed)
     return [Change(opening.id, "opening", "moved" if shift is not None and width is None and sill is None and head is None else "modified",
                    before, snapshot(plan, "opening", opening))]
@@ -1258,8 +1301,11 @@ def _transform_furniture(item: PlanFurniture, transform: Callable[[np.ndarray], 
     for solid in item.solids or []:
         if not isinstance(solid, dict):
             continue
-        if solid.get("outline"):
-            solid["outline"] = ring(solid["outline"])
+        for key in ("outline", "bottom_ring", "top_ring"):
+            if solid.get(key):
+                solid[key] = ring(solid[key])
+        if solid.get("holes"):
+            solid["holes"] = [ring(hole) for hole in solid["holes"]]
         if solid.get("center") is not None and len(solid["center"]) >= 2:
             moved = transform(np.asarray(solid["center"][:2], dtype=float).reshape(1, 2))[0]
             solid["center"] = [float(moved[0]), float(moved[1]), *[float(v) for v in solid["center"][2:]]]
@@ -1678,7 +1724,7 @@ class Proposal:
         if not replay:
             check_element_name_policy(op)
         work = copy.deepcopy(self.plan)
-        ctx = _Context(work, cloud, scan=self.visible_cloud)
+        ctx = _Context(work, cloud, replay=replay, scan=self.visible_cloud)
         signature = None
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(work, op.target)
@@ -1694,6 +1740,8 @@ class Proposal:
 
             self.visible_links[len(self.ops)] = check_indoor(self.plan, work, changes, op.params, self.visible_cloud(),
                                                              self.visible_start or self.base)
+        if not replay and op.op in OPENING_PLACE_OPS:  # a stored edit replays as it was accepted
+            _check_new_opening_conflicts(self.plan, work, changes)
         if replay and op.op == "set_furniture_class":
             changes = [*changes, *_drop_found_twice(ctx, op.target, self.base)]
         if not replay:  # after the op's own checks: a new edit names every room in German and English (a stored one
@@ -1708,6 +1756,10 @@ class Proposal:
         op.params.update(ctx.resolved)
         if op.target and signature is not None and op.target not in self.signatures:
             self.signatures[op.target] = signature
+        if op.op == "align_walls_to_line":  # the other walls are found again like the target
+            for other in [*(op.params.get("others") or []), op.params.get("reference")]:
+                if other and other not in self.created and other not in self.signatures and (known := signature_of(self.base, str(other))) is not None:
+                    self.signatures[str(other)] = known
         self.created.extend(created)
         self.plan = work
         self.ops.append(op)

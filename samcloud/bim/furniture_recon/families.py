@@ -13,15 +13,20 @@ _FAMILY_NAMES: dict[str, tuple[str, ...]] = {
     # the raised bar top of a peninsula: measured by the kitchen layout (board, underside, support), kept as measured
     "bar_top": ("bar_top", "bar top", "theke"),
     "kitchen_insert": ("kitchen_sink", "cooktop", "spüle", "spuele", "herd", "hob"),
+    "carton": ("carton", "cardboard box", "karton", "kiste", "crate", "paket", "parcel", "suitcase", "luggage", "koffer", "gepäck", "gepaeck"),
     "toilet": ("toilet", "wc", "wc_wall", "wc_floor"),
     "mesh": (
         "washbasin", "lavabo", "waschbecken", "shower", "shower enclosure",
-        "floor lamp", "stehlampe", "lamp", "lampe", "plant", "pflanze", "cat tree", "kratzbaum",
+        "floor lamp", "stehlampe", "stehleuchte",
+        "table lamp", "desk lamp", "tischleuchte", "tischlampe", "schreibtischlampe",
+        "wall lamp", "wall light", "sconce", "wandleuchte", "wandlampe",
+        "lamp", "lampe", "light", "leuchte",
+        "plant", "potted plant", "pflanze", "topfpflanze", "zimmerpflanze",
+        "cat tree", "kratzbaum",
     ),
     # kitchen counters / islands without a separate worktop item: one box up to the measured worktop (never the uppers above)
     "counter": ("fine_kitchen", "kitchen counter", "counter", "kitchen_island", "island", "segment", "küche", "kueche"),
     "box": (
-        # a bathtub / shower tray is an accurate oriented box (its basin is not modelled); fixtures with a shape get a mesh
         "bathtub", "badewanne", "shower tray", "dusche",
         "cabinet", "schrank", "wardrobe", "kleiderschrank", "shelf", "regal", "bookcase", "bücherregal", "bookshelf",
         "chest of drawers", "kommode", "dresser", "sideboard", "tv stand", "nightstand", "nachttisch", "refrigerator", "fridge",
@@ -46,7 +51,8 @@ TALL_GAP_NAMES = frozenset({"floor lamp", "stehlampe", "lamp", "lampe", "plant",
 # kinds that may legitimately hang on a wall (not snapped to the floor)
 MOUNTED_NAMES = frozenset({
     "upper_cabinet", "wall cabinet", "washbasin", "lavabo", "waschbecken", "wall shelf", "hood", "television", "tv", "wall tv",
-    "mirror cabinet", "shelf", "regal", "wc_wall",
+    "mirror cabinet", "shelf", "regal", "wc_wall", "table lamp", "desk lamp", "tischleuchte", "tischlampe",
+    "schreibtischlampe", "wall lamp", "wall light", "sconce", "wandleuchte", "wandlampe",
 })
 
 

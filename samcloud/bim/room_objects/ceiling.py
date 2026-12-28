@@ -18,8 +18,14 @@ from typing import Any
 
 import numpy as np
 import shapely
+from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, Polygon
 
+from samcloud.bim.furniture_recon.geometry import (
+    ItemFrame, Mesh as GeomMesh, Solid, frame_for_footprint, projected_outline, robust_union, sample_solid,
+)
+from samcloud.bim.furniture_recon.metrics import evaluate, model_acceptable
+from samcloud.bim.object_models.fixtures import fit_fixture, points_inside_solid
 from samcloud.bim.room_objects.evidence import (
     APPLIANCE, CEILING, CEILING_EQUIPMENT, CEILING_LABELS, FURNITURE, HVAC, LIGHT_LABELS, VENT_LABEL, RoomEvidence,
 )
@@ -47,11 +53,15 @@ class CeilingObject:
     top_drop: float
     z_min: float
     z_max: float
-    mesh: Mesh
+    mesh: Mesh | None
     points: int
     centre: np.ndarray
     size: float
     luminous: bool
+    solids: list[Solid] | None = None
+    frame: ItemFrame | None = None
+    measured_centre: np.ndarray | None = None
+    measured_size: float | None = None
 
 
 def _plane_z(plane: np.ndarray, xy: np.ndarray) -> np.ndarray:
@@ -128,6 +138,58 @@ def _semantic(
         # a flat dark cover that fired a lamp prompt stays an unknown fixture
         return "spotlight" if flat and size <= settings.glare_size_m else "ceiling lamp"
     return "ceiling fixture"
+
+
+def _is_composite_light(solids: list[Solid]) -> bool:
+    roles = [s.role for s in solids]
+    measured_shades = sum(1 for s in solids if s.role == "shade" and s.source == "measured")
+    return "ring" in roles or "track" in roles or roles.count("bar") >= 2 or measured_shades >= 2
+
+
+def _composite_acceptable(pts: np.ndarray, solids: list[Solid]) -> bool:
+    roles = [s.role for s in solids]
+    shades = [s for s in solids if s.role == "shade" and s.source == "measured"]
+    metrics = evaluate(pts, solids, None, coverage_distance=0.05)
+    if metrics is None:
+        return False
+    coverage = metrics.coverage
+    if len(shades) >= 2:
+        surface = np.vstack([s_pts for s in solids if len(s_pts := sample_solid(s, 0.015))])
+        dist, _ = cKDTree(surface).query(pts, k=1)
+        inside = np.zeros(len(pts), dtype=bool)
+        for shade in shades:
+            inside |= points_inside_solid(pts, shade)
+        coverage = float(((dist <= 0.05) | inside).mean())
+    min_cov = 0.55 if "ring" in roles else 0.70
+    if coverage < min_cov:
+        return False
+    measured = [s for s in solids if s.source == "measured"]
+    if not measured:
+        return False
+    for solid in measured:
+        surf = sample_solid(solid, 0.015)
+        if not len(surf):
+            return False
+        if float(cKDTree(surf).query(pts, k=1)[0].min()) > 0.05:
+            return False
+    return True
+
+
+def _ceiling_outline(solids: list[Solid]) -> Polygon | None:
+    pieces = []
+    for solid in solids:
+        poly = solid.outline()
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if not poly.is_empty and poly.area > 1e-6:
+            pieces.append(poly)
+    if pieces:
+        union = robust_union(pieces)
+        if union.geom_type == "MultiPolygon":
+            hull = union.convex_hull
+            if isinstance(hull, Polygon) and not hull.is_empty:
+                return Polygon(hull.exterior)
+    return projected_outline(solids, None)
 
 
 def _shade_circle(points: np.ndarray) -> tuple[np.ndarray, float] | None:
@@ -311,17 +373,58 @@ def _make_object(
     mesh = _body_mesh(points, drops, outline, plane, top_drop, drop, settings)
     if mesh is None:
         return None, "degenerate"
+    frame = frame_for_footprint(outline, 1.0, 0.0)
+    pts_item = frame.to_item(points)
+    fp_item = frame.polygon_to_item(outline)
+    local_ceiling_z = float(_plane_z(plane, centre_xy))
+    sloped_ceiling = math.hypot(float(plane[0]), float(plane[1])) > math.tan(math.radians(3.0))
+    solids = None if sloped_ceiling else fit_fixture(
+        pts_item, fp_item, semantic, DISPLAY_NAMES.get(semantic, semantic), ceiling_z=local_ceiling_z,
+    )
+    if long_side < 0.25:
+        m = evaluate(pts_item, solids, None) if solids is not None else None
+        if m is None or (m.coverage < 0.10 and m.mean_m > 0.12):
+            solids = None
+    elif solids is not None:
+        if _is_composite_light(solids):
+            if not _composite_acceptable(pts_item, solids):
+                solids = None
+        elif not model_acceptable(pts_item, solids, GeomMesh(frame.to_item(mesh[0]), mesh[1])):
+            solids = None
+    mesh_out: Mesh | None = mesh
+    frame_out: ItemFrame | None = None
+    measured_z = 0.5 * (float(mesh[0][:, 2].min()) + float(mesh[0][:, 2].max()))
+    measured_centre = np.asarray((*centre_xy, measured_z))
+    measured_size = long_side
+    if solids is not None:
+        proj = _ceiling_outline(solids)
+        if proj is not None and proj.area > 1e-4:
+            outline_world = Polygon(frame.xy_to_local(np.asarray(proj.exterior.coords, dtype=float)[:-1]))
+            if outline_world.is_valid and outline_world.area > 1e-4:
+                outline = outline_world
+                centre_xy = np.asarray(outline.centroid.coords[0])
+                long_side = rectangle_sides(outline)[0]
+        z_min = float(min(s.z0 for s in solids))
+        z_max = float(max(s.z1 for s in solids))
+        local_ceiling_z = float(_plane_z(plane, centre_xy))
+        top_drop = max(0.0, local_ceiling_z - z_max)
+        drop = max(top_drop + 0.01, local_ceiling_z - z_min)
+        mesh_out = None
+        frame_out = frame
+    else:
+        z_min, z_max = float(mesh[0][:, 2].min()), float(mesh[0][:, 2].max())
     ids = evidence.instance[member]
     ids = ids[ids > 0]
     instance_id = None
     if len(ids) >= 0.3 * len(member):
         values, counts = np.unique(ids, return_counts=True)
         instance_id = int(values[np.argmax(counts)])
-    z = float(_plane_z(plane, centre_xy)) - 0.5 * (top_drop + drop)
+    z = 0.5 * (z_min + z_max)
     return CeilingObject(
         semantic=semantic, instance_id=instance_id, outline=outline, shape=shape, plane=plane, drop=drop, top_drop=top_drop,
-        z_min=float(mesh[0][:, 2].min()), z_max=float(mesh[0][:, 2].max()), mesh=mesh, points=len(member),
-        centre=np.asarray((*centre_xy, z)), size=long_side, luminous=luminous,
+        z_min=z_min, z_max=z_max, mesh=mesh_out, points=len(member),
+        centre=np.asarray((*centre_xy, z)), size=long_side, luminous=luminous, solids=solids, frame=frame_out,
+        measured_centre=measured_centre, measured_size=measured_size,
     ), None
 
 
@@ -335,17 +438,21 @@ def _unreported_reflections(
     """
     weak: set[int] = set()
     for index, faint in enumerate(found):
+        f_centre = faint.measured_centre if faint.measured_centre is not None else faint.centre
+        f_size = faint.measured_size if faint.measured_size is not None else faint.size
         for real in found:
-            if real is faint or not (real.luminous and faint.luminous) or min(real.size, faint.size) < 0.30:
+            r_centre = real.measured_centre if real.measured_centre is not None else real.centre
+            r_size = real.measured_size if real.measured_size is not None else real.size
+            if real is faint or not (real.luminous and faint.luminous) or min(r_size, f_size) < 0.30:
                 continue
             if faint.points > settings.twin_point_share * real.points:
                 continue
-            if abs(real.size - faint.size) > settings.twin_size_share * real.size:
+            if abs(r_size - f_size) > settings.twin_size_share * r_size:
                 continue
-            link = LineString((faint.centre[:2], real.centre[:2]))
+            link = LineString((f_centre[:2], r_centre[:2]))
             if link.length > 2 * settings.lateral_m:
                 continue
-            if any(room.contains(Point(faint.centre[:2])) and room.contains(Point(real.centre[:2])) for room in rooms):
+            if any(room.contains(Point(f_centre[:2])) and room.contains(Point(r_centre[:2])) for room in rooms):
                 continue
             direction = line_direction(link)
             middle = link.interpolate(0.5, normalized=True)
@@ -375,7 +482,16 @@ def detect_ceiling_objects(
             found.append(item)
     found.sort(key=lambda item: -item.points)
     mirrored = reflection_of(
-        [{"centre": item.centre, "size": item.size, "points": item.points} for item in found], evidence.mirrors, reflection,
+        [
+            {
+                "centre": item.measured_centre if item.measured_centre is not None else item.centre,
+                "size": item.measured_size if item.measured_size is not None else item.size,
+                "points": item.points,
+            }
+            for item in found
+        ],
+        evidence.mirrors,
+        reflection,
     )
     weak_twins = _unreported_reflections(found, rooms_m, wall_lines_m, reflection)
     kept: list[CeilingObject] = []

@@ -117,6 +117,27 @@ blocks carry the attributes `BRH` (sill height, Brüstungshöhe), `STH` (head
 height, Sturzhöhe) and `MULLIONS` (count); door blocks carry `H` (head height)
 and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
 
+## One source for DXF and IFC
+
+`plan_model.json` holds what was measured plus the accepted edits. An export never writes into it, so stored edits
+always find their elements and undo, redo and a recalculation give the same result with and without an export.
+Where the scene builder has to adapt the plan (closing the wall shell, merging two measurements of one wall, moving an
+opening out of a wall join), it does so once in `build_scene`; the IFC and the 2D DXF are both written from that scene
+and show the same elements with the same sizes.
+
+- A merge never gives a piece the thickness of another one that differs by more than 5 cm, and a wall does not grow over
+  a stretch where a thinner piece was measured.
+- A width or place set by an edit is built as set. A wall that ends inside such an opening is reported.
+- Mitres that would leave less than two thirds of a short piece are none: the other wall ends at its face.
+- A part of less than `rooms.min_part_m2` (0.5 m2) that a wall cuts off a room is no room.
+
+Every export compares the scene with the plan (`samcloud/bim/as_built.py`). A departure of more than 2 cm or an element
+that is not built is a warning in `qa.json`, `export.json` and `last_export.json`. Measured wall thicknesses, openings
+and rooms may be adapted by up to 5 cm (never a size set by an edit); these adaptations are listed in `qa.json` under `plan_deviations.adapted`.
+A wall with less than two thirds of its measured body (length x thickness, without what other walls cover) is a deviation
+too (`body`), in the scene, the DXF and the IFC. After the AI review the
+finished DXF and IFC files are also compared with each other: outlines of walls, openings and rooms within 2 cm.
+
 ## IFC content
 
 `samcloud/bim/export.py` builds a scene from `plan_model.json` (defaults in
@@ -130,11 +151,13 @@ and `GLAZED`. The mullions are drawn as lines on `A-WIND`.
   body (gap under `walls.closure.end_reach_m`, no opening in it) is extended to it and joined, a slit
   up to 6 cm between parallel pieces is closed, and larger gaps stay passages; a wall at least 75 %
   as high as the ceiling beside it runs up to that ceiling (`walls.full_height`); measured wall
-  thickness snaps to the nearest standard (interior 0.10 to 0.25 m, exterior 0.175 to 0.40 m,
-  within 3 cm, one standard per straight wall line, `walls.standard_thickness`), else it is kept and
-  flagged in the build report;
+  thicknesses are built as measured, one straight wall line with their common mean
+  (`walls.standard_thickness.keep_measured`; `false` snaps them to the nearest standard, interior
+  0.10 to 0.25 m, exterior 0.175 to 0.40 m, within 3 cm);
 - `IfcDoor` and `IfcWindow` hosted in the walls with their lining and panel
-  properties. Door sizes snap to Swiss standard sizes (`openings.standard_doors`: nominal
+  properties. A measured door width and head are built as measured
+  (`openings.standard_doors.keep_measured`), the standard is the nominal size in the properties. With
+  `keep_measured: false` door sizes snap to Swiss standard sizes (`openings.standard_doors`: nominal
   leaf widths 0.60 to 1.10 m, double doors 1.20 to 1.80 m, heights 2.00 to 2.20 m, default 2.00 m,
   entrance door 2.10 m); the modelled opening is the nominal size plus a frame of 0.025 m on each
   side (`frame_allowance_m`), and the same 0.025 m is the `IfcDoorLiningProperties`

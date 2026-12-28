@@ -4,7 +4,7 @@
 The clean-plan ``result.json`` keeps the fitted furniture outlines; ``plan_model.json`` beside it knows, per reconstructed
 item, the outline it started from (``fit["plan_footprint"]``) and its true projected outline (``footprint``).  At DXF
 export a closed furniture polyline whose points equal such a start outline is redrawn with the projected outline.
-Catalogue block inserts (WC, washbasin, bed blocks ...) and kitchen runs are never touched.
+Sanitary blocks follow the reconstructed width, depth and back edge.
 """
 
 from __future__ import annotations
@@ -61,6 +61,7 @@ def added_items(plan_model_file: Path | str) -> list[tuple[str, list[list[float]
         (str(item.get("layer") or "A-FURN"), [[float(x), float(y)] for x, y in item["footprint"]])
         for item in payload.get("furniture", [])
         if (item.get("fit") or {}).get("added") and len(item.get("footprint") or []) >= 3
+        and item["fit"].get("model") not in ("toilet", "washbasin", "bathtub", "shower")
     ]
 
 
@@ -217,10 +218,57 @@ def apply_overhead_outlines(result: Any, cache_dir: Path | str) -> Any:
     )
 
 
+def _sanitary_symbols(result, path):
+    """Replace original blocks or detected polylines, including items without instance IDs."""
+    from samcloud.ortho.vector.symbols import sanitary_insert
+    from samcloud.bim.plan_model import _insert_footprint
+
+    try:
+        items = json.loads(path.read_text(encoding="utf-8")).get("furniture", [])
+    except (OSError, ValueError):
+        return result
+    layers = dict(result.layers)
+    blocks = list(getattr(result, "blocks", []))
+    changed = False
+    for item in items:
+        fit = item.get("fit") or {}
+        if (fit.get("model") not in ("toilet", "washbasin", "bathtub", "shower")
+                or item.get("facing_deg") is None or not item.get("solids")):
+            continue
+        layer = item.get("layer")
+        if layer not in layers:
+            continue
+        entities = list(layers[layer])
+        start = _key(fit.get("plan_footprint") or item["footprint"])
+        for i, entity in enumerate(entities):
+            if entity.get("type") == "insert":
+                instance = (entity.get("attributes") or {}).get("INSTANCE")
+                if instance and str(item.get("instance_id")) == str(instance):
+                    break
+                polygon = _insert_footprint(entity)
+                if polygon is not None and _key(polygon.exterior.coords) == start:
+                    break
+            if entity.get("type") == "polyline" and entity.get("closed") and _key(entity["points"]) == start:
+                break
+        else:
+            i = len(entities)
+            entity = {}
+        symbol = sanitary_insert(item, entity if entity.get("type") == "insert" else None)
+        entities[i:i+1] = [symbol]
+        layers[layer] = entities
+        if symbol["name"] not in blocks:
+            blocks.append(symbol["name"])
+        changed = True
+    if not changed:
+        return result
+    return replace(result, layers=layers, **({"blocks": blocks} if hasattr(result, "blocks") else {}))
+
+
 def apply_reconstructed_outlines(result: Any, cache_dir: Path | str) -> Any:
     """``result`` (DxfPlanResult) with its matching furniture polylines redrawn as reconstructed outlines and the items
     added from scan instances drawn as closed polylines."""
     result = apply_overhead_outlines(result, cache_dir)
+    result = _sanitary_symbols(result, Path(cache_dir) / "plan_model.json")
     mapping = reconstructed_outlines(Path(cache_dir) / "plan_model.json")
     extra = added_items(Path(cache_dir) / "plan_model.json")
     rows = row_units(Path(cache_dir) / "plan_model.json") if "A-EINB" in result.layers else []

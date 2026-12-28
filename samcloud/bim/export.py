@@ -131,6 +131,10 @@ def export_level(
     specified = user_specified_elements(project_root, str(level_key))
     if specified:
         qa["user_specified"] = specified
+    from samcloud.bim.as_built import export_deviations
+
+    qa["plan_deviations"] = export_deviations(project_root, str(level_key), plan, scene)
+    qa["warnings"] = [*qa["warnings"], *qa["plan_deviations"].pop("texts")]
     qa_json = out_dir / "qa.json"
     qa_html = out_dir / "qa.html"
     qa_json.write_text(json.dumps(qa, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")

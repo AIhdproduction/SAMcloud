@@ -151,6 +151,10 @@ def _flat_primitives(shape: Any, ifc_class: str) -> list[tuple[np.ndarray, np.nd
     material_ids = np.asarray(geometry.material_ids, dtype=np.int64)
     if len(material_ids) != len(faces):
         material_ids = np.zeros(len(faces), dtype=np.int64)
+    from samcloud.bim.furniture_recon.geometry import unique_part_faces
+
+    unique = unique_part_faces(geometry, faces)
+    faces, material_ids = faces[unique], material_ids[unique]
     materials = list(geometry.materials)
     result: list[tuple[np.ndarray, np.ndarray, tuple[float, float, float, float]]] = []
     for material_index in np.unique(material_ids):
@@ -166,6 +170,15 @@ def _flat_primitives(shape: Any, ifc_class: str) -> list[tuple[np.ndarray, np.nd
         normal = normal / length
         positions = yup.reshape(-1, 3)
         normals = np.repeat(normal, 3, axis=0).astype(np.float32)
+        if category_for_ifc_class(ifc_class) == "furniture":
+            # Smooth shallow changes around a curved surface, keeping rim and box edges sharp.
+            corners = selected[keep].ravel()
+            sums = np.zeros_like(verts)
+            np.add.at(sums, corners, normals)
+            smooth = sums[corners]
+            smooth /= np.maximum(np.linalg.norm(smooth, axis=1, keepdims=True), 1e-12)
+            blend = np.sum(smooth * normals, axis=1) > 0.94
+            normals[blend] = smooth[blend]
         if 0 <= int(material_index) < len(materials):
             rgba = _rgba_for(materials[int(material_index)], ifc_class)
         else:

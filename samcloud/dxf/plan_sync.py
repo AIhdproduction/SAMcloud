@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from shapely.affinity import scale, translate
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
@@ -64,7 +65,7 @@ SELF_NAMING_BLOCKS = ("KITCHEN_SINK", "COOKTOP", "SINK", "STOVE")
 
 DEFAULT_FURNITURE_TEXT_M = 0.08
 DEFAULT_ROOM_TEXT_M = 0.15
-MESH_MIN_DEPTH_M = 0.05
+MESH_MIN_DEPTH_M = 0.01  # only so that a shape without depth stays a rectangle: a thin screen is drawn as deep as in the IFC
 OWNER_REACH_M = 0.05  # a detail line / free text belongs to an item when it lies inside its footprint grown by this
 INSERT_REACH_M = (
     0.15  # a catalogue block origin (a corner) may lie this far outside its item
@@ -353,14 +354,19 @@ def build_level_scene(plan: Any) -> Any:
 
 
 def _wall_geometries(scene: Any) -> dict[str, Any]:
-    from samcloud.bim.core.geometry.walls import compute_wall_geometries
-    from samcloud.bim.core.model import WallElement, WallJoinElement
+    """The finished wall bodies of the scene, the ones the IFC writer takes: joined, under the ceilings, without what stands in a
+    flight of stairs or in another wall."""
+    from samcloud.bim.core.geometry import compute_scene_geometry
 
-    walls = [e for e in scene.elements.values() if isinstance(e, WallElement)]
-    joins = [e for e in scene.elements.values() if isinstance(e, WallJoinElement)]
-    elevations = {key: float(storey.elevation) for key, storey in scene.storeys.items()}
-    geometries, _issues = compute_wall_geometries(walls, joins, elevations)
-    return geometries
+    return compute_scene_geometry(scene).walls
+
+
+def _standing(geometry: Any) -> Any:
+    """Plan outline (metres) of what stands of a wall: its footprint, or the parts left of it."""
+    if not geometry.top_faces:
+        return _poly(geometry.footprint)
+    ox, oy = geometry.origin
+    return translate(unary_union([face.outline for face in geometry.top_faces]), ox, oy)
 
 
 def _members(wall: Any) -> list[str]:
@@ -530,9 +536,10 @@ class _Sync:
                     f"wall {wall.tag}: no footprint, not drawn"
                 )
                 continue
-            body = _poly(self._to_plan(geometry.footprint))
-            if body is None:
+            body = _standing(geometry)
+            if body is None or body.is_empty or geometry.length <= 0.0:
                 continue
+            body = scale(body, self.upm, self.upm, origin=(0.0, 0.0))
             if voids.get(wall.id):
                 body = body.difference(unary_union(voids[wall.id]))
             body = body.buffer(1e-7 * self.upm, join_style=2).buffer(
@@ -865,6 +872,11 @@ class _Sync:
         kept: dict[str, list[dict[str, Any]]] = {
             layer: [] for layer in furniture_layers
         }
+        from samcloud.ortho.vector.symbols import sanitary_insert
+
+        sanitary = {fid for fid, (_, item) in self.items.items()
+                    if (item.fit or {}).get("model") in ("toilet", "washbasin", "bathtub", "shower")
+                    and item.facing_deg is not None and item.solids}
         symbol_owner: dict[str, str] = {}
         dropped = 0
         for layer in furniture_layers:
@@ -887,6 +899,11 @@ class _Sync:
                     continue
                 tags = _tags(self.items[owner][0])
                 if kind == "insert":
+                    if owner in sanitary:
+                        if owner in symbol_owner:
+                            continue
+                        entity = sanitary_insert(self.items[owner][1].to_dict(), entity)
+                        self.blocks.add(entity["name"])
                     symbol_owner[owner] = str(entity.get("name") or "")
                     kept[layer].append(
                         {
@@ -970,6 +987,11 @@ class _Sync:
                 == "mesh"
             )
             outline = self._oriented_rectangle(shape) if mesh else shape
+            if fid in sanitary and fid not in symbol_owner:
+                symbol = sanitary_insert(item.to_dict())
+                self.blocks.add(symbol["name"])
+                kept[layer].append({**symbol, **tags})
+                symbol_owner[fid] = symbol["name"]
             if fid not in symbol_owner:
                 entity = {
                     "type": "polyline",
@@ -1185,7 +1207,7 @@ class _Sync:
         return result
 
     def _oriented_rectangle(self, shape: Polygon) -> Polygon:
-        """Oriented bounding rectangle of a mesh footprint, at least ``MESH_MIN_DEPTH_M`` deep (a flat screen stays visible)."""
+        """Oriented bounding rectangle of a mesh footprint, at least ``MESH_MIN_DEPTH_M`` deep."""
         rectangle = shape.minimum_rotated_rectangle
         minimum = MESH_MIN_DEPTH_M * self.upm
         if (
@@ -1599,11 +1621,8 @@ def dxf_ifc_differences(
             continue
         if isinstance(element, WallElement):
             geometry = geometries.get(element.id)
-            body = (
-                _poly([[x * upm, y * upm] for x, y in geometry.footprint])
-                if geometry is not None
-                else None
-            )
+            standing = None if geometry is None else _standing(geometry)
+            body = None if standing is None else scale(standing, upm, upm, origin=(0.0, 0.0))
             if body is not None and voids.get(element.id):
                 body = body.difference(unary_union(voids[element.id]))
             expected[tag] = (element, body)
