@@ -453,7 +453,9 @@ def test_pipeline_measures_the_worktop_height_of_a_kitchen_run() -> None:
     assert worktop.z_max == pytest.approx(0.92, abs=0.02)
     assert worktop.z_max - worktop.z_min == pytest.approx(SETTINGS.worktop_thickness_m, abs=1e-6)
     assert base.z_max == pytest.approx(worktop.z_min, abs=1e-6) and base.z_min == pytest.approx(0.0)
-    assert sink.z_max == pytest.approx(worktop.z_max, abs=1e-6)
+    rim = next(s for s in sink.solids if s["role"] == "rim")
+    assert rim["z_max"] == pytest.approx(worktop.z_max, abs=1e-6)
+    assert sink.z_min < worktop.z_min and sink.z_max > worktop.z_max
     assert all(item.z_source == "points" for item in items)
     assert sink.solids[0]["part_source"] == "prior"
 

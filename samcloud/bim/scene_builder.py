@@ -4014,7 +4014,11 @@ def _add_furniture(
         if not hanging and not elevated_component:
             z0 = 0.0
         z1 = min(z1, height)
-        if z1 - z0 < 0.02:
+        shape = _furniture_shape(item, upm, elevation + height)
+        if shape.get("solids"):
+            z0 = min(s["z_bottom"] for s in shape["solids"]) - elevation
+            z1 = max(s["z_top"] for s in shape["solids"]) - elevation
+        if z1 - z0 < (0.01 if shape else 0.02):
             report.warnings.append(
                 f"furniture {item.id} {item.label!r}: height {z1 - z0:.3f} m, skipped"
             )
@@ -4075,7 +4079,7 @@ def _add_furniture(
                     facing_deg=item.facing_deg,
                     back_wall_id=item.back_wall_id,
                     shape_source=item.shape_source,
-                    **_furniture_shape(item, upm, elevation + height),
+                    **shape,
                     **({"label_en": item.label_en} if item.label_en else {}),
                     # AI-assistant items without point-cloud evidence (samcloud.assistant): only then the key exists at all
                     **(

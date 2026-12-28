@@ -275,13 +275,13 @@ def test_tv_on_the_wall_is_one_thin_panel(upm, floor_z):
     items, objects, _ = _detect(cloud, upm=upm, floor_z=floor_z, rooms=rooms, walls=walls)
     assert len(items) == 1 and not objects
     screen = items[0]
-    assert (screen.semantic_label, screen.mounting, screen.shape_source) == ("television", "wall", "mesh")
+    assert (screen.semantic_label, screen.mounting, screen.shape_source) == ("television", "wall", "parametric")
+    assert screen.solids and screen.mesh is None
     assert screen.fit["width_m"] == pytest.approx(1.22, abs=0.04) and screen.fit["height_m"] == pytest.approx(0.69, abs=0.04)
     assert (screen.z_min - floor_z) / upm == pytest.approx(0.91, abs=0.03)
     assert screen.facing_deg == pytest.approx(90.0, abs=2.0)
     ys = np.asarray(screen.footprint)[:, 1] / upm
     assert ys.min() >= 0.012 and ys.max() - ys.min() <= 0.06  # thin, not inside the wall
-    assert _closed(screen.mesh) and _volume(screen.mesh) > 0
 
 
 @pytest.mark.parametrize("terms,expected", [(("television",), "screen"), (("television", "computer monitor"), "monitor")])
@@ -593,8 +593,12 @@ def test_lamp_spot_detector_and_grille():
     assert lamp["z_max"] == pytest.approx(CEILING_Z, abs=0.02)  # attached
     width = np.ptp(np.asarray(lamp["footprint"])[:, 0])
     assert width == pytest.approx(0.494, abs=0.06)
+    from samcloud.bim.furniture_recon.geometry import read_solid, scene_solid, solid_mesh
+    from samcloud.bim.furniture_recon.mesh import is_watertight
+
     for item in objects:
-        assert _closed(item["mesh"]) and _volume(item["mesh"]) > 0 and item["layer"] == "A-CLNG-OBJ"
+        assert item["shape_source"] == "parametric" and item["solids"] and item["layer"] == "A-CLNG-OBJ"
+        assert all(is_watertight(solid_mesh(s)) and s.volume() > 0 for s in (read_solid(scene_solid(p, 1.0)) for p in item["solids"]))
 
 
 def test_labelled_lamp_on_an_unseen_neck():
@@ -645,6 +649,21 @@ def test_unknown_fixture_with_evidence_is_kept_as_unknown():
     cloud.ceiling()
     cloud.rect((2.013, 1.517, CEILING_Z - 0.022), (0.19, 0, 0), (0, 0.18, 0), EQUIPMENT, step=0.014, grey=165.0)
     assert _kinds(_detect(cloud)[1]) == ["ceiling fixture"]
+
+
+def test_small_imprecise_ceiling_object_keeps_parametric_spotlight():
+    cloud = Cloud()
+    cloud.ceiling()
+    rng = np.random.default_rng(77)
+    u = np.clip(rng.normal(0.0, 0.035, 100), -0.08, 0.08)
+    v = np.clip(rng.normal(0.0, 0.035, 100), -0.08, 0.08)
+    z = CEILING_Z - 0.055 + 0.7 * u + rng.normal(0.0, 0.012, 100)
+    cloud.add(np.column_stack((2.0 + u, 2.0 + v, np.clip(z, CEILING_Z - 0.11, CEILING_Z - 0.01))), EQUIPMENT, grey=250.0, noise=0.0)
+    _, objects, _ = _detect(cloud)
+    assert len(objects) == 1
+    obj = objects[0]
+    assert obj["shape_source"] == "parametric" and obj["mesh"] is None and obj["solids"]
+    assert obj["z_max"] == pytest.approx(CEILING_Z, abs=0.01)
 
 
 def test_lamp_prompt_on_a_grille_stays_a_grille():

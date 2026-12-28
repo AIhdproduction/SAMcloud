@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Callable
 
 import numpy as np
 from shapely import affinity
 from shapely.geometry import LineString, Polygon
 
+from samcloud.bim.furniture_recon.geometry import solid_to_plan
 from samcloud.bim.room_objects import ceiling, screens
 from samcloud.bim.room_objects.evidence import SCREEN_LABELS, RoomEvidence, canonical
 from samcloud.bim.room_objects.extent import discover_wall_shelves
@@ -22,6 +24,11 @@ _SCREEN_NAMES = frozenset({*SCREEN_LABELS, "fernseher", "bildschirm", "notebook"
 
 def _mesh_dict(evidence: RoomEvidence, mesh: tuple[np.ndarray, np.ndarray]) -> dict[str, Any]:
     return {"vertices": evidence.vertices_local(mesh[0]), "faces": mesh[1].tolist()}
+
+
+def _local_frame(frame: Any, evidence: RoomEvidence) -> Any:
+    scale = evidence.units_per_metre
+    return replace(frame, origin=(frame.origin[0] * scale, frame.origin[1] * scale), upm=scale, floor_z=evidence.floor_z)
 
 
 def _is_screen(item: Any) -> bool:
@@ -88,19 +95,32 @@ def add_room_objects(
     number = max([int(item.id[1:]) for item in items if str(item.id)[1:].isdigit()] + [len(items) + len(replaced)]) + 1
     added: list[dict[str, Any]] = []
     for screen in found_screens:
-        vertices = screen.mesh[0]
+        if screen.solids and screen.frame is not None:
+            local_frame = _local_frame(screen.frame, evidence)
+            solids = [solid_to_plan(solid, local_frame) for solid in screen.solids]
+            mesh = None
+            shape_source = "parametric"
+            z_min = evidence.z_local(min(solid.z0 for solid in screen.solids))
+            z_max = evidence.z_local(max(solid.z1 for solid in screen.solids))
+        else:
+            vertices = screen.mesh[0]
+            solids = []
+            mesh = _mesh_dict(evidence, screen.mesh)
+            shape_source = "mesh"
+            z_min = evidence.z_local(float(vertices[:, 2].min()))
+            z_max = evidence.z_local(float(vertices[:, 2].max()))
         item = item_factory(
             id=f"F{number:03d}", instance_id=screen.instance_id, label=screens.DISPLAY_NAMES[screen.semantic],
             semantic_label=screen.semantic, catalogue_kind=None, layer="A-FURN",
             footprint=evidence.xy_local(screen.footprint.exterior.coords[:-1]),
-            z_min=evidence.z_local(float(vertices[:, 2].min())), z_max=evidence.z_local(float(vertices[:, 2].max())),
+            z_min=z_min, z_max=z_max,
             z_source="points", floor_contact=screen.mounting == "standing", mounting=screen.mounting,
-            facing_deg=screen.facing_deg, mesh=_mesh_dict(evidence, screen.mesh), shape_source="mesh",
+            facing_deg=screen.facing_deg, solids=solids, mesh=mesh, shape_source=shape_source,
             fit={
-                "added": "screen", "model": "panel", "points": screen.points, "width_m": round(screen.width, 3),
-                "height_m": round(screen.height, 3), "thickness_m": round(screen.thickness, 3),
-                "tilt_deg": round(screen.tilt_deg, 2), "stand": screen.has_stand,
-                "centre": evidence.vertices_local(screen.centre[None, :])[0],
+                "added": "screen", "model": "fixture" if solids else "panel", "points": screen.points,
+                "width_m": round(screen.width, 3), "height_m": round(screen.height, 3),
+                "thickness_m": round(screen.thickness, 3), "tilt_deg": round(screen.tilt_deg, 2),
+                "stand": screen.has_stand, "centre": evidence.vertices_local(screen.centre[None, :])[0],
             },
         )
         number += 1
@@ -114,12 +134,25 @@ def add_room_objects(
     objects: list[dict[str, Any]] = []
     for index, entry in enumerate(found, start=1):
         a, b, c = (float(value) for value in entry.plane)
+        if entry.solids and entry.frame is not None:
+            local_frame = _local_frame(entry.frame, evidence)
+            shape_fields: dict[str, Any] = {
+                "shape_source": "parametric",
+                "solids": [solid_to_plan(solid, local_frame) for solid in entry.solids],
+                "mesh": None,
+            }
+        else:
+            shape_fields = {
+                "shape_source": "mesh",
+                "solids": [],
+                "mesh": _mesh_dict(evidence, entry.mesh),
+            }
         objects.append({
             "id": f"C{index:03d}", "semantic_label": entry.semantic, "label": ceiling.DISPLAY_NAMES[entry.semantic],
             "layer": CEILING_LAYER, "mounting": "ceiling", "instance_id": entry.instance_id,
             "footprint": evidence.xy_local(entry.outline.exterior.coords[:-1]),
             "z_min": evidence.z_local(entry.z_min), "z_max": evidence.z_local(entry.z_max), "z_source": "points",
-            "shape": entry.shape, "shape_source": "mesh", "mesh": _mesh_dict(evidence, entry.mesh),
+            "shape": entry.shape, **shape_fields,
             # ceiling z = a x + b y + c in local plan units, as PlanRoom.ceiling_plane
             "ceiling_plane": [a, b, evidence.z_local(c)],
             "drop_m": round(entry.drop, 3), "points": entry.points, "luminous": bool(entry.luminous),

@@ -73,6 +73,28 @@ def _rounded(x0, y0, x1, y1, r):
     return rectangle(x0+r, y0+r, x1-r, y1-r).buffer(r, quad_segs=4)
 
 
+def _d_shape(cx, y0, back, w):
+    rx, ry = w / 2, max(0.02, 0.55 * (back - y0))
+    y_mid = y0 + ry
+    pts = [(cx - rx, back)]
+    for i in range(13):
+        theta = math.pi + math.pi * i / 12
+        pts.append((cx + rx * math.cos(theta), y_mid + ry * math.sin(theta)))
+    pts.append((cx + rx, back))
+    return Polygon(pts)
+
+
+def _to_footprint_frame(solids, frame):
+    if frame.angle or frame.origin != (0.0, 0.0):
+        for s in solids:
+            s.cx, s.cy = frame.xy_to_local([[s.cx, s.cy]])[0]
+            s.yaw += frame.angle
+            s.ring = frame.xy_to_local(s.ring).tolist()
+            s.top_ring = frame.xy_to_local(s.top_ring).tolist()
+            s.holes = [frame.xy_to_local(ring).tolist() for ring in s.holes]
+    return solids
+
+
 @_aligned
 def fit_toilet(points, low, high, label):
     x0, y0, z0 = low
@@ -87,31 +109,32 @@ def fit_toilet(points, low, high, label):
     raised = z1 > seat + 0.07 and len(upper) >= 10
     span = np.percentile(upper[:, 1], [3, 97]) if raised else None
     tank = raised and span[1] - span[0] > 0.08
-    back = max(y0 + 0.56*d, min(y1 - 0.035, span[0])) if tank else y1 - 0.07*d
+    back = max(y0 + 0.56*d, min(y1 - 0.035, span[0])) if tank else y1 - max(0.035, 0.07*d)
     length = back - y0
     y = y0 + length/2
-    outline = _oval(x, y, w, length)
-    inner = _oval(x, y, w*0.69, length*0.71)
+    outline = _d_shape(x, y0, back, w)
+    inner = affinity.scale(outline, 0.66, 0.68)
     centre = points[((points[:, 0]-x)/(0.26*w))**2 + ((points[:, 1]-y)/(0.26*length))**2 < 1]
     closed = not (raised and not tank) and np.sum(abs(centre[:, 2]-seat) < 0.035) >= 8
-    top = seat - (0.018 if closed else 0)
-    rim = top - 0.024
-    standing = z0 < 0.075 or (label == "wc_floor" and z0 < 0.2)
-    bottom = 0.0 if standing else min(z0, rim-0.055)
-    base = max(bottom, rim-0.12) if standing else bottom
-    lower = affinity.scale(outline, 0.62, 0.62)
-    parts = [taper("bowl", lower, outline, base, rim-0.045, "measured" if z0 <= base+0.02 else "prior"),
-             extrusion("rim", Polygon(outline.exterior, [inner.exterior]), rim-0.045, rim, "prior"),
+    top = seat - (0.015 if closed else 0)
+    rim = top - 0.022
+    under = min(z0, seat - 0.30)
+    standing = under < 0.08 or label == "wc_floor"
+    bottom = 0.0 if standing else under
+    base = max(bottom, rim - 0.14) if standing else bottom
+    lower = affinity.scale(outline, 0.62, 0.62, origin=(x, back))
+    parts = [taper("bowl", lower, outline, base, rim - 0.045, "measured" if z0 <= base + 0.02 else "prior"),
+             extrusion("rim", Polygon(outline.exterior, [inner.exterior]), rim - 0.045, rim, "prior"),
              extrusion("seat", Polygon(outline.exterior, [inner.exterior]), rim, top, "prior")]
     if standing and base > 0:
-        parts.append(extrusion("pedestal", lower, bottom, base, "prior"))
+        parts.append(extrusion("pedestal", lower, bottom, base, "measured" if z0 <= bottom + 0.03 else "prior"))
     if closed:
         parts.append(extrusion("closed_lid", outline, top, seat))
     elif raised and not tank:
         parts.append(box("open_lid", x0+0.03, x1-0.03, back-0.025, back, seat, z1))
     if tank:
         parts.append(extrusion("cistern", _rounded(x0, back, x1, y1, 0.025), seat, z1))
-    parts.append(box("back_housing", x-0.36*w, x+0.36*w, y+0.19*length, y1, base, rim, "prior"))
+    parts.append(box("back_housing", x0, x1, back, y1, base, rim, "prior"))
     return parts
 
 
@@ -155,11 +178,13 @@ def fit_washbasin(points, low, high, label):
     depth = float(rim-np.percentile(inside[:, 2], 10)) if len(inside) >= 10 else (0.075 if hand else 0.11)
     floor = rim-depth
     underside = min(floor-0.02, max(z0, rim-0.19))
+    cab_inset = min(0.015, 0.04*min(w, d))
     parts = []
     if counter:
         parts.append(extrusion("countertop", body, underside-0.03, underside, "prior"))
         body = affinity.scale(bowl, 1.10, 1.10)
-    lower = affinity.scale(body, 0.78, 0.78)
+    lower = (_rounded(x0+cab_inset, y0+cab_inset, x1-cab_inset, y1, 0.025)
+             if cabinet and not counter else affinity.scale(body, 0.78, 0.78))
     parts += [taper("basin", lower, body, underside, floor, "prior"),
               extrusion("rim", Polygon(body.exterior, [bowl.exterior]), floor, rim)]
     if cabinet or pedestal or supported:
@@ -169,7 +194,7 @@ def fit_washbasin(points, low, high, label):
             bottom = 0.
         source = "measured" if supported else "prior"
         if cabinet:
-            parts.append(box("cabinet", x0+0.01, x1-0.01, y0+0.01, y1, bottom, end, source))
+            parts.append(box("cabinet", x0+cab_inset, x1-cab_inset, y0+cab_inset, y1, bottom, end, source))
         elif pedestal:
             parts.append(cylinder("pedestal", x, y+0.12*d, min(0.10, w*0.19), bottom, end, "prior"))
         else:
@@ -225,3 +250,71 @@ def fit_shower(points, low, high, label):
             if len(panel) >= 10 and np.ptp(panel[:, 2]) > 0.3:
                 parts.append(box(name, *bounds, tray, min(z1, float(panel[:, 2].max()))))
     return parts
+
+
+def fit_kitchen_sink(footprint: Polygon, top: float, *, wall_side: int = 1) -> list[Solid]:
+    """Recessed kitchen sink with thin worktop-level rim, 1-2 rounded bowls and a small prior tap."""
+    from samcloud.bim.furniture_recon.geometry import frame_for_footprint
+
+    frame = frame_for_footprint(footprint, 1.0, 0.0)
+    fp = frame.polygon_to_item(footprint)
+    x0, y0, x1, y1 = fp.bounds
+    w, d = x1 - x0, y1 - y0
+    rim_h, depth, wall_t = 0.012, 0.17, 0.012
+    bottom = top - depth
+    if w < 0.25 or d < 0.25:
+        return [extrusion("sink", footprint, bottom, top, "prior")]
+    side_pad = min(0.045, 0.10 * w)
+    front_pad = min(0.05, 0.14 * d)
+    back_pad = min(0.085, 0.22 * d)
+    if wall_side >= 0:
+        by0, by1, tap_y, spout_dir = y0 + front_pad, y1 - back_pad, y1 - 0.5 * back_pad, -1.0
+    else:
+        by0, by1, tap_y, spout_dir = y0 + back_pad, y1 - front_pad, y0 + 0.5 * back_pad, 1.0
+    bd = max(by1 - by0, 0.20)
+    r = min(0.035, 0.18 * bd)
+    if w >= 0.90 and w - 2 * side_pad >= 0.60:
+        bw1, bw2, bx0, gap = min(0.40, 0.42 * w), min(0.24, 0.26 * w), x0 + side_pad, 0.03
+        bowls_bounds = [(bx0, bx0 + bw1), (bx0 + bw1 + gap, bx0 + bw1 + gap + bw2)]
+    else:
+        bw = min(0.48, w - 2 * side_pad)
+        bx0 = x0 + side_pad if w >= 0.72 else 0.5 * (x0 + x1) - 0.5 * bw
+        bowls_bounds = [(bx0, bx0 + bw)]
+    bowls = [_rounded(a, by0, b, by1, r) for a, b in bowls_bounds]
+    if not all(fp.buffer(-wall_t).contains(bowl) for bowl in bowls):
+        return [extrusion("sink", footprint, bottom, top, "prior")]
+    parts: list[Solid] = [extrusion("rim", Polygon(fp.exterior, [b.exterior for b in bowls]), top - rim_h, top, "prior")]
+    for bowl, (a, b) in zip(bowls, bowls_bounds):
+        outer = _rounded(a - wall_t, by0 - wall_t, b + wall_t, by1 + wall_t, r + 0.004)
+        parts.append(extrusion("bowl", Polygon(outer.exterior, [bowl.exterior]), bottom + wall_t, top - rim_h, "prior"))
+        parts.append(extrusion("basin", outer, bottom, bottom + wall_t, "prior"))
+    tx = 0.5 * sum(bowls_bounds[0])
+    tap_h, spout_len = 0.16, min(0.11, 0.45 * bd)
+    sy0, sy1 = sorted((tap_y, tap_y + spout_dir * spout_len))
+    parts.extend([
+        cylinder("tap", tx, tap_y, 0.014, top, top + tap_h, "prior"),
+        box("spout", tx - 0.011, tx + 0.011, sy0, sy1, top + tap_h - 0.018, top + tap_h, "prior"),
+    ])
+    return _to_footprint_frame(parts, frame)
+
+
+def fit_cooktop(footprint: Polygon, top: float) -> list[Solid]:
+    """Thin cooktop plate with four flat circular cooking zones."""
+    from samcloud.bim.furniture_recon.geometry import frame_for_footprint
+
+    frame = frame_for_footprint(footprint, 1.0, 0.0)
+    fp = frame.polygon_to_item(footprint)
+    x0, y0, x1, y1 = fp.bounds
+    w, d = x1 - x0, y1 - y0
+    cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+    plate_h, zone_h = 0.015, 0.006
+    parts: list[Solid] = [extrusion("hob", fp, top, top + plate_h, "prior")]
+    if w >= 0.25 and d >= 0.25:
+        r_big = min(0.10, 0.19 * min(w, d))
+        r_small = 0.80 * r_big
+        for dx, dy, r in (
+            (-0.24 * w, -0.22 * d, r_big), (0.24 * w, -0.22 * d, r_small),
+            (-0.24 * w, 0.22 * d, r_small), (0.24 * w, 0.22 * d, r_big),
+        ):
+            parts.append(cylinder("zone", cx + dx, cy + dy, r, top + plate_h, top + plate_h + zone_h, "prior"))
+    return _to_footprint_frame(parts, frame)

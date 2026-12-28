@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Registry of object fitters. Each fitter receives metric points and a footprint."""
 
-from .sanitary import fit_bathtub, fit_shower, fit_toilet, fit_washbasin
+from .sanitary import fit_bathtub, fit_cooktop, fit_kitchen_sink, fit_shower, fit_toilet, fit_washbasin
 
 MODELS = {
     name: fitter

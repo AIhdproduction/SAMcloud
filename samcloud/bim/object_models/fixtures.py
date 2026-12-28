@@ -10,13 +10,15 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 from shapely import affinity
-from shapely.geometry import MultiPoint, Point, Polygon, box as shapely_box
+from shapely.geometry import LineString, MultiPoint, Point, Polygon, box as shapely_box
 from shapely.geometry.polygon import orient
 
-from samcloud.bim.furniture_recon.geometry import Solid, box, cone, cylinder, dome, ellipsoid, extrusion
+from samcloud.bim.furniture_recon.geometry import Solid, box, cone, cylinder, dome, ellipsoid, extrusion, sample_shape
+from samcloud.bim.furniture_recon.metrics import FitMetrics, evaluate
 from samcloud.bim.furniture_recon.parametric import _clamp
+from samcloud.bim.object_models.fixture_groups import GroupFitOps, fit_light_groups
 
-MAX_SOLIDS = 12
+MAX_SOLIDS = 16
 FixtureFitter = Callable[..., list[Solid] | None]
 
 
@@ -43,6 +45,10 @@ def _clean_points(points: object, min_points: int = 12) -> np.ndarray | None:
     pts = pts[np.isfinite(pts).all(axis=1) & (pts[:, 2] >= -0.08)]
     if len(pts) < min_points:
         return None
+    if len(pts) >= 4:
+        d3 = cKDTree(pts).query(pts, k=4)[0][:, 3]
+        if len(kept := pts[d3 <= 0.06]) >= min_points:
+            pts = kept
     if (k := min(6, len(pts) - 1)) >= 3:
         mean_d = cKDTree(pts).query(pts, k=k + 1)[0][:, 1:].mean(axis=1)
         med = float(np.median(mean_d))
@@ -110,13 +116,14 @@ def _find_top_band(
             break
     return idx, float(edges[idx])
 
-def _xy_clusters(points: np.ndarray, cell: float = 0.05, min_points: int = 8) -> list[np.ndarray]:
+def _xy_clusters(points: np.ndarray, cell: float = 0.05, min_points: int = 8, *, diag: bool = True) -> list[np.ndarray]:
     if len(points) < min_points:
         return []
     idx = np.floor((points[:, :2] - (points[:, :2].min(axis=0) - cell)) / cell).astype(np.int64)
     occ = np.zeros((int(idx[:, 0].max()) + 3, int(idx[:, 1].max()) + 3), dtype=bool)
     occ[idx[:, 0], idx[:, 1]] = True
-    labels, count = ndimage.label(occ, structure=np.ones((3, 3), dtype=bool))
+    struct = np.ones((3, 3), dtype=bool) if diag else ndimage.generate_binary_structure(2, 1)
+    labels, count = ndimage.label(occ, structure=struct)
     owner = labels[idx[:, 0], idx[:, 1]]
     return sorted((c for cid in range(1, count + 1) if len(c := points[owner == cid]) >= min_points), key=lambda c: -len(c))
 
@@ -216,24 +223,215 @@ def _rect_boundary_dist(bpts: np.ndarray, rect: _RectFit) -> float:
     dx, dy = np.abs(c * rel[:, 0] + s * rel[:, 1]) - 0.5 * rect.sx, np.abs(-s * rel[:, 0] + c * rel[:, 1]) - 0.5 * rect.sy
     return float(np.median(np.where((dx > 0.0) | (dy > 0.0), np.hypot(np.maximum(dx, 0.0), np.maximum(dy, 0.0)), np.minimum(-dx, -dy))))
 
-def _classify_xy_2d(xy: np.ndarray) -> tuple[str, _RectFit | tuple[float, float, float]]:
+def _axis_directions(pts: np.ndarray) -> np.ndarray:
+    angles = np.arange(12, dtype=float) * (math.pi / 12.0)
+    dirs = np.column_stack((np.cos(angles), np.sin(angles)))
+    if len(pts) >= 3:
+        xy = pts[:, :2] - pts[:, :2].mean(axis=0)
+        evecs = np.linalg.eigh((xy.T @ xy) / len(xy))[1]
+        dirs = np.vstack((dirs, evecs.T))
+    return dirs
+
+
+def _has_sector_coverage(pts: np.ndarray, cx: float, cy: float, min_frac: float = 0.60) -> bool:
+    if len(pts) < 8:
+        return False
+    if min_frac <= 0.0:
+        return True
+    ang = np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx)
+    sec = np.floor((ang + math.pi) / (2.0 * math.pi) * 12.0).astype(int) % 12
+    counts = np.bincount(sec, minlength=12)
+    min_cnt = max(1, len(pts) // 50)
+    if int(np.count_nonzero(counts >= min_cnt)) / 12.0 < min_frac:
+        return False
+    kept_ang = np.sort(ang[counts[sec] >= min_cnt])
+    if len(kept_ang) < 8:
+        return False
+    gaps = np.diff(np.append(kept_ang, kept_ang[0] + 2.0 * math.pi))
+    return (2.0 * math.pi - float(gaps[gaps > 0.55].sum())) >= min(min_frac, 0.56) * 2.0 * math.pi
+
+
+def _max_circle_radius(pts: np.ndarray, cx: float, cy: float, margin: float = 0.03) -> float:
+    del cx, cy
+    if len(pts) < 3:
+        return 0.0
+    dirs = _axis_directions(pts)
+    proj = pts[:, :2] @ dirs.T
+    max_span = float(np.max(proj.max(axis=0) - proj.min(axis=0)))
+    return max(0.0, 0.5 * max_span + margin)
+
+
+def _clamp_rect_to_pts(rect: _RectFit, xy: np.ndarray, margin: float = 0.04) -> _RectFit:
+    if len(xy) < 3:
+        return rect
+    c, s = math.cos(rect.yaw), math.sin(rect.yaw)
+    rel = xy - np.array([rect.cx, rect.cy], dtype=float)
+    u = c * rel[:, 0] + s * rel[:, 1]
+    v = -s * rel[:, 0] + c * rel[:, 1]
+    u_lo, u_hi = float(u.min()), float(u.max())
+    v_lo, v_hi = float(v.min()), float(v.max())
+    nu0, nu1 = max(-0.5 * rect.sx, u_lo - margin), min(0.5 * rect.sx, u_hi + margin)
+    nv0, nv1 = max(-0.5 * rect.sy, v_lo - margin), min(0.5 * rect.sy, v_hi + margin)
+    if nu1 <= nu0 or nv1 <= nv0:
+        return rect
+    du, dv = 0.5 * (nu0 + nu1), 0.5 * (nv0 + nv1)
+    return _RectFit(
+        rect.cx + c * du - s * dv, rect.cy + s * du + c * dv,
+        max(nu1 - nu0, 0.01), max(nv1 - nv0, 0.01), rect.yaw, rect.corner_p95, rect.outside_ell_frac,
+    )
+
+
+def _elongated_or_box(role: str, bpts: np.ndarray, rect: _RectFit, z0: float, z1: float) -> Solid:
+    long_s, short_s = max(rect.sx, rect.sy), min(rect.sx, rect.sy)
+    if long_s / max(short_s, 1e-6) >= 1.6 and len(bpts) >= 6:
+        c, s = math.cos(rect.yaw), math.sin(rect.yaw)
+        rel_b = bpts - np.array([rect.cx, rect.cy], dtype=float)
+        u_b = c * rel_b[:, 0] + s * rel_b[:, 1]
+        v_b = -s * rel_b[:, 0] + c * rel_b[:, 1]
+        if rect.sy > rect.sx:
+            u_b, v_b = v_b, u_b
+        r_stad, half_str = 0.5 * short_s, 0.5 * (long_s - short_s)
+        err_stad = float(np.median(np.abs(np.hypot(np.maximum(np.abs(u_b) - half_str, 0.0), v_b) - r_stad)))
+        err_rect = _rect_boundary_dist(bpts, rect)
+        if err_stad < 0.90 * err_rect and err_stad < 0.025:
+            ang = rect.yaw if rect.sx >= rect.sy else rect.yaw + 0.5 * math.pi
+            ca, sa = math.cos(ang), math.sin(ang)
+            p0 = (rect.cx - ca * half_str, rect.cy - sa * half_str)
+            p1 = (rect.cx + ca * half_str, rect.cy + sa * half_str)
+            return extrusion(role, LineString([p0, p1]).buffer(r_stad, quad_segs=6), z0, z1)
+    return _rbox(role, rect, z0, z1)
+
+
+def _is_filled_cluster(pts: np.ndarray, cx: float, cy: float, z0: float, z1: float) -> bool:
+    if len(pts) < 20:
+        return False
+    p3, p97 = (float(v) for v in np.percentile(pts[:, 2], [3.0, 97.0]))
+    cz, half_h = 0.5 * (p3 + p97), 0.5 * max(p97 - p3, z1 - z0, 0.02)
+    mid = pts[np.abs(pts[:, 2] - cz) <= 0.35 * half_h]
+    if len(mid) < 12:
+        return False
+    d_mid = np.hypot(mid[:, 0] - cx, mid[:, 1] - cy)
+    r95 = float(np.percentile(d_mid, 95.0))
+    return r95 > 0.03 and float(np.mean(d_mid < 0.70 * r95)) >= 0.15
+
+
+def _solid_xy_overhang(pts: np.ndarray, solid: Solid) -> float:
+    if len(pts) < 3:
+        return 0.0
+    if solid.kind == "box" or (solid.kind in ("ellipsoid", "dome") and abs(solid.rx - solid.ry) > 1e-4):
+        hx, hy = (0.5 * solid.sx, 0.5 * solid.sy) if solid.kind == "box" else (solid.rx, solid.ry)
+        c, s_ang = math.cos(solid.yaw), math.sin(solid.yaw)
+        axes = np.array([[c, s_ang], [-s_ang, c]], dtype=float)
+        proj = (pts[:, :2] - np.array([solid.cx, solid.cy], dtype=float)) @ axes.T
+        p_min, p_max = proj.min(axis=0), proj.max(axis=0)
+        return float(max(p_min[0] + hx, hx - p_max[0], p_min[1] + hy, hy - p_max[1], 0.0))
+    if solid.kind in ("cylinder", "cone", "ellipsoid", "dome"):
+        r = solid.radius if solid.kind == "cylinder" else (max(solid.r_bottom, solid.r_top) if solid.kind == "cone" else max(solid.rx, solid.ry))
+        in_z = (pts[:, 2] >= solid.z0 - 0.01) & (pts[:, 2] <= solid.z1 + 0.01)
+        in_r = np.hypot(pts[:, 0] - solid.cx, pts[:, 1] - solid.cy) <= r + 0.05
+        sub = pts[in_z & in_r]
+        if len(sub) < 3:
+            return 2.0 * r
+        dirs = _axis_directions(sub)
+        proj = sub[:, :2] @ dirs.T
+        max_span = float(np.max(proj.max(axis=0) - proj.min(axis=0)))
+        # Callers compare against 0.04 m; map diameter <= max_span + 0.06 m to the 0.04 m threshold.
+        return max(0.0, 2.0 * r - max_span - 0.02)
+    poly = solid.outline()
+    if poly.is_empty:
+        return 0.0
+    ring = np.asarray(poly.exterior.coords, dtype=float)[:-1]
+    axes_list = list(_axis_directions(pts))
+    mrr = poly.minimum_rotated_rectangle
+    if mrr.geom_type == "Polygon":
+        mc = np.asarray(mrr.exterior.coords, dtype=float)[:4]
+        for e in (mc[1] - mc[0], mc[2] - mc[1]):
+            if (el := float(np.hypot(*e))) > 1e-6:
+                axes_list.append(e / el)
+    axes_arr = np.asarray(axes_list, dtype=float)
+    p_ring = ring @ axes_arr.T
+    p_pts = pts[:, :2] @ axes_arr.T
+    p_min = p_pts.min(axis=0)
+    p_max = p_pts.max(axis=0)
+    return float(max(float(np.max(p_min - p_ring.min(axis=0))), float(np.max(p_ring.max(axis=0) - p_max)), 0.0))
+
+
+def points_inside_solid(pts: np.ndarray, solid: Solid) -> np.ndarray:
+    """Return boolean mask of ``pts`` located inside ``solid``."""
+    z = pts[:, 2]
+    in_z = (z >= solid.z0) & (z <= solid.z1)
+    if not np.any(in_z):
+        return in_z
+    if solid.kind == "cylinder":
+        return in_z & (((pts[:, 0] - solid.cx) ** 2 + (pts[:, 1] - solid.cy) ** 2) <= solid.radius ** 2)
+    if solid.kind == "cone":
+        t = np.clip((z - solid.z0) / max(solid.height, 1e-6), 0.0, 1.0)
+        r_t = (1.0 - t) * solid.r_bottom + t * solid.r_top
+        return in_z & (((pts[:, 0] - solid.cx) ** 2 + (pts[:, 1] - solid.cy) ** 2) <= r_t ** 2)
+    c, s_ang = math.cos(solid.yaw), math.sin(solid.yaw)
+    dx, dy = pts[:, 0] - solid.cx, pts[:, 1] - solid.cy
+    u, v = c * dx + s_ang * dy, -s_ang * dx + c * dy
+    if solid.kind == "box":
+        return in_z & (np.abs(u) <= 0.5 * solid.sx) & (np.abs(v) <= 0.5 * solid.sy)
+    if solid.kind in ("ellipsoid", "dome"):
+        h = max(solid.height, 1e-6)
+        tz = (2.0 * (z - solid.z0) / h - 1.0) if solid.kind == "ellipsoid" else (((z - solid.z0) / h) if solid.up else ((solid.z1 - z) / h))
+        return in_z & (((u / max(solid.rx, 1e-6)) ** 2 + (v / max(solid.ry, 1e-6)) ** 2 + tz ** 2) <= 1.0)
+    return in_z & (np.hypot(dx, dy) <= 0.0)
+
+
+def _evaluate_light(pts: np.ndarray, solids: list[Solid]) -> FitMetrics | None:
+    shades = [s for s in solids if s.role == "shade" and s.source == "measured"]
+    if len(shades) < 2:
+        return evaluate(pts, solids, None)
+    surface = sample_shape(solids, None)
+    if not len(surface):
+        return None
+    dist, _ = cKDTree(surface).query(pts, k=1)
+    inside = np.zeros(len(pts), dtype=bool)
+    for shade in shades:
+        inside |= points_inside_solid(pts, shade)
+    dist = np.where(inside, 0.0, dist)
+    return FitMetrics(
+        points=int(len(pts)), mean_m=float(dist.mean()), median_m=float(np.median(dist)),
+        p90_m=float(np.percentile(dist, 90)), coverage=float((dist <= 0.03).mean()), volume_m3=0.0,
+    )
+
+
+def _classify_xy_2d(xy: np.ndarray, max_ell_aspect: float | None = None, min_sector_frac: float = 0.60) -> tuple[str, _RectFit | tuple[float, float, float]]:
     rect, bpts = _fit_rect_2d(xy), _boundary_points_2d(xy)
+    if rect is not None:
+        rect = _clamp_rect_to_pts(rect, xy)
     circ = _taubin_slice_fit(bpts, float(max(np.ptp(xy[:, 0]), np.ptp(xy[:, 1]))))
     if rect is None:
-        return "circle", circ[:3] if circ is not None else _radial_core(np.column_stack((xy, np.zeros(len(xy)))), pct=90.0, lo=0.02)
+        if circ is not None and _has_sector_coverage(xy, circ[0], circ[1], min_sector_frac):
+            return "circle", (circ[0], circ[1], min(circ[2], max(_max_circle_radius(xy, circ[0], circ[1]), 0.008)))
+        cx_c, cy_c, r_c = _radial_core(np.column_stack((xy, np.zeros(len(xy)))), pct=90.0, lo=0.02)
+        return "circle", (cx_c, cy_c, min(r_c, max(_max_circle_radius(xy, cx_c, cy_c), 0.01)))
     aspect = max(rect.sx, rect.sy) / max(min(rect.sx, rect.sy), 1e-6)
-    if circ is not None and circ[3] >= 2.5:
-        if float(np.median(np.abs(np.hypot(bpts[:, 0] - circ[0], bpts[:, 1] - circ[1]) - circ[2]))) <= _rect_boundary_dist(bpts, rect) or (rect.corner_p95 < 1.15 and rect.outside_ell_frac < 0.08 and aspect <= 1.25):
+    if circ is not None and circ[3] >= 2.5 and _has_sector_coverage(xy, circ[0], circ[1], min_sector_frac):
+        r_lim = _max_circle_radius(xy, circ[0], circ[1])
+        if circ[2] <= r_lim and (
+            float(np.median(np.abs(np.hypot(bpts[:, 0] - circ[0], bpts[:, 1] - circ[1]) - circ[2]))) <= _rect_boundary_dist(bpts, rect)
+            or (rect.corner_p95 < 1.15 and rect.outside_ell_frac < 0.08 and aspect <= 1.25)
+        ):
             return "circle", circ[:3]
-    return ("ellipse", rect) if aspect > 1.25 and rect.outside_ell_frac < 0.06 and rect.corner_p95 < 1.14 else ("rect", rect)
+    if aspect > 1.25 and (max_ell_aspect is None or aspect <= max_ell_aspect) and rect.outside_ell_frac < 0.06 and rect.corner_p95 < 1.14 and _has_sector_coverage(xy, rect.cx, rect.cy, min_sector_frac):
+        return "ellipse", rect
+    return "rect", rect
 
 def _fit_cap_or_base(role: str, pts: np.ndarray, z0: float, z1: float, r_lo: float, r_hi: float) -> Solid:
-    shape, geom = _classify_xy_2d(pts[:, :2])
-    if shape == "rect":
+    shape, geom = _classify_xy_2d(pts[:, :2], max_ell_aspect=1.35)
+    if shape != "circle":
         assert isinstance(geom, _RectFit)
         return _rbox(role, geom, z0, z1)
-    cx, cy, r = (geom.cx, geom.cy, 0.5 * max(geom.sx, geom.sy)) if isinstance(geom, _RectFit) else geom
-    return cylinder(role, cx, cy, _clamp(r, r_lo, r_hi), z0, z1)
+    cx, cy, r = geom
+    r_lim = _max_circle_radius(pts, cx, cy)
+    if r_lim >= r_lo:
+        return cylinder(role, cx, cy, _clamp(r, r_lo, min(r_hi, r_lim)), z0, z1)
+    if (rect := _fit_rect_2d(pts[:, :2])) is not None:
+        return _rbox(role, _clamp_rect_to_pts(rect, pts[:, :2]), z0, z1)
+    return cylinder(role, cx, cy, max(r_lim, 0.01), z0, z1)
 
 def _huber_weights(res: np.ndarray, floor: float = 0.005) -> np.ndarray:
     ares = np.abs(res)
@@ -265,7 +463,7 @@ def _fit_cone_params(d: np.ndarray, z: np.ndarray, z0: float, z1: float) -> tupl
     u = np.clip(((d - r_bot) * dr + (z - z0) * h) / max(dr * dr + h * h, 1e-12), 0.0, 1.0)
     return r_bot, r_top, float(np.median(np.hypot(d - (r_bot + u * dr), z - (z0 + u * h))))
 
-def _fit_curved_rev(d: np.ndarray, z: np.ndarray, z0: float, z1: float, mode: str) -> tuple[float, float]:
+def _fit_curved_rev(d: np.ndarray, z: np.ndarray, z0: float, z1: float, mode: str, max_r: float = 2.5) -> tuple[float, float]:
     h, cz = max(z1 - z0, 1e-4), 0.5 * (z0 + z1)
     rz, uy = (h, z - z0) if mode == "dome_up" else ((h, z1 - z) if mode == "dome_dn" else (0.5 * h, np.abs(z - cz)))
     basis = np.sqrt(np.maximum(0.0, 1.0 - np.clip(uy / rz, 0.0, 1.0) ** 2))
@@ -279,37 +477,84 @@ def _fit_curved_rev(d: np.ndarray, z: np.ndarray, z0: float, z1: float, mode: st
     ct, st = np.cos(th), np.sin(th)
     def _dists(rad: float) -> np.ndarray:
         return np.min(np.hypot(d[:, None] - (rad * ct)[None, :], uy[:, None] - (rz * st)[None, :]), axis=1)
-    r_fit = _clamp(r_fit, 0.01, 2.5)
-    best_r = min(np.linspace(max(0.01, 0.88 * r_fit), min(2.5, 1.12 * r_fit), 13), key=lambda c: float(np.median(sd := _dists(float(c))) + 0.2 * np.mean(np.minimum(sd, 0.02))))
+    hi_r = max(0.01, min(2.5, max_r))
+    r_fit = _clamp(r_fit, 0.01, hi_r)
+    best_r = min(np.linspace(max(0.01, 0.88 * r_fit), min(hi_r, 1.12 * r_fit), 13), key=lambda c: float(np.median(sd := _dists(float(c))) + 0.2 * np.mean(np.minimum(sd, 0.02))))
     return float(best_r), float(np.median(_dists(float(best_r))))
 
-def _fit_any_shade(points: np.ndarray, z0: float, z1: float, role: str = "shade") -> Solid:
-    h, z1, rect = max(z1 - z0, 0.015), z0 + max(z1 - z0, 0.015), _fit_rect_2d(points[:, :2])
-    if h < 0.035 or (axis := _slice_circle_axis(points, z0, z1)) is None:
-        shape, geom = _classify_xy_2d(points[:, :2])
+def _fit_any_shade(points: np.ndarray, z0: float, z1: float, role: str = "shade", max_ell_aspect: float | None = None) -> Solid:
+    h, z1 = max(z1 - z0, 0.015), z0 + max(z1 - z0, 0.015)
+    bpts = _boundary_points_2d(points[:, :2])
+    raw_rect = _fit_rect_2d(points[:, :2])
+    rect = _clamp_rect_to_pts(raw_rect, points[:, :2]) if raw_rect is not None else None
+    axis = _slice_circle_axis(points, z0, z1) if h >= 0.035 else None
+    if axis is None and rect is not None and max(rect.sx, rect.sy) / max(min(rect.sx, rect.sy), 1e-6) <= 1.35:
+        if _is_filled_cluster(points, rect.cx, rect.cy, z0, z1) and _has_sector_coverage(points, rect.cx, rect.cy, 0.60):
+            fz0, fz1 = (float(v) for v in np.percentile(points[:, 2], [3.0, 97.0]))
+            fz1 = max(fz1, fz0 + 0.02)
+            r_lim = _max_circle_radius(points, rect.cx, rect.cy)
+            d_all = np.hypot(points[:, 0] - rect.cx, points[:, 1] - rect.cy)
+            r_p92 = min(float(np.percentile(d_all, 92.0)), r_lim)
+            if r_p92 >= 0.015:
+                cz, hh = 0.5 * (fz0 + fz1), 0.5 * (fz1 - fz0)
+                mid_d = d_all[np.abs(points[:, 2] - cz) <= 0.35 * hh]
+                top_d = d_all[(points[:, 2] - cz) >= 0.60 * hh]
+                bot_d = d_all[(cz - points[:, 2]) >= 0.60 * hh]
+                if len(mid_d) >= 6 and len(top_d) >= 4 and len(bot_d) >= 4:
+                    rm, rt, rb = float(np.percentile(mid_d, 92.0)), float(np.percentile(top_d, 92.0)), float(np.percentile(bot_d, 92.0))
+                    if rt <= 0.85 * rm and rb <= 0.85 * rm:
+                        if 0.70 * 2.0 * r_p92 <= fz1 - fz0 <= 1.20 * 2.0 * r_p92:
+                            return ellipsoid(role, rect.cx, rect.cy, r_p92, r_p92, cz - r_p92, cz + r_p92)
+                        return ellipsoid(role, rect.cx, rect.cy, r_p92, r_p92, fz0, fz1)
+                return cylinder(role, rect.cx, rect.cy, r_p92, fz0, fz1)
+    if h < 0.035 or axis is None:
+        shape, geom = _classify_xy_2d(points[:, :2], max_ell_aspect=max_ell_aspect)
         if shape == "rect":
-            assert isinstance(geom, _RectFit); return _rbox(role, geom, z0, z1)
+            assert isinstance(geom, _RectFit); return _elongated_or_box(role, bpts, geom, z0, z1)
         if shape == "ellipse":
-            assert isinstance(geom, _RectFit); return ellipsoid(role, geom.cx, geom.cy, 0.5 * geom.sx, 0.5 * geom.sy, z0, z1, yaw=geom.yaw)
+            assert isinstance(geom, _RectFit)
+            if _has_sector_coverage(points, geom.cx, geom.cy, 0.60):
+                return ellipsoid(role, geom.cx, geom.cy, 0.5 * geom.sx, 0.5 * geom.sy, z0, z1, yaw=geom.yaw)
+            return _elongated_or_box(role, bpts, geom, z0, z1)
         cx, cy, r = geom if isinstance(geom, tuple) else (geom.cx, geom.cy, 0.5 * max(geom.sx, geom.sy))
-        return cylinder(role, cx, cy, r, z0, z1)
+        r_lim = _max_circle_radius(points, cx, cy)
+        if not _has_sector_coverage(points, cx, cy, 0.60) or r_lim < 0.01:
+            if rect is not None:
+                return _elongated_or_box(role, bpts, rect, z0, z1)
+        return cylinder(role, cx, cy, min(r, max(r_lim, 0.01)), z0, z1)
     cx, cy = axis
+    r_lim = _max_circle_radius(points, cx, cy)
+    if not _has_sector_coverage(points, cx, cy, 0.60) or r_lim < 0.015:
+        if rect is not None:
+            return _elongated_or_box(role, bpts, rect, z0, z1)
+        return cylinder(role, cx, cy, max(r_lim, 0.01), z0, z1)
     mpts = _mantle_points(points, cx, cy, z0, z1)
     d, z = np.hypot(mpts[:, 0] - cx, mpts[:, 1] - cy), mpts[:, 2]
     r_cyl = float(np.median(d))
     for _ in range(4):
         r_cyl = float(np.dot(w := _huber_weights(d - r_cyl), d) / max(float(w.sum()), 1e-12))
-    r_cyl, err_cyl = max(r_cyl, 0.005), float(np.median(np.abs(d - max(r_cyl, 0.005))))
+    r_cyl = _clamp(r_cyl, 0.005, r_lim)
+    err_cyl = float(np.median(np.abs(d - r_cyl)))
     r_bot, r_top, err_cone = _fit_cone_params(d, z, z0, z1)
-    r_dup, err_dup = _fit_curved_rev(d, z, z0, z1, "dome_up")
-    r_ddn, err_ddn = _fit_curved_rev(d, z, z0, z1, "dome_dn")
-    r_ell, err_ell = _fit_curved_rev(d, z, z0, z1, "ellipsoid")
+    if max(r_bot, r_top) > r_lim:
+        r_bot, r_top = min(r_bot, r_lim), min(r_top, r_lim)
+        dr, dz = r_top - r_bot, max(z1 - z0, 1e-4)
+        u_c = np.clip(((d - r_bot) * dr + (z - z0) * dz) / max(dr * dr + dz * dz, 1e-12), 0.0, 1.0)
+        err_cone = float(np.median(np.hypot(d - (r_bot + u_c * dr), z - (z0 + u_c * dz))))
+    r_dup, err_dup = _fit_curved_rev(d, z, z0, z1, "dome_up", max_r=r_lim)
+    r_ddn, err_ddn = _fit_curved_rev(d, z, z0, z1, "dome_dn", max_r=r_lim)
+    r_ell, err_ell = _fit_curved_rev(d, z, z0, z1, "ellipsoid", max_r=r_lim)
     best_rev_err = min(err_cyl, err_cone, err_dup, err_ddn, err_ell)
     if rect is not None:
-        res_rect = _rect_boundary_dist(_boundary_points_2d(points[:, :2]), rect)
-        if rect.corner_p95 >= 1.13 and res_rect < best_rev_err:
-            return _rbox(role, rect, z0, z1)
-        if best_rev_err > max(0.018, 0.10 * max(rect.sx, rect.sy)) and max(rect.sx, rect.sy) / max(min(rect.sx, rect.sy), 1e-6) > 1.25 and rect.outside_ell_frac < 0.06 and rect.corner_p95 < 1.14:
+        res_rect = _rect_boundary_dist(bpts, rect)
+        aspect = max(rect.sx, rect.sy) / max(min(rect.sx, rect.sy), 1e-6)
+        if (
+            (rect.corner_p95 >= 1.13 and res_rect < best_rev_err)
+            or (max_ell_aspect is not None and aspect > max_ell_aspect and res_rect < best_rev_err)
+            or res_rect < 0.5 * best_rev_err
+        ):
+            return _elongated_or_box(role, bpts, rect, z0, z1)
+        if best_rev_err > max(0.018, 0.10 * max(rect.sx, rect.sy)) and aspect > 1.25 and (max_ell_aspect is None or aspect <= max_ell_aspect) and rect.outside_ell_frac < 0.06 and rect.corner_p95 < 1.14 and _has_sector_coverage(points, rect.cx, rect.cy, 0.60):
             return ellipsoid(role, rect.cx, rect.cy, 0.5 * rect.sx, 0.5 * rect.sy, z0, z1, yaw=rect.yaw)
     dome_kind, err_dome, r_dome = ("dome_up", err_dup, r_dup) if err_dup <= err_ddn else ("dome_dn", err_ddn, r_ddn)
     best_kind, best_err = "cylinder", err_cyl
@@ -343,38 +588,83 @@ def _disc_and_dome(
     base = cylinder("base", cx, cy, r_max, z_split, z1, source=top_src) if abs(rx - ry) <= 0.15 * r_max else ellipsoid("base", cx, cy, rx, ry, z_split, z1, source=top_src, yaw=yaw)
     return [base, dome(cap_role, cx, cy, cap_rx, cap_ry, z0, z_split, source=cap_src, yaw=yaw, up=False)]
 
-def _panel_plane_xy(points: np.ndarray, facing_deg: float | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    xy = points[:, :2]
-    centre = xy.mean(axis=0)
-    normal = np.linalg.eigh((xy - centre).T @ (xy - centre) / max(len(xy), 1))[1][:, 0]
-    normal = -normal if float(np.dot(normal, _facing_vectors(facing_deg)[0])) < 0.0 else normal
-    return centre, np.array([-normal[1], normal[0]], dtype=float), normal
+def _robust_screen_plane(pts: np.ndarray, facing_deg: float | None) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
+    """Find densest upright plane orthogonal to facing_deg; return (u_xy, n_xy, d_plane, plane_pts)."""
+    xy = pts[:, :2]
+    has_facing = facing_deg is not None and math.isfinite(facing_deg)
+    rad0 = math.radians(float(facing_deg)) if has_facing else 0.0
+    angles = rad0 + np.radians(np.linspace(-25.0, 25.0, 21)) if has_facing else np.radians(np.linspace(0.0, 175.0, 36))
+    best_score, best_ang, best_d, best_n = -1, 0.0, 0.0, np.array([1.0, 0.0])
+    for ang in angles:
+        n = np.array([math.cos(float(ang)), math.sin(float(ang))], dtype=float)
+        proj = xy @ n
+        lo, hi = float(proj.min()), float(proj.max())
+        edges = np.arange(lo - 0.015, hi + 0.03, 0.015)
+        if len(edges) < 2:
+            d_c, score = 0.5 * (lo + hi), len(pts)
+        else:
+            counts = np.histogram(proj, bins=edges)[0]
+            smooth = np.convolve(counts, np.ones(3, dtype=int), mode="same")
+            pk = int(np.argmax(smooth))
+            d_c = 0.5 * float(edges[pk] + edges[pk + 1])
+            score = int(np.count_nonzero(np.abs(proj - d_c) <= 0.025))
+        if score > best_score or (score == best_score and has_facing and abs(float(ang) - rad0) < abs(best_ang - rad0)):
+            best_score, best_ang, best_d, best_n = score, float(ang), d_c, n
+    inliers = xy[np.abs(xy @ best_n - best_d) <= 0.035]
+    n_xy = best_n
+    if len(inliers) >= 6:
+        c_in = inliers.mean(axis=0)
+        n_ref = np.linalg.eigh((inliers - c_in).T @ (inliers - c_in) / len(inliers))[1][:, 0]
+        n_ref = -n_ref if float(n_ref @ best_n) < 0.0 else n_ref
+        if float(n_ref @ best_n) >= math.cos(math.radians(20.0)):
+            n_xy = n_ref
+    if not has_facing and float(n_xy @ _facing_vectors(None)[0]) < 0.0:
+        n_xy = -n_xy
+    d_plane = float(np.median(inliers @ n_xy)) if len(inliers) >= 3 else best_d
+    plane_pts = pts[np.abs(xy @ n_xy - d_plane) <= 0.06]
+    return np.array([-n_xy[1], n_xy[0]], dtype=float), n_xy, d_plane, (plane_pts if len(plane_pts) >= 6 else pts)
 
-def _fit_panel_box(pts: np.ndarray, z0: float, z1: float, facing_deg: float | None, role: str, min_w: float = 0.18, min_t: float = 0.015, max_t: float = 0.09) -> tuple[Solid, float, float, float, float, np.ndarray] | None:
-    centre_xy, u, normal = _panel_plane_xy(pts, facing_deg)
-    rel = pts[:, :2] - centre_xy
-    u0, u1 = (float(v) for v in np.percentile(rel @ u, [0.5, 99.5]))
-    n0, n1 = (float(v) for v in np.percentile(rel @ normal, [2.0, 98.0]))
+def _fit_panel_box(pts: np.ndarray, z0: float, z1: float, facing_deg: float | None, role: str, min_w: float = 0.18, min_t: float = 0.03, max_t: float = 0.08) -> tuple[Solid, float, float, float, float, np.ndarray] | None:
+    u, normal, d_plane, plane_pts = _robust_screen_plane(pts, facing_deg)
+    u0, u1 = (float(v) for v in np.percentile(plane_pts[:, :2] @ u, [0.5, 99.5]))
+    n0, n1 = (float(v) for v in np.percentile(plane_pts[:, :2] @ normal, [2.0, 98.0]))
     if not (min_w <= (width := u1 - u0) <= 3.80):
         return None
     thick, yaw = _clamp(n1 - n0, min_t, max_t), _canon_yaw(math.atan2(float(u[1]), float(u[0])))
-    cx = float(centre_xy[0] + 0.5 * (u0 + u1) * u[0] + 0.5 * (n0 + n1) * normal[0])
-    cy = float(centre_xy[1] + 0.5 * (u0 + u1) * u[1] + 0.5 * (n0 + n1) * normal[1])
+    u_mid, n_mid = 0.5 * (u0 + u1), 0.5 * (n0 + n1)
+    if abs(n_mid - d_plane) > 0.04:
+        n_mid = d_plane
+    cx, cy = float(u_mid * u[0] + n_mid * normal[0]), float(u_mid * u[1] + n_mid * normal[1])
     return _rect_box(role, cx, cy, width, thick, z0, z1, yaw=yaw), cx, cy, width, thick, normal
 
 def _panel_frame(cx: float, cy: float, w: float, thick: float, z0: float, z1: float, yaw: float, b: float, source: str) -> list[Solid]:
     c, s = math.cos(yaw), math.sin(yaw)
     return [_rect_box("frame", cx + c * du, cy + s * du, bw, thick, bz0, bz1, yaw=yaw, source=source) for du, bw, bz0, bz1 in ((0.0, w, z1 - b, z1), (0.0, w, z0, z0 + b), (-0.5 * w + 0.5 * b, b, z0 + b, z1 - b), (0.5 * w - 0.5 * b, b, z0 + b, z1 - b))]
 
-def _panel_split_height(pts: np.ndarray, z0: float, z1: float, facing_deg: float | None) -> float:
+def _panel_split_height(
+    pts: np.ndarray, z0: float, z1: float, facing_deg: float | None, u_xy: np.ndarray | None = None,
+) -> float:
+    """Find screen bottom edge where horizontal point span drops below 50% of the screen width."""
     if z1 - z0 < 0.22:
         return z0
-    u_vals = pts[:, :2] @ _panel_plane_xy(pts, facing_deg)[1]
-    total_w, edges = float(np.percentile(u_vals, 99) - np.percentile(u_vals, 1)), np.linspace(z0, z1, max(int(math.ceil((z1 - z0) / 0.025)), 4) + 1)
-    for i in range(len(edges) - 1):
-        if len(sl := u_vals[(pts[:, 2] >= edges[i] - 0.01) & (pts[:, 2] <= edges[i + 1] + 0.01)]) >= 3 and float(np.percentile(sl, 97) - np.percentile(sl, 3)) >= 0.65 * total_w:
-            return float(edges[i])
-    return z0
+    if u_xy is None:
+        u_xy = _robust_screen_plane(pts, facing_deg)[0]
+    u_vals = pts[:, :2] @ u_xy
+    top_u = u_vals[pts[:, 2] >= 0.5 * (z0 + z1)]
+    if len(top_u) < 6:
+        return z0
+    total_w = float(np.percentile(top_u, 98.0) - np.percentile(top_u, 2.0))
+    if total_w <= 0.05:
+        return z0
+    edges = np.linspace(z0, z1, max(int(math.ceil((z1 - z0) / 0.025)), 4) + 1)
+    z_bot = z1
+    for i in range(len(edges) - 2, -1, -1):
+        sl = u_vals[(pts[:, 2] >= edges[i] - 0.01) & (pts[:, 2] <= edges[i + 1] + 0.01)]
+        if len(sl) >= 2 and float(np.percentile(sl, 97.0) - np.percentile(sl, 3.0)) >= 0.50 * total_w:
+            z_bot = float(edges[i])
+        elif z_bot < z1 - 0.08:
+            break
+    return z0 if z_bot - z0 <= 0.04 else z_bot
 
 def _split_canopy_and_body(points: np.ndarray, ceiling_z: float | None) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray]:
     canopy, body = (points[points[:, 2] >= ceiling_z - 0.08], points[points[:, 2] < ceiling_z - 0.08]) if ceiling_z is not None and _z_bounds(points)[1] >= ceiling_z - 0.12 else (None, points)
@@ -389,116 +679,261 @@ def _split_canopy_and_body(points: np.ndarray, ceiling_z: float | None) -> tuple
             else: break
         if bz1 - cord_cut >= 0.08 and cord_cut - bz0 >= 0.05 and len(shade := body[body[:, 2] <= cord_cut]) >= 10:
             return canopy, cord if len(cord := body[body[:, 2] > cord_cut]) >= 3 else None, shade
+    if canopy is not None and (c_r := _fit_rect_2d(canopy[:, :2])) is not None and (b_r := _fit_rect_2d(body[:, :2])) is not None:
+        if min(c_r.sx, c_r.sy) > 0.70 * min(b_r.sx, b_r.sy) and max(c_r.sx, c_r.sy) > 0.70 * max(b_r.sx, b_r.sy):
+            return None, None, points
     return canopy, None, body
 
 
-def fit_pendant_light(points: np.ndarray, ceiling_z: float | None = None) -> list[Solid] | None:
-    if (pts := _clean_points(points, min_points=12)) is None or max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) > 3.5:
+def _standard_spotlight(pts: np.ndarray, ceiling_z: float | None) -> list[Solid]:
+    cx, cy = float(np.median(pts[:, 0])), float(np.median(pts[:, 1]))
+    r_med = 0.5 * float(np.median(2.0 * np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)))
+    r_out = _clamp(r_med if r_med >= 0.035 else 0.055, 0.035, 0.12)
+    r_in = _clamp(0.72 * r_out, 0.024, 0.85 * r_out)
+    z1 = float(ceiling_z) if ceiling_z is not None and math.isfinite(ceiling_z) else float(np.percentile(pts[:, 2], 99.0))
+    drop = _clamp(z1 - float(np.percentile(pts[:, 2], 5.0)), 0.025, 0.08)
+    trim_h = _clamp(0.35 * drop, 0.010, 0.018)
+    return [extrusion("trim", _ring_poly(cx, cy, r_out, r_in), z1 - trim_h, z1, source="prior"), cylinder("body", cx, cy, r_in, z1 - drop, z1, source="prior")]
+
+def _raw_small_spotlight(points: object, ceiling_z: float | None) -> list[Solid] | None:
+    try:
+        raw = np.asarray(points, dtype=float)
+    except (TypeError, ValueError):
         return None
-    z1 = _z_bounds(pts)[1]
+    if raw.ndim == 2 and raw.shape[1] == 3 and len(raw := raw[np.isfinite(raw).all(axis=1)]) >= 5 and max(float(np.ptp(raw[:, 0])), float(np.ptp(raw[:, 1]))) < 0.25:
+        return _standard_spotlight(raw, ceiling_z)
+    return None
+
+def _has_clear_circle(pts: np.ndarray, bpts: np.ndarray, span: float) -> bool:
+    circ = _taubin_slice_fit(bpts, span)
+    if circ is None:
+        return False
+    cx, cy, r, cov_rad = circ
+    res_med = float(np.median(np.abs(np.hypot(bpts[:, 0] - cx, bpts[:, 1] - cy) - r)))
+    if cov_rad < 3.5 or res_med > min(0.010, 0.12 * r):
+        return False
+    z0, z1 = _z_bounds(pts)
+    return z1 - z0 < 0.04 or _slice_circle_axis(pts, z0, z1) is not None
+
+
+def _is_imprecise_small(pts: np.ndarray, solids: list[Solid] | None) -> bool:
+    span = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])))
+    if span >= 0.25:
+        return False
+    if not solids or (m := evaluate(pts, solids, None)) is None or m.coverage < 0.72 or m.mean_m > 0.018:
+        return True
+    bpts = _boundary_points_2d(pts[:, :2])
+    clear_circle = _has_clear_circle(pts, bpts, span)
+    centered = pts - pts.mean(axis=0)
+    cov = (centered.T @ centered) / max(len(pts), 1)
+    vecs = np.linalg.eigh(cov)[1]
+    xy_design = np.column_stack((centered[:, 0], centered[:, 1], np.ones(len(pts), dtype=float)))
+    a_pl, b_pl, _ = np.linalg.lstsq(xy_design, centered[:, 2], rcond=None)[0]
+    tilted_20 = (
+        math.hypot(float(a_pl), float(b_pl)) > math.tan(math.radians(20.0))
+        and abs(float(vecs[2, 0])) < math.cos(math.radians(20.0))
+    )
+    if tilted_20 and not clear_circle:
+        return True
+    if clear_circle:
+        return False
+    rect = _fit_rect_2d(pts[:, :2])
+    return rect is None or _rect_boundary_dist(bpts, rect) > 0.015 or abs(float(vecs[2, 0])) < 0.92
+
+
+_GROUP_OPS = GroupFitOps(
+    z_bounds=_z_bounds,
+    ceiling_top=_ceiling_top,
+    radial_core=_radial_core,
+    rect_box=_rect_box,
+    rbox=_rbox,
+    xy_clusters=_xy_clusters,
+    ring_poly=_ring_poly,
+    taubin_slice_fit=_taubin_slice_fit,
+    fit_rect_2d=_fit_rect_2d,
+    fit_cap_or_base=_fit_cap_or_base,
+    slice_circle_axis=_slice_circle_axis,
+    fit_cone_params=_fit_cone_params,
+    fit_curved_rev=_fit_curved_rev,
+    boundary_points_2d=_boundary_points_2d,
+    rect_boundary_dist=_rect_boundary_dist,
+    mantle_points=_mantle_points,
+    huber_weights=_huber_weights,
+    fit_any_shade=_fit_any_shade,
+    canon_yaw=_canon_yaw,
+    has_sector_coverage=_has_sector_coverage,
+    max_circle_radius=_max_circle_radius,
+    is_filled_cluster=_is_filled_cluster,
+)
+
+def _solid_min_width(solid: Solid) -> float:
+    if solid.kind == "box":
+        return min(solid.sx, solid.sy)
+    if solid.kind in ("ellipsoid", "dome"):
+        return 2.0 * min(solid.rx, solid.ry)
+    if solid.kind == "cylinder":
+        return 2.0 * solid.radius
+    if solid.kind == "cone":
+        return 2.0 * max(solid.r_bottom, solid.r_top)
+    b = solid.outline().bounds
+    return min(b[2] - b[0], b[3] - b[1])
+
+
+def _fit_single_pendant(pts: np.ndarray, ceiling_z: float | None) -> list[Solid]:
     canopy_pts, cord_pts, body_pts = _split_canopy_and_body(pts, ceiling_z)
-    bz0, bz1 = _z_bounds(body_pts)
-    clusters = _xy_clusters(body_pts[body_pts[:, 2] <= bz0 + max(0.65 * (bz1 - bz0), 0.15)], cell=0.05, min_points=10)
-    if len(clusters) >= 2 and min(math.hypot(*(np.median(clusters[i][:, :2], axis=0) - np.median(clusters[j][:, :2], axis=0))) for i in range(min(len(clusters), 4)) for j in range(i + 1, min(len(clusters), 4))) >= 0.14:
-        solids: list[Solid] = []
-        top_pts = canopy_pts if canopy_pts is not None else pts[pts[:, 2] >= max(z1 - 0.08, bz1 + 0.05)]
-        if len(top_pts) >= 8 and (cr := _fit_rect_2d(top_pts[:, :2])) is not None:
-            cz0, cz1 = _z_bounds(top_pts)
-            bar_z0 = min(cz0, (cz1 := _ceiling_top(cz1, ceiling_z)[0]) - 0.025)
-            solids.append(_rbox("bar", cr, bar_z0, cz1))
-        elif ceiling_z is not None and (br := _fit_rect_2d(pts[:, :2])) is not None:
-            solids.append(_rect_box("bar", br.cx, br.cy, br.sx, 0.08, bar_z0 := float(ceiling_z) - 0.03, float(ceiling_z), yaw=br.yaw, source="prior"))
-        else:
-            bar_z0 = float(ceiling_z - 0.03) if ceiling_z is not None else bz1 + 0.15
-        max_s = min(len(clusters), 4)
-        pool = cand if len(cand := body_pts[body_pts[:, 2] < bar_z0 - 0.02]) >= max_s * 8 else body_pts
-        nearest = np.argmin(np.linalg.norm(pool[:, None, :2] - np.asarray([np.median(c[:, :2], axis=0) for c in clusters[:max_s]])[None, :, :], axis=2), axis=1)
-        for idx in range(max_s):
-            cl = mem if len(mem := pool[nearest == idx]) >= 8 else clusters[idx]
-            sz0, sz1 = _z_bounds(cl)
-            solids.append(shade := _fit_any_shade(cl, sz0, max(sz1, sz0 + 0.02)))
-            if bar_z0 > shade.z1 + 0.015 and len(solids) < MAX_SOLIDS:
-                solids.append(cylinder("cord", shade.cx, shade.cy, 0.006, shade.z1, bar_z0, source="prior"))
-        return solids[:MAX_SOLIDS]
     sz0, sz1 = _z_bounds(body_pts)
-    solids = [shade := _fit_any_shade(body_pts, sz0, max(sz1, sz0 + 0.02))]
+    if canopy_pts is None and ceiling_z is not None:
+        sz1, _ = _ceiling_top(sz1, ceiling_z)
+    solids = [shade := _fit_any_shade(body_pts, sz0, max(sz1, sz0 + 0.02), max_ell_aspect=1.6)]
     if shade.kind == "dome" and not shade.up and 0.60 * (r_eq := 0.5 * (shade.rx + shade.ry)) <= shade.height <= 1.35 * r_eq:
         if (z_top := min(shade.z1 + r_eq, float(ceiling_z)) if ceiling_z is not None else shade.z1 + r_eq) > shade.z1 + 0.015:
             solids.append(dome("shade", shade.cx, shade.cy, shade.rx, shade.ry, shade.z1, z_top, source="prior", yaw=shade.yaw, up=True))
     shade_top, scx, scy, canopy_z0 = max(s.z1 for s in solids), shade.cx, shade.cy, None
+    body_w = _solid_min_width(shade)
     if canopy_pts is not None:
         cz0, cz1 = _z_bounds(canopy_pts); cz1, _ = _ceiling_top(cz1, ceiling_z)
-        solids.insert(0, _fit_cap_or_base("canopy", canopy_pts, canopy_z0 := min(cz0, cz1 - 0.02), cz1, 0.03, 0.25))
+        canopy = _fit_cap_or_base("canopy", canopy_pts, canopy_z0 := min(cz0, cz1 - 0.02), cz1, 0.03, min(0.25, max(0.5 * body_w, 0.03)))
+        if canopy.kind == "cylinder" and body_w >= 0.04:
+            canopy.radius = min(canopy.radius, 0.5 * body_w)
+        elif canopy.kind == "box" and min(canopy.sx, canopy.sy) > body_w >= 0.04:
+            if canopy.sx <= canopy.sy:
+                canopy.sx = body_w
+            else:
+                canopy.sy = body_w
+        solids.insert(0, canopy)
     elif ceiling_z is not None and ceiling_z > shade_top + 0.04:
-        solids.insert(0, cylinder("canopy", scx, scy, 0.06, canopy_z0 := float(ceiling_z) - 0.03, float(ceiling_z), source="prior"))
+        r_can = min(0.06, max(0.5 * body_w, 0.03)) if body_w >= 0.06 else 0.06
+        solids.insert(0, cylinder("canopy", scx, scy, r_can, canopy_z0 := float(ceiling_z) - 0.03, float(ceiling_z), source="prior"))
     if canopy_z0 is not None and canopy_z0 > shade_top + 0.01:
         solids.insert(1, _vertical_cyl("cord", cord_pts, shade_top, canopy_z0, scx, scy, 0.006, 0.005, 0.025, fix_xy=True))
     return solids[:MAX_SOLIDS]
 
-def _fit_track_system(points: np.ndarray, ceiling_z: float | None) -> list[Solid] | None:
-    z0, z1 = _z_bounds(points); z1, top_src = _ceiling_top(z1, ceiling_z)
-    h, rect = z1 - z0, _fit_rect_2d(points[:, :2])
-    if h < 0.06 or rect is None or rect.sx / max(rect.sy, 1e-6) < 2.2 or rect.sx < 0.45:
-        return None
-    rail_cut = z1 - min(0.06, 0.35 * h)
-    if len(clusters := _xy_clusters(points[points[:, 2] < rail_cut], cell=0.04, min_points=6)) < 2:
-        return None
-    rail_pts = points[points[:, 2] >= rail_cut]
-    rr = (_fit_rect_2d(rail_pts[:, :2]) if len(rail_pts) >= 8 else rect) or rect
-    rail_z0 = min(rail_cut, z1 - 0.025)
-    solids = [_rect_box("track", rr.cx, rr.cy, rr.sx, _clamp(rr.sy, 0.03, 0.12), rail_z0, z1, yaw=rr.yaw, source=top_src if len(rail_pts) >= 6 else "prior")]
-    for cl in clusters[: MAX_SOLIDS - 1]:
-        hz0, hz1 = _z_bounds(cl); hz1 = min(max(hz1, rail_z0), z1)
-        solids.append(_fit_any_shade(cl, hz0 if hz1 - hz0 >= 0.02 else hz1 - 0.06, hz1, role="head"))
-    return solids[:MAX_SOLIDS]
-
-def fit_ceiling_lamp(points: np.ndarray, ceiling_z: float | None = None) -> list[Solid] | None:
-    if (pts := _clean_points(points, min_points=12)) is None or max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) > 3.5:
-        return None
-    if (track := _fit_track_system(pts, ceiling_z)) is not None:
-        return track
+def _fit_single_ceiling_candidates(pts: np.ndarray, ceiling_z: float | None) -> tuple[list[Solid], list[Solid] | None]:
     z0, z1 = _z_bounds(pts); z1, _ = _ceiling_top(z1, ceiling_z); z0 = z1 - 0.03 if z1 - z0 < 0.02 else z0
     if z1 - z0 >= 0.035:
-        shade = _fit_any_shade(pts, z0, z1, role="diffuser")
+        shade = _fit_any_shade(pts, z0, z1, role="diffuser", max_ell_aspect=1.6)
         if shade.kind != "cylinder":
-            if shade.kind == "box": shade.role = "panel"
-            return [shade]
+            if shade.kind in ("cone", "dome", "ellipsoid") and not _has_sector_coverage(pts, shade.cx, shade.cy, 0.60):
+                if (rect := _fit_rect_2d(pts[:, :2])) is not None:
+                    return [_elongated_or_box("panel", _boundary_points_2d(pts[:, :2]), _clamp_rect_to_pts(rect, pts[:, :2]), z0, z1)], None
+            if shade.kind == "box":
+                shade.role = "panel"
+            return [shade], None
         cx, cy, rx, ry, yaw = shade.cx, shade.cy, shade.radius, shade.radius, 0.0
     else:
-        shape, geom = _classify_xy_2d(pts[:, :2])
+        shape, geom = _classify_xy_2d(pts[:, :2], max_ell_aspect=1.6)
         if shape == "rect":
-            assert isinstance(geom, _RectFit); return [_rbox("panel", geom, z0, z1)]
+            assert isinstance(geom, _RectFit); return [_elongated_or_box("panel", _boundary_points_2d(pts[:, :2]), geom, z0, z1)], None
         cx, cy, rx, ry, yaw = (geom.cx, geom.cy, 0.5 * geom.sx, 0.5 * geom.sy, geom.yaw) if isinstance(geom, _RectFit) else (*geom[:2], geom[2], geom[2], 0.0)
     d_all, r_max = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy), max(rx, ry)
+    r_lim = _max_circle_radius(pts, cx, cy)
+    if not _has_sector_coverage(pts, cx, cy, 0.60) or r_max > r_lim:
+        if (rect := _fit_rect_2d(pts[:, :2])) is not None:
+            return [_elongated_or_box("panel", _boundary_points_2d(pts[:, :2]), _clamp_rect_to_pts(rect, pts[:, :2]), z0, z1)], None
     in_z, out_z = pts[d_all <= 0.45 * r_max, 2], pts[d_all >= 0.70 * r_max, 2]
-    if (h := z1 - z0) >= 0.035 and len(in_z) >= 4 and len(out_z) >= 4 and float(np.median(out_z)) - float(np.median(in_z)) >= 0.012:
-        return _disc_and_dome(cx, cy, rx, ry, z0, z1, z1 - _clamp(0.35 * h, 0.015, 0.035), rx * 0.92, ry * 0.92, "diffuser", yaw=yaw)
-    return [dome("diffuser", cx, cy, rx, ry, z0, z1, yaw=yaw, up=False) if abs(rx - ry) > 0.20 * r_max else cylinder("base", cx, cy, r_max, z0, z1)]
+    aspect = r_max / max(min(rx, ry), 1e-6)
+    base_single = [_rect_box("panel", cx, cy, 2.0 * rx, 2.0 * ry, z0, z1, yaw=yaw)] if aspect > 1.6 else ([dome("diffuser", cx, cy, rx, ry, z0, z1, yaw=yaw, up=False)] if abs(rx - ry) > 0.20 * r_max else [cylinder("base", cx, cy, min(r_max, max(r_lim, 0.01)), z0, z1)])
+    disc_dome = None
+    if aspect <= 1.6 and (h := z1 - z0) >= 0.035 and len(in_z) >= 4 and len(out_z) >= 4 and float(np.median(out_z)) - float(np.median(in_z)) >= 0.012:
+        r_d = min(rx, max(r_lim, 0.01))
+        disc_dome = _disc_and_dome(cx, cy, r_d, min(ry, max(r_lim, 0.01)), z0, z1, z1 - _clamp(0.35 * h, 0.015, 0.035), r_d * 0.92, min(ry, max(r_lim, 0.01)) * 0.92, "diffuser", yaw=yaw)
+    return base_single, disc_dome
+
+def _select_light_model(pts: np.ndarray, single: list[Solid] | None, composites: list[list[Solid] | None]) -> list[Solid] | None:
+    def _clean(solids: list[Solid] | None) -> list[Solid] | None:
+        if not solids:
+            return None
+        kept = [s for s in solids if s.z1 > s.z0 + 1e-4][:MAX_SOLIDS]
+        if not kept or any(s.kind in ("ellipsoid", "dome") and max(s.rx, s.ry) / max(min(s.rx, s.ry), 1e-6) > 1.6 for s in kept):
+            return None
+        if any(s.source == "measured" and _solid_xy_overhang(pts, s) > 0.04 for s in kept):
+            return None
+        return kept
+
+    s_cand = _clean(single)
+    s_met = _evaluate_light(pts, s_cand) if s_cand else None
+    cleaned = [(cs, cm) for c in composites if (cs := _clean(c)) and (cm := _evaluate_light(pts, cs)) is not None]
+
+    ring_comps = [(cs, cm) for cs, cm in cleaned if any(s.role == "ring" for s in cs)]
+    if ring_comps and (s_cand is None or all(s.role in ("base", "diffuser", "shade", "panel", "body") for s in s_cand)):
+        return ring_comps[0][0]
+
+    track_comps = [(cs, cm) for cs, cm in cleaned if any(s.role == "track" for s in cs) and cm.coverage >= 0.65]
+    if track_comps:
+        return max(track_comps, key=lambda item: item[1].coverage)[0]
+
+    best_comp: tuple[list[Solid], FitMetrics] | None = None
+    for c_solids, c_met in cleaned:
+        if best_comp is None or c_met.coverage >= best_comp[1].coverage + 0.05 or (
+            abs(c_met.coverage - best_comp[1].coverage) < 0.05
+            and (len(c_solids) < len(best_comp[0]) or (len(c_solids) == len(best_comp[0]) and c_met.mean_m < best_comp[1].mean_m))
+        ):
+            best_comp = (c_solids, c_met)
+    if best_comp is None:
+        return s_cand
+    if s_cand is None or s_met is None:
+        return best_comp[0]
+    c_solids, c_met = best_comp
+    if c_met.coverage >= s_met.coverage + 0.05:
+        return c_solids
+    if s_met.coverage >= c_met.coverage + 0.05:
+        return s_cand
+    return c_solids if s_met.mean_m > max(1.6 * c_met.mean_m, c_met.mean_m + 0.006) else s_cand
+
+def _fit_ceiling_or_pendant(points: np.ndarray, ceiling_z: float | None, mode: str) -> list[Solid] | None:
+    if (pts := _clean_points(points, min_points=10)) is None:
+        return _raw_small_spotlight(points, ceiling_z) if mode != "pendant" else None
+    if max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) > 3.5:
+        return None
+    composites = fit_light_groups(pts, ceiling_z, _GROUP_OPS)
+    is_pendant = mode == "pendant" or (
+        mode == "fixture"
+        and ceiling_z is not None
+        and float(ceiling_z) - _ceiling_top(_z_bounds(pts)[1], ceiling_z)[0] > 0.15
+    )
+    if is_pendant:
+        single = _fit_single_pendant(pts, ceiling_z)
+    else:
+        single, disc_dome = _fit_single_ceiling_candidates(pts, ceiling_z)
+        if disc_dome is not None:
+            composites.append(disc_dome)
+    chosen = _select_light_model(pts, single, composites)
+    return _standard_spotlight(pts, ceiling_z) if mode != "pendant" and _is_imprecise_small(pts, chosen) else chosen
+
+def fit_pendant_light(points: np.ndarray, ceiling_z: float | None = None) -> list[Solid] | None:
+    return _fit_ceiling_or_pendant(points, ceiling_z, "pendant")
+
+def fit_ceiling_lamp(points: np.ndarray, ceiling_z: float | None = None) -> list[Solid] | None:
+    return _fit_ceiling_or_pendant(points, ceiling_z, "ceiling_lamp")
 
 def fit_spotlight(points: np.ndarray, ceiling_z: float | None = None) -> list[Solid] | None:
-    if (pts := _clean_points(points, min_points=10)) is None or not (0.025 <= max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) <= 0.60):
-        return None
+    if (pts := _clean_points(points, min_points=10)) is None: return _raw_small_spotlight(points, ceiling_z)
+    if not (0.025 <= (span := max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])))) <= 0.60): return None
     z0, z1 = _z_bounds(pts); z1, _ = _ceiling_top(z1, ceiling_z, snap_gap=0.06)
     if (drop := z1 - z0) < 0.015: z0, drop = z1 - 0.025, 0.025
+    solids: list[Solid] | None = None
     if drop <= 0.055:
-        shape, geom = _classify_xy_2d(pts[:, :2])
+        shape, geom = _classify_xy_2d(pts[:, :2], max_ell_aspect=1.6)
         if shape == "rect":
             assert isinstance(geom, _RectFit); b = _clamp(0.18 * min(geom.sx, geom.sy), 0.01, 0.03)
-            return [extrusion("trim", _frame_poly(geom.cx, geom.cy, geom.sx, geom.sy, geom.yaw, b), z1 - 0.015, z1),
-                    _rect_box("body", geom.cx, geom.cy, max(geom.sx - 2 * b, 0.02), max(geom.sy - 2 * b, 0.02), z0, z1, yaw=geom.yaw)]
-        cx, cy, r_raw = (geom.cx, geom.cy, 0.5 * max(geom.sx, geom.sy)) if isinstance(geom, _RectFit) else geom
-        r_out = _clamp(r_raw, 0.025, 0.22); r_in = _clamp(0.72 * r_out, 0.018, 0.85 * r_out)
-        return [extrusion("trim", _ring_poly(cx, cy, r_out, r_in), z1 - _clamp(0.35 * drop, 0.010, 0.022), z1), cylinder("body", cx, cy, r_in, z0, z1)]
-    body = _fit_any_shade(pts, z0, z1, role="body")
-    if body.kind == "box": return [body]
-    top_pts, low_pts = pts[pts[:, 2] >= z1 - 0.025], pts[pts[:, 2] < z1 - 0.025]
-    if len(top_pts) >= 5 and len(low_pts) >= 6:
-        r_top = float(np.percentile(np.hypot(top_pts[:, 0] - body.cx, top_pts[:, 1] - body.cy), 88))
-        r_low = float(np.median(np.hypot(low_pts[:, 0] - body.cx, low_pts[:, 1] - body.cy)))
-        if r_top > 1.25 * r_low and 0.025 <= r_top <= 0.22:
-            r_in = _clamp(r_low, 0.018, 0.85 * r_top)
-            return [extrusion("trim", _ring_poly(body.cx, body.cy, r_top, r_in), z1 - _clamp(0.35 * drop, 0.010, 0.022), z1), cylinder("body", body.cx, body.cy, r_in, z0, z1)]
-    return [body]
+            solids = [extrusion("trim", _frame_poly(geom.cx, geom.cy, geom.sx, geom.sy, geom.yaw, b), z1 - 0.015, z1), _rect_box("body", geom.cx, geom.cy, max(geom.sx - 2 * b, 0.02), max(geom.sy - 2 * b, 0.02), z0, z1, yaw=geom.yaw)]
+        else:
+            cx, cy, r_raw = (geom.cx, geom.cy, 0.5 * max(geom.sx, geom.sy)) if isinstance(geom, _RectFit) else geom
+            r_lim = _max_circle_radius(pts, cx, cy)
+            r_out = _clamp(r_raw, 0.025, min(0.22, max(r_lim, 0.025))); r_in = _clamp(0.72 * r_out, 0.018, 0.85 * r_out)
+            solids = [extrusion("trim", _ring_poly(cx, cy, r_out, r_in), z1 - _clamp(0.35 * drop, 0.010, 0.022), z1), cylinder("body", cx, cy, r_in, z0, z1)]
+    else:
+        body = _fit_any_shade(pts, z0, z1, role="body", max_ell_aspect=1.6)
+        if body.kind != "box" and len(top_pts := pts[pts[:, 2] >= z1 - 0.025]) >= 5 and len(low_pts := pts[pts[:, 2] < z1 - 0.025]) >= 6:
+            r_top = min(float(np.percentile(np.hypot(top_pts[:, 0] - body.cx, top_pts[:, 1] - body.cy), 88)), _max_circle_radius(pts, body.cx, body.cy))
+            r_low = float(np.median(np.hypot(low_pts[:, 0] - body.cx, low_pts[:, 1] - body.cy)))
+            if r_top > 1.25 * r_low and 0.025 <= r_top <= 0.22:
+                r_in = _clamp(r_low, 0.018, 0.85 * r_top)
+                solids = [extrusion("trim", _ring_poly(body.cx, body.cy, r_top, r_in), z1 - _clamp(0.35 * drop, 0.010, 0.022), z1), cylinder("body", body.cx, body.cy, r_in, z0, z1)]
+        solids = solids or [body]
+    if any(s.source == "measured" and _solid_xy_overhang(pts, s) > 0.04 for s in solids):
+        return _standard_spotlight(pts, ceiling_z) if span < 0.25 else ([_rbox("body", _clamp_rect_to_pts(r, pts[:, :2]), z0, z1)] if (r := _fit_rect_2d(pts[:, :2])) is not None else solids)
+    return _standard_spotlight(pts, ceiling_z) if span < 0.25 and _is_imprecise_small(pts, solids) else solids
 
 def fit_floor_lamp(points: np.ndarray) -> list[Solid] | None:
     if (pts := _clean_points(points, min_points=15)) is None or not (0.65 <= (height := (z1 := (zb := _z_bounds(pts, snap_floor=True))[1]) - (z0 := zb[0])) <= 2.80):
@@ -508,7 +943,7 @@ def fit_floor_lamp(points: np.ndarray) -> list[Solid] | None:
     if len(shade_pts := pts[pts[:, 2] >= z_s0]) < 8:
         shade_pts = pts[pts[:, 2] >= z1 - 0.35]; z_s0 = float(shade_pts[:, 2].min())
     shade_pts, z_s0 = _trim_pole_stub(pts, shade_pts, z_s0)
-    shade = _fit_any_shade(shade_pts, z_s0, z1)
+    shade = _fit_any_shade(shade_pts, z_s0, z1, max_ell_aspect=1.6)
     scx, scy, sb = shade.cx, shade.cy, shade.outline().bounds
     if len(base_pts := pts[pts[:, 2] <= 0.18]) >= 8:
         bz0, bz1 = _z_bounds(base_pts, snap_floor=True)
@@ -537,8 +972,8 @@ def fit_table_lamp(points: np.ndarray) -> list[Solid] | None:
             solids: list[Solid] = [cylinder("base", cx, cy, r_low, z0, z0 + base_h)]
             if z_split > z0 + base_h + 0.02:
                 solids.append(_vertical_cyl("stem", low_pts[low_pts[:, 2] > z0 + base_h], z0 + base_h, z_split, cx, cy, 0.35 * r_low, 0.012, r_low, min_pts=3, fix_xy=True))
-            return [*solids, _fit_any_shade(high_pts, z_split, z1)]
-    return [_fit_any_shade(pts, z0, z1)]
+            return [*solids, _fit_any_shade(high_pts, z_split, z1, max_ell_aspect=1.6)]
+    return [_fit_any_shade(pts, z0, z1, max_ell_aspect=1.6)]
 
 def fit_wall_lamp(points: np.ndarray, facing_deg: float | None = None) -> list[Solid] | None:
     if (pts := _clean_points(points, min_points=10)) is None or not (0.03 <= (z1 := (zb := _z_bounds(pts))[1]) - (z0 := zb[0]) <= 1.50) or max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) > 1.20:
@@ -548,8 +983,8 @@ def fit_wall_lamp(points: np.ndarray, facing_deg: float | None = None) -> list[S
         wall_pts, shade_pts = pts[along >= b_max - 0.04], pts[along < b_max - 0.03]
         if len(wall_pts) >= 5 and len(shade_pts) >= 6:
             wz0, wz1 = _z_bounds(wall_pts); sz0, sz1 = _z_bounds(shade_pts)
-            return [*([_rbox("bracket", wr, wz0, max(wz1, wz0 + 0.02))] if (wr := _fit_rect_2d(wall_pts[:, :2])) is not None else []), _fit_any_shade(shade_pts, sz0, max(sz1, sz0 + 0.02))]
-    return [_fit_any_shade(pts, z0, max(z1, z0 + 0.02))]
+            return [*([_rbox("bracket", wr, wz0, max(wz1, wz0 + 0.02))] if (wr := _fit_rect_2d(wall_pts[:, :2])) is not None else []), _fit_any_shade(shade_pts, sz0, max(sz1, sz0 + 0.02), max_ell_aspect=1.6)]
+    return [_fit_any_shade(pts, z0, max(z1, z0 + 0.02), max_ell_aspect=1.6)]
 
 def _fit_detector_or_sprinkler(points: np.ndarray, ceiling_z: float | None, max_r: float, def_r: float) -> list[Solid] | None:
     if (pts := _clean_points(points, min_points=10)) is None or not (0.015 <= max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) <= 2.4 * max_r):
@@ -580,7 +1015,7 @@ def fit_ventilation_grille(points: np.ndarray, ceiling_z: float | None = None, f
     vecs = np.linalg.eigh((pts - pts.mean(axis=0)).T @ (pts - pts.mean(axis=0)) / max(len(pts), 1))[1]
     if abs(float(vecs[2, 0])) >= 0.65 or (ceiling_z is not None and abs(float(ceiling_z) - z1) <= 0.15 and z1 - z0 <= 0.18):
         z1, _ = _ceiling_top(z1, ceiling_z, snap_gap=0.08); z0 = z1 - 0.025 if z1 - z0 < 0.015 else z0
-        shape, geom = _classify_xy_2d(pts[:, :2])
+        shape, geom = _classify_xy_2d(pts[:, :2], min_sector_frac=0.0)
         if shape == "circle":
             cx, cy, r = geom if isinstance(geom, tuple) else (geom.cx, geom.cy, 0.5 * max(geom.sx, geom.sy))
             r_out = _clamp(r, 0.05, 0.70)
@@ -624,7 +1059,11 @@ def fit_projector(points: np.ndarray, ceiling_z: float | None = None, facing_deg
     return solids[:MAX_SOLIDS]
 
 def fit_television(points: np.ndarray, facing_deg: float | None = None) -> list[Solid] | None:
-    if (pts := _clean_points(points, min_points=12)) is None or not (0.14 <= (z1 := (zb := _z_bounds(pts))[1]) - (z0 := zb[0]) <= 2.40) or (fitted := _fit_panel_box(pts, z0, z1, facing_deg, role="screen", min_w=0.25)) is None:
+    if (pts := _clean_points(points, min_points=12)) is None:
+        return None
+    plane_pts = _robust_screen_plane(pts, facing_deg)[3]
+    z0, z1 = _z_bounds(plane_pts)
+    if not (0.14 <= z1 - z0 <= 2.40) or (fitted := _fit_panel_box(plane_pts, z0, z1, facing_deg, role="screen", min_w=0.25)) is None:
         return None
     panel, cx, cy, width, thick, _ = fitted
     return [panel, *_panel_frame(cx, cy, width, thick + 0.006, z0, z1, panel.yaw, _clamp(0.022 * min(width, z1 - z0), 0.010, 0.028), source="prior")]
@@ -632,15 +1071,24 @@ def fit_television(points: np.ndarray, facing_deg: float | None = None) -> list[
 def fit_monitor(points: np.ndarray, facing_deg: float | None = None) -> list[Solid] | None:
     if (pts := _clean_points(points, min_points=12)) is None or not (0.14 <= (z1 := (zb := _z_bounds(pts))[1]) - (z0 := zb[0]) <= 1.50):
         return None
-    z_p0 = _panel_split_height(pts, z0, z1, facing_deg)
-    panel_pts, z_p0 = (cand, z_p0) if len(cand := pts[pts[:, 2] >= z_p0 - 0.01]) >= 8 else (pts, z0)
-    if (fitted := _fit_panel_box(panel_pts, z_p0, z1, facing_deg, role="screen", min_w=0.20)) is None:
+    u, normal, _, plane_pts = _robust_screen_plane(pts, facing_deg)
+    pz0, pz1 = _z_bounds(plane_pts)
+    z_p0 = _panel_split_height(plane_pts, pz0, pz1, facing_deg, u_xy=u)
+    panel_pts, z_p0 = (cand, z_p0) if len(cand := plane_pts[plane_pts[:, 2] >= z_p0 - 0.01]) >= 8 else (plane_pts, pz0)
+    if (fitted := _fit_panel_box(panel_pts, z_p0, pz1, facing_deg, role="screen", min_w=0.20)) is None:
         return None
-    panel, cx, cy, width, thick, normal = fitted; below = pts[pts[:, 2] < z_p0]
+    panel, cx, cy, width, thick, normal = fitted
+    u_mid, n_mid = float(cx * u[0] + cy * u[1]), float(cx * normal[0] + cy * normal[1])
+    below_all = pts[pts[:, 2] < z_p0]
+    if len(below_all):
+        u_b, n_b = below_all[:, :2] @ u - u_mid, below_all[:, :2] @ normal - n_mid
+        below = below_all[(np.abs(u_b) <= 0.40 * width) & (n_b >= -0.22) & (n_b <= 0.16)]
+    else:
+        below = np.empty((0, 3))
     foot_pts, stand_pts = (below[below[:, 2] <= z0 + 0.05], below[below[:, 2] > z0 + 0.05]) if len(below) else (np.empty((0, 3)), np.empty((0, 3)))
     if len(foot_pts) >= 5:
         fz0, fz1 = _z_bounds(foot_pts); fz1 = _clamp(fz1, fz0 + 0.012, fz0 + 0.04)
-        base = _rect_box("base", fr.cx, fr.cy, _clamp(fr.sx, 0.12, 0.70 * width + 0.10), _clamp(fr.sy, 0.10, 0.35), fz0, fz1, yaw=fr.yaw) if (fr := _fit_rect_2d(foot_pts[:, :2])) else _rect_box("base", cx, cy, _clamp(0.45 * width, 0.15, 0.40), 0.18, fz0, fz1, yaw=panel.yaw)
+        base = _rect_box("base", fr.cx, fr.cy, _clamp(fr.sx, 0.12, 0.70 * width + 0.05), _clamp(fr.sy, 0.10, 0.28), fz0, fz1, yaw=fr.yaw) if (fr := _fit_rect_2d(foot_pts[:, :2])) else _rect_box("base", cx, cy, _clamp(0.45 * width, 0.15, 0.40), 0.18, fz0, fz1, yaw=panel.yaw)
     else:
         bz0 = max(0.0, z_p0 - (0.10 if z_p0 > 0.25 else 0.08))
         base = _rect_box("base", cx - float(normal[0]) * 0.02, cy - float(normal[1]) * 0.02, _clamp(0.45 * width, 0.15, 0.40), 0.18, bz0, bz0 + 0.02, yaw=panel.yaw, source="prior")
@@ -655,13 +1103,13 @@ def fit_laptop(points: np.ndarray, facing_deg: float | None = None) -> list[Soli
     base_pts, lid_pts = pts[pts[:, 2] <= z0 + 0.04], pts[pts[:, 2] > z0 + 0.035]
     if len(base_pts) >= 6 and (b_rect := _fit_rect_2d(base_pts[:, :2])) is not None:
         bz0, bz1 = _z_bounds(base_pts); bz1 = _clamp(bz1, bz0 + 0.012, bz0 + 0.032); base = _rbox("base", b_rect, bz0, bz1)
-        if len(lid_pts) >= 6 and (fitted := _fit_panel_box(lid_pts, bz1, z1, facing_deg, role="screen", min_w=0.18)) is not None:
+        if len(lid_pts) >= 6 and (fitted := _fit_panel_box(lid_pts, bz1, z1, facing_deg, role="screen", min_w=0.18, min_t=0.015, max_t=0.08)) is not None:
             return [base, fitted[0]]
         n_cand = np.array([-math.sin(b_rect.yaw), math.cos(b_rect.yaw)])
         n_cand = -n_cand if float(np.dot(n_cand, _facing_vectors(facing_deg)[1])) < 0 else n_cand
         lid_h = max(z1 - bz1, _clamp(0.65 * b_rect.sx, 0.15, 0.30))
         return [base, _rect_box("screen", b_rect.cx + float(n_cand[0]) * (0.5 * b_rect.sy - 0.01), b_rect.cy + float(n_cand[1]) * (0.5 * b_rect.sy - 0.01), b_rect.sx, 0.016, bz1, bz1 + lid_h, yaw=b_rect.yaw, source="measured" if z1 > bz1 + 0.05 else "prior")]
-    if len(lid_pts) >= 8 and (fitted := _fit_panel_box(lid_pts, z0 + 0.02, z1, facing_deg, role="screen", min_w=0.18)) is not None:
+    if len(lid_pts) >= 8 and (fitted := _fit_panel_box(lid_pts, z0 + 0.02, z1, facing_deg, role="screen", min_w=0.18, min_t=0.015, max_t=0.08)) is not None:
         lid, cx, cy, width, _, normal = fitted; depth = _clamp(0.68 * width, 0.16, 0.34)
         return [_rect_box("base", cx + float(normal[0]) * (0.5 * depth), cy + float(normal[1]) * (0.5 * depth), width, depth, z0, z0 + 0.02, yaw=lid.yaw, source="prior"), lid]
     return None
@@ -669,10 +1117,14 @@ def fit_laptop(points: np.ndarray, facing_deg: float | None = None) -> list[Soli
 def fit_display(points: np.ndarray, facing_deg: float | None = None) -> list[Solid] | None:
     if (pts := _clean_points(points, min_points=10)) is None:
         return None
-    z0, z1 = _z_bounds(pts); low = pts[pts[:, 2] <= z0 + 0.045]
-    if z1 - z0 <= 0.50 and max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))) <= 0.65 and len(low) >= max(6, int(0.25 * len(pts))) and (lr := _fit_rect_2d(low[:, :2])) is not None and lr.sy >= 0.13:
+    u, _, _, plane_pts = _robust_screen_plane(pts, facing_deg)
+    z0, z1 = _z_bounds(pts); pz0, pz1 = _z_bounds(plane_pts)
+    z_p0 = _panel_split_height(plane_pts, pz0, pz1, facing_deg, u_xy=u)
+    p_width = float(np.percentile(plane_pts[:, :2] @ u, 99.5) - np.percentile(plane_pts[:, :2] @ u, 0.5))
+    low = pts[pts[:, 2] <= z0 + 0.045]
+    if z1 - z0 <= 0.45 and p_width <= 0.50 and z_p0 <= z0 + 0.045 and len(low) >= max(6, int(0.25 * len(pts))) and (lr := _fit_rect_2d(low[:, :2])) is not None and 0.13 <= min(lr.sx, lr.sy) <= 0.36 and max(lr.sx, lr.sy) <= 0.50:
         return fit_laptop(pts, facing_deg)
-    return fit_monitor(pts, facing_deg) if z1 - z0 <= 1.25 and _panel_split_height(pts, z0, z1, facing_deg) > z0 + 0.05 else fit_television(pts, facing_deg)
+    return fit_monitor(pts, facing_deg) if pz1 - z0 <= 1.25 and z_p0 > z0 + 0.04 else fit_television(pts, facing_deg)
 
 def _kmeans_ellipsoids(crown_pts: np.ndarray, max_k: int = 5) -> list[Solid]:
     def _to_ell(sub: np.ndarray) -> Solid:
@@ -750,10 +1202,7 @@ def fit_carton(points: np.ndarray) -> list[Solid] | None:
     return [_rbox("body", rect_all, z0, z1)]
 
 def fit_ceiling_fixture(points: np.ndarray, ceiling_z: float | None = None) -> list[Solid] | None:
-    if (pts := _clean_points(points, min_points=10)) is None:
-        return None
-    z1, _ = _ceiling_top(_z_bounds(pts)[1], ceiling_z)
-    return fit_pendant_light(pts, ceiling_z) if ceiling_z is not None and float(ceiling_z) - z1 > 0.15 else fit_ceiling_lamp(pts, ceiling_z)
+    return _fit_ceiling_or_pendant(points, ceiling_z, "fixture")
 
 
 _REGISTRY: tuple[tuple[FixtureFitter, tuple[str, ...], bool, bool], ...] = (

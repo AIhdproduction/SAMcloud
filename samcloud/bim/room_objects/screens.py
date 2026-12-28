@@ -17,6 +17,11 @@ import numpy as np
 from scipy import ndimage
 from shapely.geometry import LineString, Point, Polygon
 
+from samcloud.bim.furniture_recon.geometry import (
+    ItemFrame, Mesh as GeomMesh, Solid, frame_for_footprint, projected_outline,
+)
+from samcloud.bim.furniture_recon.metrics import evaluate, model_acceptable
+from samcloud.bim.object_models.fixtures import fit_fixture
 from samcloud.bim.room_objects.evidence import APPLIANCE, CLUTTER, FURNITURE, SCREEN_LABELS, RoomEvidence
 from samcloud.bim.room_objects.geometry import (
     Mesh, box_mesh, fit_plane, hull_of, join_meshes, line_direction, nearest_line, panel_axes, reflection_of, upright_plane,
@@ -41,10 +46,12 @@ class Screen:
     thickness: float
     mounting: str  # wall | resting | standing
     tilt_deg: float
-    mesh: Mesh
+    mesh: Mesh | None
     footprint: Polygon
     points: int
     has_stand: bool
+    solids: list[Solid] | None = None
+    frame: ItemFrame | None = None
 
     @property
     def facing_deg(self) -> float:
@@ -184,17 +191,37 @@ def _panel_rows(
     count = max(int(math.ceil((height[1] - height[0]) / step)), 1)
     row = np.minimum(((up - height[0]) / step).astype(int), count - 1)
     wide = np.zeros(count, dtype=bool)
+    measured = np.zeros(count, dtype=bool)
     for index in range(count):
         # two neighbouring lines together, sparse points never cover a single one
         values = along[np.abs(row - index) <= 1]
         if len(values) >= 4:
+            measured[index] = True
             first, last = np.percentile(values, [3, 97])
             wide[index] = last - first >= share * (width[1] - width[0])
-    found = np.flatnonzero(wide)
-    if not len(found) or (found[-1] - found[0] + 1) * step < max(0.14, 0.6 * (height[1] - height[0])):
-        return height  # a foot is the smaller part: otherwise the lines are just sparsely measured
-    low = height[0] if found[0] == 0 else height[0] + (found[0] + 1) * step
-    high = height[1] if found[-1] == count - 1 else height[0] + found[-1] * step
+    runs: list[tuple[int, int]] = []
+    idx = 0
+    while idx < count:
+        if not wide[idx]:
+            idx += 1
+            continue
+        start = end = idx
+        while end + 1 < count:
+            if wide[end + 1]:
+                end += 1
+            elif not measured[end + 1] and end + 2 < count and wide[end + 2]:
+                end += 2
+            else:
+                break
+        runs.append((start, end))
+        idx = end + 1
+    if not runs:
+        return height
+    best_start, best_end = max(runs, key=lambda r: (r[1] - r[0], r[1]))
+    if (best_end - best_start + 1) * step < 0.14:
+        return height
+    low = height[0] if best_start == 0 else height[0] + (best_start + 1) * step
+    high = height[1] if best_end == count - 1 else height[0] + best_end * step
     return float(low), float(high)
 
 
@@ -515,12 +542,75 @@ def _panel_screen(
         else:
             monitor = float(np.mean(np.isin(evidence.fine[member], evidence.term_ids(("monitor",)))))
         semantic = "monitor" if monitor >= settings.monitor_term_share else "screen"
+    frame = frame_for_footprint(footprint, 1.0, 0.0)
+    pts_idx = _screen_points(evidence, member, front, u, v, normal, width, height, base, surface, flat_normal, stand is not None)
+    pts_item = frame.to_item(evidence.xyz[pts_idx])
+    fp_item = frame.polygon_to_item(footprint)
+    facing_deg = math.degrees(math.atan2(float(normal[1]), float(normal[0]))) % 360.0
+    item_facing = (facing_deg - math.degrees(frame.angle)) % 360.0
+    solids = fit_fixture(pts_item, fp_item, semantic, DISPLAY_NAMES[semantic], facing_deg=item_facing)
+    if solids is not None:
+        rel_eval = evidence.xyz[pts_idx] - front
+        eval_mask = (np.abs(rel_eval @ normal) <= 0.06) & ((rel_eval @ v) >= -0.5 * height)
+        pts_eval = pts_item[eval_mask] if int(eval_mask.sum()) >= 6 else pts_item
+        eval_m = evaluate(pts_eval, solids, None)
+        flat_single = (
+            eval_m is not None
+            and sum(1 for s in solids if s.role == "screen") == 1
+            and float(np.ptp(rel_eval @ normal)) < 0.13
+            and eval_m.mean_m <= 0.10
+        )
+        if eval_m is None or (
+            eval_m.coverage < 0.60
+            and not flat_single
+            and not model_acceptable(pts_eval, solids, GeomMesh(frame.to_item(mesh[0]), mesh[1]))
+        ):
+            solids = None
+    mesh_out: Mesh | None = mesh
+    frame_out: ItemFrame | None = None
+    if solids is not None:
+        proj = projected_outline(solids, None)
+        if proj is not None and proj.area > 1e-4:
+            fp_world = Polygon(frame.xy_to_local(np.asarray(proj.exterior.coords, dtype=float)[:-1]))
+            if fp_world.is_valid and fp_world.area > 1e-4:
+                footprint = fp_world
+        mesh_out = None
+        frame_out = frame
     return Screen(
         semantic=semantic, instance_id=_dominant_instance(evidence, member), centre=front, u=u, v=v,
         normal=normal, width=width, height=height, thickness=thickness, mounting=mounting,
-        tilt_deg=math.degrees(math.asin(max(-1.0, min(1.0, float(normal[2]))))), mesh=mesh, footprint=footprint,
-        points=len(member), has_stand=stand is not None,
+        tilt_deg=math.degrees(math.asin(max(-1.0, min(1.0, float(normal[2]))))), mesh=mesh_out, footprint=footprint,
+        points=len(member), has_stand=stand is not None, solids=solids, frame=frame_out,
     ), None
+
+
+def _screen_points(
+    evidence: RoomEvidence, member: np.ndarray, front: np.ndarray, u: np.ndarray, v: np.ndarray, normal: np.ndarray,
+    width: float, height: float, base: np.ndarray, surface: float | None, flat_normal: np.ndarray, has_stand: bool,
+) -> np.ndarray:
+    """Measured points on the panel (including dark bezels) and its stand, if present."""
+    reach = np.abs(u) * (0.5 * width + 0.04) + np.abs(v) * (0.5 * height + 0.04) + 0.08
+    low = front - reach
+    high = front + reach
+    if has_stand and surface is not None:
+        low = np.minimum(low, base - np.asarray((0.20, 0.20, max(base[2] - surface - 0.015, 0.0))))
+    near = evidence.in_box(low, high, classes=(FURNITURE, CLUTTER))
+    if not len(near):
+        return member
+    rel = evidence.xyz[near] - front
+    on_panel = (
+        (evidence.cls[near] == FURNITURE) & (np.abs(rel @ u) <= 0.5 * width + 0.02)
+        & (np.abs(rel @ v) <= 0.5 * height + 0.02) & (np.abs(rel @ normal) <= 0.05)
+    )
+    selected = [member, near[on_panel]]
+    if has_stand and surface is not None:
+        rel_b = evidence.xyz[near] - base
+        on_stand = (
+            (np.abs(rel_b @ u) <= 0.16) & ((rel_b @ flat_normal) >= -0.16) & ((rel_b @ flat_normal) <= 0.03)
+            & (evidence.xyz[near, 2] >= surface + 0.01) & (evidence.xyz[near, 2] <= base[2])
+        )
+        selected.append(near[on_stand])
+    return np.unique(np.concatenate(selected))
 
 
 def _through_wall(front: np.ndarray, u: np.ndarray, width: float, walls: list[LineString], tolerance: float) -> bool:

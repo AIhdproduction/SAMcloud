@@ -51,3 +51,19 @@ def evaluate(points: np.ndarray, solids: list[Solid], mesh: Mesh | None, coverag
     except Exception as exc:  # noqa: BLE001 - metrics are advisory: None means "no metrics", callers handle it
         logger.warning("furniture fit: metrics failed (%s); item kept without metrics", exc)
         return None
+
+
+def model_acceptable(
+    points: np.ndarray, solids: list[Solid], mesh: Mesh | None, *,
+    coverage_distance: float = 0.03, max_coverage_drop: float = 0.15, max_mean_factor: float = 1.5,
+) -> bool:
+    """True when ``solids`` fit ``points`` at least nearly as well as ``mesh`` (or no mesh baseline exists)."""
+    new_m = evaluate(points, solids, None, coverage_distance)
+    if new_m is None:
+        return False
+    old_m = evaluate(points, [], mesh, coverage_distance) if mesh is not None else None
+    if old_m is None:
+        return True
+    if new_m.coverage < old_m.coverage - max_coverage_drop:
+        return False
+    return new_m.mean_m <= max(old_m.mean_m * max_mean_factor, coverage_distance)

@@ -12,7 +12,7 @@ from samcloud.bim.core.model import FurnitureElement, Scene
 from samcloud.bim.core.model.elements import OpaqueParams
 from samcloud.bim.core.model.scene import Storey
 from samcloud.bim.furniture import FurnitureMapping
-from samcloud.bim.furniture_recon.geometry import scene_solid
+from samcloud.bim.furniture_recon.geometry import projected_outline, read_solid, scene_solid
 
 CEILING_LAYER = "A-CLNG-OBJ"
 
@@ -31,12 +31,18 @@ def add_ceiling_objects(
     added = 0
     for entry in plan.ceiling_objects:
         try:
-            polygon = Polygon(np.asarray(entry["footprint"], dtype=float) / upm)
             solids = [scene_solid(part, upm) for part in entry.get("solids") or []]
             if solids:
                 z0, z1 = min(s["z_bottom"] for s in solids), max(s["z_top"] for s in solids)
                 shape = {"solids": solids}
+                model_outline = projected_outline([read_solid(part) for part in solids], None)
+                polygon = (
+                    model_outline
+                    if model_outline is not None and model_outline.is_valid and model_outline.area > 1e-4
+                    else Polygon(np.asarray(entry["footprint"], dtype=float) / upm)
+                )
             else:
+                polygon = Polygon(np.asarray(entry["footprint"], dtype=float) / upm)
                 vertices = np.asarray(entry["mesh"]["vertices"], dtype=float) / upm
                 faces = [[int(v) for v in face] for face in entry["mesh"]["faces"]]
                 z0, z1 = float(vertices[:, 2].min()), float(vertices[:, 2].max())
