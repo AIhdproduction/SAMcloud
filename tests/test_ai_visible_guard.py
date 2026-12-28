@@ -91,6 +91,53 @@ def test_an_invented_opening_in_a_closed_wall_may_go() -> None:
     assert find_element(proposal.plan, "O003") is None
 
 
+def _window_veto(plan, cloud, key):
+    from samcloud.assistant.score_guard import ScoreGuard
+
+    guard = ScoreGuard(project=Path("."), scope=LEVEL_ID, kind="indoor", domain=None, score=lambda _: None, log=lambda _: None)
+    guard._cloud = cloud
+    after = copy.deepcopy(plan)
+    after.openings = [item for item in after.openings if item.id != key]
+    return guard._hard_vetoes({key}, plan, after)
+
+
+@pytest.mark.parametrize("offset", [0, 0.08])
+def test_duplicate_window_on_the_same_or_nearly_coincident_wall(offset):
+    plan = make_plan()
+    twin = copy.deepcopy(plan.openings[1])
+    twin.id, twin.center, twin.width_m = "O003", [2.1, offset], 0.95
+    if offset:
+        plan.walls.append(_wall("W006", (0, offset), (8, offset), 0.30, "exterior"))
+        twin.host_wall_id = "W006"
+        twin.axis_angle = np.pi + 0.1
+    plan.openings.append(twin)
+    assert not _window_veto(plan, None, twin.id)
+    _proposal(plan, None).apply(EditOp("delete_opening", twin.id, {}))
+    twin.center[0] += 0.32
+    lost = twin.center[0] - 2 + 0.475 * abs(np.cos(twin.axis_angle)) - 0.6
+    assert f"{lost:.2f} m" in _window_veto(plan, None, twin.id)[twin.id]
+
+
+@pytest.mark.parametrize("case", ["hole", "empty", "wall", "glass", "light", "exterior"])
+def test_only_continuous_wall_without_window_evidence_allows_removal(case):
+    plan = make_plan()
+    window = plan.openings[1]
+    if case != "hole":
+        window.center = [6.0, 0.0]
+    if case in ("light", "exterior"):
+        window.evidence = case
+    cloud = _cloud(keep=lambda xyz: xyz[:, 1] > 1) if case == "empty" else _cloud()
+    if case == "glass":
+        cloud = _cloud(np.array([[6, 0, FLOOR_Z + 1.2]]), code=6)
+    op = EditOp("delete_opening", window.id, {})
+    assert bool(_window_veto(plan, cloud, window.id)) == (case != "wall")
+    if case == "wall":
+        _proposal(plan, cloud).apply(op)
+    else:
+        with pytest.raises(EditError):
+            _proposal(plan, cloud).apply(op)
+
+
 def test_a_proven_duplicate_may_go_once_but_the_last_one_stays() -> None:
     plan = make_plan()
     twin = copy.deepcopy(plan.furniture[0])

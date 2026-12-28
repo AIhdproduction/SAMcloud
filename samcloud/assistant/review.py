@@ -1934,6 +1934,7 @@ def _prepare_dossiers(
     report: Any,
     card: Any = None,
     session: Any = None,
+    splat_images: dict[str, list[tuple[str, bytes]]] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Build the object dossiers of the model (cached; photos only for a model that sees images) within
     min(DOSSIER_TIME_SHARE x time limit, DOSSIER_MAX_S); returns ({id: compact text}, cluster rows).  Setting
@@ -1963,6 +1964,16 @@ def _prepare_dossiers(
             adapter, photos=photos, log=log, quality=quality_findings(card)
         )
         built = builder.build_all(deadline=deadline)
+        if photos and splat_images is not None:
+            from samcloud.assistant.dossier import dossier_dir
+
+            for key, dossier in built["dossiers"].items():
+                for view in dossier.get("splats", []):
+                    try:
+                        image = (dossier_dir(project, scope, key) / view["file"]).read_bytes()
+                    except OSError:
+                        continue
+                    splat_images.setdefault(key, []).append((view["view"], image))
         if session is not None and photos:
             withheld = int(session.skipped) - skipped_before
             note = (
@@ -2804,6 +2815,7 @@ def _review(
         privacy_scope = privacy_session()
     else:
         privacy_scope = contextlib.nullcontext()
+    splat_images: dict[str, list[tuple[str, bytes]]] = {}
     with privacy_scope as privacy:
         if vision:
             report.privacy = _prepare_privacy(project, settings, realism_state, log, report)
@@ -2821,6 +2833,7 @@ def _review(
             report,
             getattr(learning, "before", None),
             session=privacy,
+            splat_images=splat_images,
         )
         lap("dossiers")
     # Automatic TRELLIS shape probes of the worst furniture (deviation QA); their evidence joins the dossier lines
@@ -3031,6 +3044,7 @@ def _review(
         tool_calls: int = MAX_TOOL_CALLS_PER_BATCH,
         label: str = "",
         session: Any = None,
+        images: list[bytes] | None = None,
     ) -> tuple[bool, Any]:
         """Run one logical turn, retrying a lost connection only after this review already got an answer.
 
@@ -3100,6 +3114,7 @@ def _review(
                     review=True,
                     extra_tools=extra_tools,
                     session=session,
+                    images=images,
                 ),
                 heartbeat,
                 stall_s,
@@ -3271,6 +3286,24 @@ def _review(
         else:
             log("visual pass: no todo items (batch order unchanged)")
 
+    splat_limit = min(budget["photos_per_batch"], profile.images_per_call, profile.images_per_turn)
+    if vision and splat_images and splat_limit:
+        # A prompt is one image call. Keep both views together where the profile permits it.
+        split = []
+        for batch in batches:
+            part, count = [], 0
+            for row in batch:
+                size = min(splat_limit, len(splat_images.get(str(row["id"]), [])))
+                if count + size > splat_limit:
+                    split.append(part)
+                    part, count = [], 0
+                part.append(row)
+                count += size
+            if part:
+                split.append(part)
+        batches[:] = split
+        max_turns = max(max_turns, 2 * len(batches) + 2)
+
     def _turn(
         live: list[dict[str, Any]], index: int, label: str
     ) -> tuple[bool, Any, str, list[dict[str, Any]]]:
@@ -3311,7 +3344,23 @@ def _review(
             for row in live
         ]
         batch_tool_calls = batch_calls(live)
-        finished, result = ask(prompt_text, selection, batch_tool_calls, label=label)
+        images = []
+        if vision and splat_images:
+            from samcloud.assistant import prompts_review
+
+            hint = prompts_review.splat_hint(_lang())
+            limit = min(splat_limit, lean_plan.photos) if lean_plan.lean else splat_limit
+            if max_prompt:
+                limit = min(limit, max(0, int((max_prompt - len(prompt_text) / 3 - 100 - len(hint) / 3) // 2000)))
+            labels = []
+            for row in live:
+                key = str(row["id"])
+                for view, image in splat_images.get(key, [])[:limit - len(images)]:
+                    labels.append(f"{key} {view}")
+                    images.append(image)
+            if images:
+                prompt_text += f"\nSplat views in order (target centred): {', '.join(labels)}\n{hint}"
+        finished, result = ask(prompt_text, selection, batch_tool_calls, label=label, images=images)
         return finished, result, prompt_text, live
 
     def _apply(

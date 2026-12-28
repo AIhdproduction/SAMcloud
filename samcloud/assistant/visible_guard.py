@@ -64,6 +64,7 @@ MOVABLE_SHARE = 0.5
 GROUND_KINDS = ("curb", "pavement", "manhole", "marking")  # flush with the ground: points there prove nothing
 KEY_GROUND = "assistant.edit.visible_ground"
 CURB_TWIN_M = 0.15  # two curbs this close are the same one
+WINDOW_COVERAGE_TOLERANCE_M = 0.05
 
 
 def _inside(polygon: Any, xy: np.ndarray) -> np.ndarray:
@@ -446,6 +447,85 @@ def _from_pipeline(element: Any) -> bool:
     return getattr(element, "evidence", None) != "assistant"
 
 
+def _glazing(item: Any) -> bool:
+    return item.kind == "window" or bool(getattr(item, "glazed", False))
+
+
+def _closed_window(plan: Any, opening: Any, cloud: Any) -> bool:
+    """Require a dense, continuous wall across the opening, with no evidence of glazing or a view outside."""
+    from samcloud.assistant.edits_review_rooms import ADD_OPENING_MAX_WALL_POINTS_M2
+    from samcloud.assistant.review_tools import _opening_fit
+
+    if cloud is None or opening.kind != "window" or opening.glazed:
+        return False
+    fit = _opening_fit(cloud, plan, opening)
+    if fit["wall_points_per_m2"] <= ADD_OPENING_MAX_WALL_POINTS_M2:
+        return False
+    volume = _indoor_volume(plan, "opening", opening)
+    points, tags = _Scan(cloud).pick(volume[0].buffer(MARGIN_M, join_style=2), *volume[1:])
+    counts = cloud.class_counts(tags)
+    if any(counts.get(name) for name in ("window", "door", "glass", "light", "sky", "outside", "exterior")):
+        return False
+    if any(word in opening.evidence.lower() for word in ("glazing", "glass", "light", "outside", "exterior", "sky")):
+        return False
+    axis = np.asarray((math.cos(opening.axis_angle), math.sin(opening.axis_angle)))
+    wall = points[(cloud.cls[tags] == 2) & _inside(volume[0].buffer(0.01), points[:, :2])]
+    return len(wall) >= MIN_POINTS and _cover(volume, wall, CELL_M, axis) >= CONTAINED
+
+
+def window_losses(before: Any, after: Any, cloud: Any, *, only: set[str] | None = None) -> dict[str, float]:
+    """Lost metres per wall plane. Project both plans onto the same axis, including nearly coincident hosts."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    remaining = {item.id: item for item in after.openings if _glazing(item)}
+    original = [item for item in before.openings if _glazing(item)]
+    if all(item == remaining.get(item.id) for item in original):
+        return {}
+    losses = {}
+    while original:
+        anchor = max(original, key=lambda item: item.width_m)
+        origin = np.asarray(anchor.center, float) / (before.units_per_metre or 1.0)
+        axis = np.asarray((math.cos(anchor.axis_angle), math.sin(anchor.axis_angle)))
+        normal = np.asarray((-axis[1], axis[0]))
+
+        def span(plan: Any, item: Any) -> Any:
+            delta = np.asarray(item.center, float) / (plan.units_per_metre or 1.0) - origin
+            angle = item.axis_angle - anchor.axis_angle
+            centre, half = float(delta @ axis), abs(math.cos(angle)) * item.width_m / 2
+            if item is not anchor and (abs(centre) > anchor.width_m / 2 + half or abs(delta @ normal) > 0.15
+                                       or abs(math.sin(angle)) > math.sin(math.radians(12))
+                                       or min(anchor.head_m, item.head_m) <= max(anchor.sill_m, item.sill_m)):
+                return None
+            return LineString([(centre - half, 0), (centre + half, 0)])
+
+        old = {item.id: line for item in original if (line := span(before, item)) is not None}
+        group = [item for item in original if item.id in old]
+        original = [item for item in original if item.id not in old]
+        if only is not None:
+            old = {key: line for key, line in old.items() if key in only}
+        if not old:
+            continue
+        new = unary_union([line for item in remaining.values() if (line := span(after, item)) is not None])
+        for item in group:
+            if item.id in old and item.id not in remaining and not new.covers(old[item.id]) and _safe(_closed_window, before, item, cloud):
+                old.pop(item.id)
+        covered = unary_union(list(old.values()))
+        lost = covered.difference(new)
+        # A position correction can move an edge without reducing the union length.
+        # A deletion, however, cannot be paid for by widening a different window.
+        reduction = max(0.0, covered.length - new.length)
+        for key, line in sorted(old.items(), key=lambda pair: pair[0] in remaining):
+            length = line.intersection(lost).length
+            if key in remaining:
+                length = min(length, reduction)
+            if length:
+                losses[key] = length
+                reduction = max(0.0, reduction - length)
+                lost = lost.difference(line)
+    return losses
+
+
 def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, Any], cloud: Any, start: Any = None) -> set[str]:
     """Raise :class:`EditError` when ``changes`` take an element away that the cloud still shows (``start``: the model the
     run started from).  Returns the elements the edit depends on (:func:`_check`)."""
@@ -470,11 +550,20 @@ def check_indoor(before: Any, after: Any, changes: list[Any], params: dict[str, 
         if opening.id not in openings:
             continue
         there = any(item.id == opening.id for item in after.openings)
-        if not there and opening.host_wall_id in old and opening.host_wall_id not in new:
+        if not there and not _glazing(opening) and opening.host_wall_id in old and opening.host_wall_id not in new:
             continue  # judged with its wall
         volume = _safe(_indoor_volume, start, "opening", opening)
         if volume is not None:
             links |= _check_opening(start, after, opening, volume, scan, params, removed=not there)
+    removed = openings - {item.id for item in after.openings if _glazing(item)}
+    if any(item.id in removed and _glazing(item) for item in start.openings):
+        losses = window_losses(start, after, cloud, only=removed)
+        if sum(losses.values()) > WINDOW_COVERAGE_TOLERANCE_M:
+            from samcloud.assistant.edits import EditError
+
+            key = next(iter(losses))
+            raise EditError(f"{key}: no other window covers this span and the points do not prove a closed wall. "
+                            "Keep the window or correct its size and position.", key=KEY, params={"id": key})
     return links
 
 

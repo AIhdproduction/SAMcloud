@@ -15,6 +15,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from typing import Any
 import numpy as np
 
 LOGGER = logging.getLogger(__name__)
+RENDER_LOCK = threading.Lock()
 TEMP_PREFIX = "samcloud_splat_view_"
 
 TOOL = "splat_view"
@@ -62,6 +64,8 @@ def unavailable(project: Path | str | None) -> str:
     """Why no splat picture can be drawn for this project; empty when it can."""
     if project is None:
         return "no project"
+    if os.environ.get("CUDA_VISIBLE_DEVICES") in ("", "-1"):
+        return "GPU rendering is not available"
     try:
         renderer = _renderer()
         if renderer.finished_splat(project) is None:
@@ -245,6 +249,11 @@ def _store(path: Path, image: np.ndarray) -> None:
     path.write_bytes(cv2.imencode(".png", np.ascontiguousarray(image[..., ::-1]))[1].tobytes())
 
 
+def camera_request(view: Any, name: str) -> dict[str, Any]:
+    return {"name": name, "camera": [view.width, view.height, view.fx, view.fy, view.cx, view.cy],
+            "pose": np.column_stack((view.rotation, view.translation)).tolist()}
+
+
 def handler(ctx: Any, call: Any) -> Any:
     from samcloud.assistant import photos
     from samcloud.assistant.tools import ToolResult, to_json
@@ -272,17 +281,17 @@ def handler(ctx: Any, call: Any) -> Any:
     far = FAR_FROM_PHOTOS_M["outdoor" if outdoor else "indoor"]
     if distance > 3.0 * far:
         return answer(f"no photo was taken within {3.0 * far:.0f} m of this position, the splat shows nothing useful there; choose a nearer place")
-    busy = _gpu_busy()
-    if busy:
-        return answer(f"no picture now, {busy}")
-    stats["splat_views"] = stats.get("splat_views", 0) + 1
+    if not RENDER_LOCK.acquire(blocking=False):
+        return answer("another splat view is being rendered")
     name = f"view_{time.time_ns()}"
-    pose = np.column_stack((view.rotation, view.translation)).tolist()
     folder = None
     try:
+        busy = _gpu_busy()
+        if busy:
+            return answer(f"no picture now, {busy}")
+        stats["splat_views"] = stats.get("splat_views", 0) + 1
         folder = _drawing_folder()
-        drawn = _renderer().render_views(project, [{"name": name, "camera": [view.width, view.height, view.fx, view.fy, view.cx, view.cy],
-                                                    "pose": pose}], folder)
+        drawn = _renderer().render_views(project, [camera_request(view, name)], folder)
         image = _private(project, drawn[0]) if drawn else None
         if image is not None:
             _store(project / "processing_cache" / "splat_views" / f"{name}.png", image)
@@ -290,6 +299,7 @@ def handler(ctx: Any, call: Any) -> Any:
         LOGGER.warning("assistant: splat view failed (%s: %s)", type(error).__name__, error)
         return answer(f"the splat could not be drawn ({type(error).__name__})")
     finally:
+        RENDER_LOCK.release()
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
     if not drawn:

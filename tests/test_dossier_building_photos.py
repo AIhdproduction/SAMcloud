@@ -161,7 +161,11 @@ def test_build_order_gives_buildings_photos_before_the_cut(
     seen: dict[str, bool | None] = {}
 
     def fake_build(
-        item: Item, *, photos: bool | None = None, force: bool = False
+        item: Item,
+        *,
+        photos: bool | None = None,
+        force: bool = False,
+        pending: Any = None,
     ) -> dict[str, Any]:
         seen[item.id] = photos
         return {

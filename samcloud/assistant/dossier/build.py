@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from samcloud.assistant.dossier import analysis, render
+from samcloud.assistant.dossier import analysis, render, splats
 from samcloud.assistant.dossier.adapters import Adapter, Item, short_hash
 from samcloud.assistant.dossier.clusters import (
     cluster_item,
@@ -112,6 +112,43 @@ def _small_jpeg(data: bytes) -> bytes:
         return bytes(encoded) if ok and len(encoded) < len(data) else data
     except Exception:  # noqa: BLE001 - keep the original
         return data
+
+
+def _encode_splat(rgb: np.ndarray) -> bytes:
+    """Resize an RGB splat image to :data:`PHOTO_MAX_SIDE_PX` and encode it as JPEG."""
+    import cv2
+
+    height, width = rgb.shape[:2]
+    scale = min(1.0, PHOTO_MAX_SIDE_PX / float(max(height, width)))
+    bgr = rgb[..., ::-1]
+    if scale < 1.0:
+        bgr = cv2.resize(
+            bgr,
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    ok, encoded = cv2.imencode(
+        ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), PHOTO_QUALITY]
+    )
+    return encoded.tobytes() if ok else b""
+
+
+def _without_photos(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a cached photo dossier without photos or splats for requests with photos off."""
+    stripped = {
+        key: value
+        for key, value in data.items()
+        if key not in ("splats", "splat_pending", "nearest_views", "facade_note", "photo_coverage")
+    }
+    stripped["photos"] = []
+    stripped["photo_note"] = (
+        "photos not collected for this dossier (time budget or photos off): ask best_photos"
+    )
+    stripped["images"] = [
+        name for name in (data.get("images") or []) if not str(name).startswith(("photo_", "splat_"))
+    ]
+    stripped["text"] = text_form(stripped)
+    return stripped
 
 
 def _model_block(adapter: Adapter, item: Item) -> dict[str, Any]:
@@ -304,6 +341,7 @@ class DossierBuilder:
         self.log = log or (lambda _text: None)
         self._reference: float | None | bool = False
         self._linework: Any = False
+        self._batch_splat: Any = False
         self.stats = {
             "built": 0,
             "cached": 0,
@@ -330,6 +368,13 @@ class DossierBuilder:
             )
         return self._linework
 
+    def _splat_stamp(self) -> Any:
+        if self.adapter.kind != "indoor" or not self.max_photos:
+            return None
+        if self._batch_splat is not False:
+            return self._batch_splat
+        return self._safe(lambda: splats.stamp(self.adapter.project), None)
+
     def key(self, item: Item, photos: bool) -> str:
         pad = self.adapter.margin_m
         neighbours = sorted(
@@ -349,6 +394,8 @@ class DossierBuilder:
 
             parts.insert(0, PHOTO_VERSION)
             parts.insert(0, privacy_masks.PRIVACY_VERSION)
+            if stamp := self._splat_stamp():
+                parts.append(("splat", 1, stamp))
         return short_hash(parts)
 
     def cached(
@@ -363,10 +410,8 @@ class DossierBuilder:
         except (OSError, ValueError):
             return None
         wanted = self.photos if photos is None else photos
-        keys = {self.key(item, wanted)}
-        if not wanted:  # a dossier with photos also serves a request without photos
-            keys.add(self.key(item, True))
-        if data.get("key") not in keys:
+        matched_wanted = data.get("key") == self.key(item, wanted)
+        if not matched_wanted and (wanted or data.get("key") != self.key(item, True)):
             return None
         if wanted and not data.get("photos"):
             # the photos were withheld because their privacy masks were missing: retry once the masks exist
@@ -374,19 +419,23 @@ class DossierBuilder:
 
             if str(data.get("photo_note") or "") == WITHHELD_NOTE:
                 return None
-        if any(not (folder / name).is_file() for name in data.get("images") or []):
+        result = data if matched_wanted else _without_photos(data)
+        if any(not (folder / name).is_file() for name in result.get("images") or []):
             return None
-        return data
+        return result
 
     def build(
-        self, item: Item, *, photos: bool | None = None, force: bool = False
+        self, item: Item, *, photos: bool | None = None, force: bool = False,
+        pending: list[tuple[Item, dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """The dossier of one item (from the cache when its key is unchanged)."""
-        use_photos = self.photos if photos is None else bool(photos)
+        use_photos = self.photos and photos is not False
         if not force:
             hit = self.cached(item, photos=use_photos)
             if hit is not None:
                 self.stats["cached"] += 1
+                if use_photos and hit.get("splat_pending"):
+                    self._queue_splat(item, hit, pending)
                 return hit
         started = time.monotonic()
         adapter = self.adapter
@@ -482,6 +531,11 @@ class DossierBuilder:
                 except OSError:
                     pass
         dossier["images"] = images
+        if (use_photos and (item.kind in ("opening", "furniture", "ceiling_object") or dossier.get("quality")
+                            or dossier.get("fit", {}).get("doubtful") or item.extra.get("doubtful"))
+                and self._splat_stamp()):
+            dossier["splat_pending"] = True
+            self._queue_splat(item, dossier, pending)
         dossier["problems"] = problems_of(dossier)
         dossier["text"] = text_form(dossier)
         dossier["built_s"] = _r(time.monotonic() - started, 2)
@@ -498,12 +552,46 @@ class DossierBuilder:
         self.stats["bytes"] += size
         return dossier
 
+    def _queue_splat(self, item: Item, dossier: dict[str, Any], pending: list | None) -> None:
+        if pending is None:
+            self._add_splats([(item, dossier)], None)
+        else:
+            pending.append((item, dossier))
+
+    def _add_splats(self, pending: list[tuple[Item, dict[str, Any]]], deadline: float | None) -> None:
+        if not pending:
+            return
+
+        drawn = self._safe(
+            lambda: splats.draw(self.adapter, [item for item, _ in pending], deadline, _encode_splat),
+            {},
+            level=logging.WARNING,
+        )
+        for item, dossier in pending:
+            if item.id not in drawn:
+                continue
+            folder = self.root / _safe_name(item.id)
+            for label, data in drawn[item.id].items():
+                if not data:
+                    continue
+                name = f"splat_{label}.jpg"
+                (folder / name).write_bytes(data)
+                if name not in dossier["images"]:
+                    dossier["images"].append(name)
+                splat_entries = dossier.setdefault("splats", [])
+                if not any(entry.get("file") == name for entry in splat_entries):
+                    splat_entries.append({"file": name, "view": label})
+                self.stats["bytes"] += len(data)
+            dossier.pop("splat_pending", None)
+            (folder / "dossier.json").write_text(json.dumps(dossier, ensure_ascii=False, indent=1, default=_json_default),
+                                                 encoding="utf-8")
+
     @staticmethod
-    def _safe(function: Callable[[], Any], default: Any) -> Any:
+    def _safe(function: Callable[[], Any], default: Any, *, level: int = logging.INFO) -> Any:
         try:
             return function()
         except Exception as error:  # noqa: BLE001 - one failed part never stops the dossier
-            LOGGER.info("dossier part failed (%s: %s)", type(error).__name__, error)
+            LOGGER.log(level, "dossier part failed (%s: %s)", type(error).__name__, error)
             return default
 
     def _photos_allowed(self, item: Item, elapsed: float, budget: float | None) -> bool:
@@ -543,6 +631,14 @@ class DossierBuilder:
         dossiers: dict[str, Any] = {}
         missing: list[str] = []
         queue = [*items, *cluster_items]
+        pending: list[tuple[Item, dict[str, Any]]] = []
+        if (
+            self.photos
+            and self.adapter.kind == "indoor"
+            and self.max_photos
+            and (deadline is None or time.monotonic() < deadline)
+        ):
+            self._batch_splat = self._splat_stamp()
         beat = started
         for number, item in enumerate(queue, start=1):
             now = time.monotonic()
@@ -553,7 +649,9 @@ class DossierBuilder:
                 beat = now
                 self.log(f"dossiers: {number - 1}/{len(queue)} done, {now - started:.0f} s")
             photos = self._photos_allowed(item, now - started, budget)
-            dossiers[item.id] = self.build(item, photos=photos)
+            dossiers[item.id] = self.build(item, photos=photos, pending=pending)
+        self._batch_splat = False
+        self._add_splats(pending, deadline)
         self.stats["seconds"] = _r(time.monotonic() - started, 1)
         self.stats["missing"] = len(missing)
         index = {

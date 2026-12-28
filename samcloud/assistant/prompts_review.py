@@ -106,6 +106,16 @@ Werkzeug-Ergebnisse mit "suggested_fix" sind fertige Bearbeitungs-Aufrufe aus de
 dagegen spricht.""",
 }
 
+_SPLAT_HINT = {
+    "en": "Splat shows what it is; position and size from points; if they disagree, points and photos win.",
+    "de": "Splat zeigt, was es ist; Lage und Masse aus den Punkten; bei Widerspruch gelten Punkte und Fotos.",
+}
+
+
+def splat_hint(lang: str | None = None) -> str:
+    """Short rule for attached splat images in the review language."""
+    return _SPLAT_HINT[_language(lang)]
+
 _ANSWER = """Answer format: finish every turn with ONE line and nothing after it:
 REVIEW {"elements": [{"id": "<id>", "verdict": "ok|fixed|type_changed|deleted|doubtful", "reason": "short"}, ...],
 "suggestions": ["<id or place>: what no tool can do", ...]}
@@ -710,4 +720,4 @@ REBUILD_HINT = ("rebuild_building: send all steps in ONE call (steps: [{\"step\"
 __all__ = ["GOAL", "KINDS", "REBUILD_HINT", "VISUAL_FLOW", "VISUAL_FLOW_COMPACT", "batch_score_hint", "compress_goal_spec", "core_rules", "domain_module", "failing_lines",
            "final_score_lines", "goal_block", "missing_furniture_items", "missing_furniture_lines", "knowledge_budget", "lesson_from_wish_prompt", "lesson_lines",
            "normalize_kind", "review_batch_prompt", "review_final_prompt", "review_system", "review_visual_pass_prompt",
-           "visual_batch_lines", "visual_final_lines"]
+           "splat_hint", "visual_batch_lines", "visual_final_lines"]

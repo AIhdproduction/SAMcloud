@@ -590,6 +590,7 @@ def test_dossier_cache_key_changes_with_the_privacy_version(
     from samcloud.assistant.visual import privacy_masks as pm
 
     class Adapter:
+        kind = ""
         project = Path(".")
         scope = "level_1"
         margin_m = 0.6

@@ -87,7 +87,8 @@ def draw(splat: Path, cameras: list[dict[str, Any]], out_dir: Path) -> list[Path
     return paths
 
 
-def render_views(project_dir: Path | str, cameras: list[dict[str, Any]], out_dir: Path | str, *, quality: str | None = None) -> list[Path]:
+def render_views(project_dir: Path | str, cameras: list[dict[str, Any]], out_dir: Path | str, *, quality: str | None = None,
+                 timeout_s: float = 1800) -> list[Path]:
     """Draw the finished splat of a project from ``cameras``; returns the PNG files in their order.
 
     Empty without a current splat, without cameras and without gsplat on this computer; the log says why. Unusable cameras
@@ -106,7 +107,7 @@ def render_views(project_dir: Path | str, cameras: list[dict[str, Any]], out_dir
     with tempfile.TemporaryDirectory(prefix="splat_views_") as folder:  # the job file only
         job = Path(folder) / "job.json"
         job.write_text(json.dumps({"splat": str(splat), "cameras": cameras, "out": str(out_dir)}), encoding="utf-8")
-        trainer.run_worker(["render", str(job)], Path(folder) / "render.log", cwd=out_dir, trainer="gsplat", timeout_s=1800)
+        trainer.run_worker(["render", str(job)], Path(folder) / "render.log", cwd=out_dir, trainer="gsplat", timeout_s=timeout_s)
     return [out_dir / f"{camera['name']}.png" for camera in cameras]
 
 

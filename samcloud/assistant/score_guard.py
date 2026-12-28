@@ -87,6 +87,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from samcloud.assistant.visible_guard import WINDOW_COVERAGE_TOLERANCE_M, window_losses
+
 LOGGER = logging.getLogger(__name__)
 
 # checks that read an export file (rebuilt only after the review): not judged by the guard
@@ -116,7 +118,6 @@ PHOTO_MIN_GAIN = 0.005  # element photo realism (0..1) must rise by more than th
 PHOTO_ADDED_MIN = 0.5  # photo realism a NEW element needs to count as confirmed by the photos
 PHOTO_UNKNOWN_CLOUD = "thin"  # indoor without a cloud quality map: "thin" (photos may decide) or "dense"
 ADDED_SOFT_DROP = 0.05  # a point-based mean check may lose this much because a new element is not perfect yet
-WINDOW_COVERAGE_TOLERANCE_M = 0.05  # total window width (m) the photo-accepted edits may not lose
 FLOOR_TOLERANCE_M = 0.15  # photo furniture of a standing kind: its bottom at most this far above the floor
 HANGING_LAYERS = ("A-OBEN",)
 GATE_TRIALS = 8  # End gate: scorecards spent on trial undos when no turn lowered the failing value on its own
@@ -839,15 +840,11 @@ class ScoreGuard:
             return vetoes
         upm = float(getattr(after, "units_per_metre", 1.0) or 1.0)
         if before is not None and hasattr(before, "openings"):
-            def coverage(plan: Any) -> float:
-                return sum(float(getattr(item, "width_m", 0.0) or 0.0) for item in getattr(plan, "openings", None) or []
-                           if str(getattr(item, "kind", "")) == "window" or bool(getattr(item, "glazed", False)))
-
-            lost = coverage(before) - coverage(after)
+            losses = window_losses(before, after, self._cloud)
+            lost = sum(losses.values())
             if lost > WINDOW_COVERAGE_TOLERANCE_M:
-                walls = {str(getattr(item, "id", "")) for item in getattr(after, "walls", None) or []}
-                openings = {str(getattr(item, "id", "")) for item in getattr(before, "openings", None) or []}
-                for element_id in ids & (walls | openings):
+                walls = {item.host_wall_id for item in before.openings if item.id in losses}
+                for element_id in ids & (walls | set(losses)):
                     vetoes[element_id] = f"window coverage fell by {lost:.2f} m"
         floor = float(getattr(after, "floor_z", 0.0) or 0.0)
         for item in getattr(after, "furniture", None) or []:

@@ -1169,6 +1169,8 @@ def _attempt(
     if images and images_allowed:
         conv.prompt.images = list(images)
         result.images_seen = True
+        if review:
+            ctx.stats["images"] = len(images)
     conv.versions = context_versions or conv.versions
     if conv.versions[0][0]:
         inner = conv._context_for
@@ -1452,6 +1454,20 @@ def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None, requests: 
     collected requests check and note first which request an edit belongs to."""
     if requests is not None:
         return requests.dispatch(ctx, call, lambda ctx, call: _dispatch(ctx, call, extra))
+    if getattr(ctx, "require_reason", False) and ctx.images_allowed:
+        from samcloud.assistant.review_profiles import images_left
+
+        allowed, _ = images_left(ctx)
+        used = ctx.stats.get("images", 0)
+        result = _run_tool(ctx, call, extra)
+        if result.images:
+            result.images = result.images[:allowed]
+            ctx.stats["images"] = used + len(result.images)
+        return result
+    return _run_tool(ctx, call, extra)
+
+
+def _run_tool(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> ToolResult:
     name = str(call.name or "")
     tool = None
     if extra:
