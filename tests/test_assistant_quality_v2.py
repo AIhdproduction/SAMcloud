@@ -183,6 +183,14 @@ def test_wall_face_fit_flags_a_misplaced_wall(plan):
     assert check.metrics["findings"][0]["shift_m"] == pytest.approx(0.15, abs=0.03)
 
 
+def test_wall_face_fit_names_a_wall_with_the_wrong_direction(plan):
+    """The points of the east wall run slanted (6 deg): no parallel line fits, the finding says how far to turn the wall."""
+    faces = inner_faces()
+    faces[1] = wall_face_points(7.89 - 0.25, 0.15, 7.89 + 0.25, 4.88)
+    check = F.check_wall_face_fit(with_cloud(plan, cloud_of(faces)))
+    assert check.element_ids == ["W002"] and abs(check.metrics["findings"][0]["turn_deg"]) == pytest.approx(6.0, abs=1.0)
+
+
 def test_wall_face_fit_skips_without_cloud(plan):
     with pytest.raises(Skip):
         F.check_wall_face_fit(with_cloud(plan, None))

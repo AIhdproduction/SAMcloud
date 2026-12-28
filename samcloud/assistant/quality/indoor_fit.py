@@ -44,6 +44,9 @@ FACE_FIT_TOL_M = 0.035  # a face is supported by the points within this distance
 FACE_SUPPORTED = 0.30  # share of 0.1 m stations with points on the face
 PEAK_SUPPORTED = 0.40
 FACE_MISFIT_M = 0.07
+STATION_M = 0.10
+WALL_TURN_DEG = 3.0  # a wall whose points run at a larger angle has the wrong direction
+WALL_TURN_MIN_M = 0.8
 # coverage / missing furniture
 CELL_M = 0.10
 MIN_CELL_POINTS = 3
@@ -358,6 +361,30 @@ def _peaks(across: np.ndarray, low: float, high: float, step: float = 0.01) -> l
     return [position for _value, position in rows[:6]]
 
 
+def _slanted_line(along: np.ndarray, across: np.ndarray, length_m: float, face: float) -> tuple[float, float, float] | None:
+    """(turn against the face in degrees, distance at the middle, share of the length) of the straight line the points beside
+    ``face`` follow when it is no parallel of the face; None when they follow none."""
+    stations, middles = np.floor(along / STATION_M).astype(np.int64), []
+    for station in np.unique(stations):
+        values = across[stations == station] - face
+        peaks = _peaks(values, -FACE_SEARCH_M, FACE_SEARCH_M, 0.02)
+        if peaks and len(values) >= 3:
+            middles.append(((station + 0.5) * STATION_M, peaks[0]))
+    if len(middles) < 5:
+        return None
+    points = np.asarray(middles)
+    rises = np.subtract.outer(points[:, 1], points[:, 1])[np.triu_indices(len(points), 1)]
+    runs = np.subtract.outer(points[:, 0], points[:, 0])[np.triu_indices(len(points), 1)]
+    slope = float(np.median(rises / runs))
+    offset = float(np.median(points[:, 1] - slope * points[:, 0]))
+    fits = np.abs(points[:, 1] - slope * points[:, 0] - offset) <= 0.03
+    share = float(fits.sum()) * STATION_M / max(length_m - 0.2, STATION_M)
+    turn = float(np.degrees(np.arctan(slope)))
+    if abs(turn) < WALL_TURN_DEG or share < PEAK_SUPPORTED or fits.mean() < 0.7:
+        return None
+    return turn, slope * length_m / 2.0 + offset, min(share, 1.0)
+
+
 def check_wall_face_fit(ctx: Any) -> Check:
     cloud_of(ctx)
     if not ctx.walls:
@@ -402,6 +429,12 @@ def check_wall_face_fit(ctx: Any) -> Check:
                 if support >= PEAK_SUPPORTED and (best is None or support > best[1]):
                     best = (peak, support)
             if best is None:
+                slanted = _slanted_line(along, across, length_m, face) if length_m >= WALL_TURN_MIN_M and (other is None or (face > 0) == (float(np.median(across)) > 0)) else None
+                if slanted is not None:
+                    findings.append({"ids": [wall.id], "face_offset_m": round(face, 3), "turn_deg": round(slanted[0], 1), "shift_m": round(abs(slanted[1]), 3),
+                                     "support": round(slanted[2], 2),
+                                     "text": f"{wall.id}: the wall points beside its face run at {abs(slanted[0]):.0f} deg to it "
+                                             f"({slanted[2] * 100:.0f} % of its length): turn the wall into their direction"})
                 continue
             shift = best[0] - face
             into_wall = (shift < 0) == (face > 0)
