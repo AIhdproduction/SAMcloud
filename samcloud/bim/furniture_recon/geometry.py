@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Shapes of a reconstructed furniture item: vertical prisms (box / cylinder / extrusion) and closed triangle meshes.
+"""Shapes of a reconstructed furniture item: parametric solids and closed triangle meshes.
 
 Fitting works in a metric *item frame*: origin at the footprint centre, x along the item's long axis, z in metres above
 the storey floor.  :class:`ItemFrame` converts to and from the plan-local frame of ``plan_model.json`` (local units,
@@ -99,7 +99,7 @@ def frame_for_footprint(footprint: Polygon, upm: float, floor_z: float) -> ItemF
 
 @dataclass(slots=True)
 class Solid:
-    """One vertical prism in the item frame (metres). ``kind`` box | cylinder | extrusion."""
+    """One parametric part in the item frame (metres)."""
 
     kind: str
     role: str
@@ -115,23 +115,66 @@ class Solid:
     radius: float = 0.0
     ring: list[tuple[float, float]] = field(default_factory=list)
 
+    holes: list[list[tuple[float, float]]] = field(default_factory=list)
+    top_ring: list[tuple[float, float]] = field(default_factory=list)
+    r_bottom: float = 0.0
+    r_top: float = 0.0
+    rx: float = 0.0
+    ry: float = 0.0
+    up: bool = True
+
+    def section(self, t: float) -> Polygon:
+        """Horizontal section at relative height t, from bottom to top."""
+        if self.kind == "taper":
+            return Polygon((1 - t) * np.asarray(self.ring) + t * np.asarray(self.top_ring))
+        if self.kind in ("cone", "cylinder"):
+            rx = ry = self.radius if self.kind == "cylinder" else (1 - t) * self.r_bottom + t * self.r_top
+        elif self.kind in ("ellipsoid", "dome"):
+            v = 2 * t - 1 if self.kind == "ellipsoid" else (t if self.up else 1 - t)
+            scale = math.sqrt(max(0, 1 - v * v))
+            rx, ry = self.rx * scale, self.ry * scale
+        else:
+            return self.outline()
+        if not rx or not ry:
+            return Polygon()
+        angles = np.arange(CYLINDER_SEGMENTS) * (2 * math.pi / CYLINDER_SEGMENTS)
+        x, y = rx * np.cos(angles), ry * np.sin(angles)
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        return Polygon(np.column_stack((self.cx + c*x - s*y, self.cy + s*x + c*y)))
+
     def outline(self) -> Polygon:
-        if self.kind == "cylinder":
-            angles = np.linspace(0.0, 2.0 * math.pi, CYLINDER_SEGMENTS, endpoint=False)
-            return Polygon(np.column_stack((self.cx + self.radius * np.cos(angles), self.cy + self.radius * np.sin(angles))))
+        if self.kind == "taper":
+            a, b = self.ring, self.top_ring
+            sides = [Polygon([a[i-1], a[i], b[i], b[i-1]]).buffer(0) for i in range(len(a))]
+            return robust_union([Polygon(a), Polygon(b), *sides])
+        if self.kind in ("cylinder", "cone"):
+            return self.section(float(self.r_top > self.r_bottom))
+        if self.kind in ("dome", "ellipsoid"):
+            return self.section(0.5 if self.kind == "ellipsoid" else float(not self.up))
         if self.kind == "box":
             c, s = math.cos(self.yaw), math.sin(self.yaw)
             hx, hy = self.sx / 2.0, self.sy / 2.0
             corners = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
             return Polygon([(self.cx + c * x - s * y, self.cy + s * x + c * y) for x, y in corners])
-        return Polygon(self.ring)
+        return Polygon(self.ring, self.holes)
 
     @property
     def height(self) -> float:
         return float(self.z1 - self.z0)
 
     def volume(self) -> float:
-        return float(self.outline().area * max(self.height, 0.0))
+        h = max(self.height, 0.0)
+        if self.kind == "cylinder":
+            return math.pi * self.radius**2 * h
+        if self.kind == "cone":
+            a, b = self.r_bottom, self.r_top
+            return math.pi * h * (a*a + a*b + b*b) / 3
+        if self.kind in ("ellipsoid", "dome"):
+            return 2 * math.pi * self.rx * self.ry * h / 3
+        if self.kind == "taper":
+            # Section area is quadratic in t, so Simpson's rule is exact.
+            return h * (self.section(0).area + 4*self.section(0.5).area + self.section(1).area) / 6
+        return float(self.outline().area * h)
 
 
 def box(role: str, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, source: str = "measured", yaw: float = 0.0) -> Solid:
@@ -144,7 +187,39 @@ def cylinder(role: str, cx: float, cy: float, radius: float, z0: float, z1: floa
 
 def extrusion(role: str, polygon: Polygon, z0: float, z1: float, source: str = "measured") -> Solid:
     ring = [(float(x), float(y)) for x, y in list(polygon.exterior.coords)[:-1]]
-    return Solid("extrusion", role, float(z0), float(z1), source, ring=ring)
+    holes = [list(interior.coords)[:-1] for interior in polygon.interiors]
+    return Solid("extrusion", role, float(z0), float(z1), source, ring=ring, holes=holes)
+
+
+def cone(role, cx, cy, r_bottom, r_top, z0, z1, source="measured") -> Solid:
+    if min(r_bottom, r_top) < 0 or max(r_bottom, r_top) <= 0:
+        raise ValueError("A cone needs nonnegative radii and at least one positive radius")
+    return Solid("cone", role, z0, z1, source, cx=cx, cy=cy, r_bottom=r_bottom, r_top=r_top)
+
+
+def ellipsoid(role, cx, cy, rx, ry, z0, z1, source="measured", yaw=0.0) -> Solid:
+    if min(rx, ry) <= 0:
+        raise ValueError("Both radii must be positive")
+    return Solid("ellipsoid", role, z0, z1, source, cx=cx, cy=cy, rx=rx, ry=ry, yaw=yaw)
+
+
+def dome(role, cx, cy, rx, ry, z0, z1, source="measured", yaw=0.0, up=True) -> Solid:
+    solid = ellipsoid(role, cx, cy, rx, ry, z0, z1, source, yaw)
+    solid.kind, solid.up = "dome", bool(up)
+    return solid
+
+
+def taper(role, bottom: Polygon, top: Polygon, z0, z1, source="measured") -> Solid:
+    from shapely.geometry.polygon import orient
+
+    if any(not p.is_valid or p.interiors or p.is_empty for p in (bottom, top)):
+        raise ValueError("Taper profiles must be simple polygons")
+    a, b = (list(orient(p).exterior.coords)[:-1] for p in (bottom, top))
+    if len(a) != len(b):
+        raise ValueError("Taper profiles need the same number of corners")
+    # Match corresponding corners even when one closed ring starts at a different vertex.
+    offset = min(range(len(a)), key=lambda i: np.square(np.asarray(a) - np.roll(b, -i, axis=0)).sum())
+    return Solid("taper", role, z0, z1, source, ring=a, top_ring=b[offset:] + b[:offset])
 
 
 @dataclass(slots=True)
@@ -160,6 +235,61 @@ class Mesh:
 
     def outline(self) -> Polygon:
         return _mesh_outline(self)
+
+
+def solid_mesh(solid: Solid) -> Mesh:
+    """Closed, outward oriented shell. Caps and adjacent bands share their vertices."""
+    import shapely
+    from shapely.geometry.polygon import orient
+
+    vertices = []
+    faces = []
+    lookup = {}
+
+    def vertex(xy, z):
+        key = (*xy, z)
+        if key not in lookup:
+            lookup[key] = len(vertices)
+            vertices.append(key)
+        return lookup[key]
+
+    levels = [0.0, 1.0]
+    if solid.kind in ("ellipsoid", "dome"):
+        half = np.sin(np.linspace(0, math.pi / 2, CYLINDER_SEGMENTS // 4 + 1))
+        if solid.kind == "ellipsoid":
+            levels = (np.r_[-half[:0:-1], half] + 1) / 2
+        else:
+            levels = half if solid.up else 1 - half[::-1]
+    previous = []
+    for t in levels:
+        z = solid.z0 + t * solid.height
+        section = orient(solid.section(t))
+        if section.is_empty:
+            rings = [[vertex((solid.cx, solid.cy), z)] * CYLINDER_SEGMENTS]
+        else:
+            rings = [[vertex(xy, z) for xy in list(r.coords)[:-1]] for r in (section.exterior, *section.interiors)]
+            if t == 0 or t == 1:
+                for tri in shapely.constrained_delaunay_triangles(section).geoms:
+                    face = [vertex(xy, z) for xy in list(orient(tri).exterior.coords)[:-1]]
+                    faces.append(face if t else face[::-1])
+        for low, high in zip(previous, rings):
+            for i in range(len(low)):
+                a, b, c, d = low[i-1], low[i], high[i], high[i-1]
+                if a != b:
+                    faces.append([a, b, c])
+                if c != d:
+                    faces.append([a, c, d])
+        previous = rings
+    return Mesh(np.asarray(vertices, float), np.asarray(faces, int))
+
+
+def unique_part_faces(geometry, faces: np.ndarray) -> np.ndarray:
+    """Indices of distinct IFC triangles per part. Some kernels emit both end caps of a taper twice."""
+    ids = np.asarray(getattr(geometry, "item_ids", ()), dtype=int)
+    if len(ids) != len(faces):
+        return np.arange(len(faces))
+    keys = np.column_stack((ids, np.sort(faces, axis=1)))
+    return np.sort(np.unique(keys, axis=0, return_index=True)[1])
 
 
 def _mesh_outline(mesh: Mesh) -> Polygon:
@@ -205,11 +335,13 @@ def _perimeter_points(polygon: Polygon, spacing: float) -> np.ndarray:
 
 
 def sample_solid(solid: Solid, spacing: float) -> np.ndarray:
+    if solid.kind in ("cone", "ellipsoid", "dome", "taper") and solid.height > 0:
+        return sample_mesh(solid_mesh(solid), spacing)
     polygon = solid.outline()
     if polygon.is_empty or solid.height <= 0:
         return np.empty((0, 3))
     cap = _grid_inside(polygon, spacing)
-    rim = _perimeter_points(polygon, spacing)
+    rim = np.vstack([_perimeter_points(p, spacing) for p in (polygon, *(Polygon(r) for r in polygon.interiors))])
     levels = np.linspace(solid.z0, solid.z1, max(int(math.ceil(solid.height / spacing)) + 1, 2))
     side = np.column_stack((np.tile(rim, (len(levels), 1)), np.repeat(levels, len(rim))))
     return np.vstack((
@@ -273,8 +405,12 @@ def shape_volume(solids: list[Solid], mesh: Mesh | None, cell: float = 0.02) -> 
     flat = np.column_stack((gx.ravel(), gy.ravel()))
     occupied = np.zeros((len(flat), len(zs)), dtype=bool)
     for s in solids:
-        inside = shapely.contains_xy(s.outline(), flat[:, 0], flat[:, 1])
         band = (zs >= s.z0) & (zs <= s.z1)
+        if s.kind in ("cone", "ellipsoid", "dome", "taper") and s.height > 0:
+            for i in np.flatnonzero(band):
+                occupied[:, i] |= shapely.contains_xy(s.section((zs[i] - s.z0) / s.height), flat[:, 0], flat[:, 1])
+            continue
+        inside = shapely.contains_xy(s.outline(), flat[:, 0], flat[:, 1])
         occupied[np.ix_(inside, band)] = True
     return float(occupied.sum() * cell ** 3)
 
@@ -303,7 +439,44 @@ def solid_to_plan(solid: Solid, frame: ItemFrame) -> dict[str, Any]:
         out["center"] = _round(centre)
         out["radius"] = round(solid.radius * frame.upm, 4)
         out["dims_m"] = _round((2.0 * solid.radius, 2.0 * solid.radius, solid.height))
+    elif solid.kind == "cone":
+        out.update(center=_round(centre), r_bottom=solid.r_bottom * frame.upm, r_top=solid.r_top * frame.upm)
+    elif solid.kind in ("ellipsoid", "dome"):
+        out.update(center=_round(centre), rx=solid.rx * frame.upm, ry=solid.ry * frame.upm,
+                   rotation_deg=math.degrees(frame.angle + solid.yaw), up=solid.up)
+    elif solid.kind == "taper":
+        out.update(bottom_ring=frame.xy_to_local(solid.ring).tolist(), top_ring=frame.xy_to_local(solid.top_ring).tolist())
+    if solid.holes:
+        out["holes"] = [frame.xy_to_local(ring).tolist() for ring in solid.holes]
     return out
+
+
+def scene_solid(raw: dict, upm: float) -> dict:
+    """Convert a plan part to absolute scene metres, including its inner and end profiles."""
+    result = {k: raw[k] for k in ("type", "role", "part_source", "rotation_deg", "up") if k in raw}
+    result.setdefault("type", "extrusion")
+    result.update(z_bottom=float(raw["z_min"]) / upm, z_top=float(raw["z_max"]) / upm)
+    for key in ("outline", "center", "bottom_ring", "top_ring"):
+        if raw.get(key) is not None:
+            result[key] = (np.asarray(raw[key], float) / upm).tolist()
+    for key in ("radius", "r_bottom", "r_top", "rx", "ry"):
+        if raw.get(key) is not None:
+            result[key] = float(raw[key]) / upm
+    if raw.get("holes"):
+        result["holes"] = [(np.asarray(r, float) / upm).tolist() for r in raw["holes"]]
+    return result
+
+
+def read_solid(raw: dict) -> Solid:
+    """Restore a scene part. For boxes the stored outline also captures affine edits."""
+    kind = raw.get("type", "extrusion")
+    if kind not in ("cone", "dome", "ellipsoid", "taper", "cylinder"):
+        kind = "extrusion"
+    cx, cy = raw.get("center", (0, 0))[:2]
+    return Solid(kind, raw.get("role", ""), raw["z_bottom"], raw["z_top"], raw.get("part_source", "measured"),
+                 cx=cx, cy=cy, yaw=math.radians(raw.get("rotation_deg", 0)), ring=raw.get("bottom_ring", raw["outline"]),
+                 top_ring=raw.get("top_ring", []), holes=raw.get("holes", []),
+                 **{k: raw[k] for k in ("radius", "r_bottom", "r_top", "rx", "ry", "up") if k in raw})
 
 
 def mesh_to_plan(mesh: Mesh, frame: ItemFrame) -> dict[str, Any]:

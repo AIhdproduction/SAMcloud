@@ -872,6 +872,11 @@ class _Sync:
         kept: dict[str, list[dict[str, Any]]] = {
             layer: [] for layer in furniture_layers
         }
+        from samcloud.ortho.vector.symbols import sanitary_insert
+
+        sanitary = {fid for fid, (_, item) in self.items.items()
+                    if (item.fit or {}).get("model") in ("toilet", "washbasin", "bathtub", "shower")
+                    and item.facing_deg is not None and item.solids}
         symbol_owner: dict[str, str] = {}
         dropped = 0
         for layer in furniture_layers:
@@ -894,6 +899,11 @@ class _Sync:
                     continue
                 tags = _tags(self.items[owner][0])
                 if kind == "insert":
+                    if owner in sanitary:
+                        if owner in symbol_owner:
+                            continue
+                        entity = sanitary_insert(self.items[owner][1].to_dict(), entity)
+                        self.blocks.add(entity["name"])
                     symbol_owner[owner] = str(entity.get("name") or "")
                     kept[layer].append(
                         {
@@ -977,6 +987,11 @@ class _Sync:
                 == "mesh"
             )
             outline = self._oriented_rectangle(shape) if mesh else shape
+            if fid in sanitary and fid not in symbol_owner:
+                symbol = sanitary_insert(item.to_dict())
+                self.blocks.add(symbol["name"])
+                kept[layer].append({**symbol, **tags})
+                symbol_owner[fid] = symbol["name"]
             if fid not in symbol_owner:
                 entity = {
                     "type": "polyline",

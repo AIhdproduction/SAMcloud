@@ -4152,33 +4152,16 @@ def _furniture_shape(item: PlanFurniture, upm: float, z_limit: float) -> dict[st
         }
     if item.shape_source != "parametric" or not item.solids:
         return {}
-    solids: list[dict[str, Any]] = []
+    from samcloud.bim.furniture_recon.geometry import scene_solid
+
+    solids = []
     for raw in item.solids:
-        ring = raw.get("outline") or []
-        if len(ring) < 3:
+        if len(raw.get("outline") or []) < 3:
             continue
-        bottom, top = float(raw["z_min"]) / upm, min(float(raw["z_max"]) / upm, z_limit)
-        if top - bottom < 0.005:
-            continue
-        solid = {
-            "type": str(raw.get("type") or "extrusion"),
-            "role": str(raw.get("role") or ""),
-            "part_source": str(raw.get("part_source") or "measured"),
-            "outline": [[float(x) / upm, float(y) / upm] for x, y in ring],
-            "z_bottom": bottom,
-            "z_top": top,
-        }
-        if (
-            solid["type"] == "cylinder"
-            and raw.get("center") is not None
-            and raw.get("radius")
-        ):
-            solid["center"] = [
-                float(raw["center"][0]) / upm,
-                float(raw["center"][1]) / upm,
-            ]
-            solid["radius"] = float(raw["radius"]) / upm
-        solids.append(solid)
+        solid = scene_solid(raw, upm)
+        solid["z_top"] = min(solid["z_top"], z_limit)
+        if solid["z_top"] - solid["z_bottom"] >= 0.001:
+            solids.append(solid)
     return {"solids": solids} if solids else {}
 
 
@@ -4217,16 +4200,32 @@ def _furniture_ends_at_the_ceiling(scene: Scene, ceilings: list[tuple[Polygon, t
             vertices[:, 2] = np.maximum(top, float(params.z_bottom) if top.max() > float(params.z_bottom) else top.min())
             mesh = {"vertices": vertices.tolist(), "faces": params.mesh["faces"]}
         else:
-            bodies = [(solid["outline"], solid["z_bottom"], solid["z_top"]) for solid in getattr(params, "solids", None) or []]
+            from samcloud.bim.furniture_recon.geometry import read_solid, solid_mesh
+
+            solids = params.solids or []
+            bodies = [(solid["outline"], solid["z_bottom"], solid["z_top"]) for solid in solids]
             bodies = bodies or [(part["footprint"], part["z_bottom"], part["z_top"]) for part in params.parts or [{"footprint": params.footprint, "z_bottom": params.z_bottom, "z_top": params.z_top}]]
-            outlines = [Polygon(ring).buffer(0) for ring, _, _ in bodies]
+            outlines = [Polygon(ring, solids[i].get("holes") if solids else None).buffer(0)
+                        for i, (ring, _, _) in enumerate(bodies)]
             cuts = [cut(outline, float(low), float(high)) if isinstance(outline, Polygon) and outline.area > 0 else None for outline, (_, low, high) in zip(outlines, bodies)]
             if all(faces is None for faces in cuts):
                 continue
             if not any(cuts) and not any(plane[0] or plane[1] for piece, plane in ceilings if any(piece.intersects(outline) for outline in outlines)):
                 continue  # not a roof: something stored above a suspended ceiling
             mesh = {"vertices": [], "faces": []}
-            for outline, (_, low, high), faces in zip(outlines, bodies, cuts):
+            for i, (outline, (_, low, high), faces) in enumerate(zip(outlines, bodies, cuts)):
+                if solids and solids[i]["type"] in ("cone", "dome", "ellipsoid", "taper"):
+                    shell = solid_mesh(read_solid(solids[i]))
+                    vertices = shell.vertices
+                    if faces is not None:
+                        for piece, (a, b, c) in ceilings:
+                            over = intersects_xy(piece.buffer(0.05), vertices[:, 0], vertices[:, 1])
+                            limit = a * vertices[over, 0] + b * vertices[over, 1] + c
+                            vertices[over, 2] = np.clip(vertices[over, 2], low, np.maximum(low, limit))
+                    start = len(mesh["vertices"])
+                    mesh["vertices"].extend(vertices.tolist())
+                    mesh["faces"].extend((shell.faces + start).tolist())
+                    continue
                 faces = [TopFace(part, (0.0, 0.0, float(high))) for part in _polygons(outline)] if faces is None else faces
                 corners, triangles = prism_mesh(faces, float(low)) if faces else ([], [])
                 start = len(mesh["vertices"])

@@ -89,8 +89,14 @@ def model_samples(item: Any, plan: Any) -> tuple[np.ndarray, list[tuple[Any, flo
         if polygon is None or solid.get("z_min") is None or solid.get("z_max") is None:
             continue
         z0, z1 = (float(solid["z_min"]) - floor) / upm, (float(solid["z_max"]) - floor) / upm
-        prisms.append((polygon, z0, z1))
-        samples.append(_sample_prism(polygon, z0, z1))
+        from samcloud.bim.furniture_recon.geometry import read_solid, sample_solid, scene_solid
+
+        part = read_solid(scene_solid(solid, upm))
+        part.z0, part.z1 = z0, z1
+        samples.append(sample_solid(part, SAMPLE_M))
+        steps = 8 if part.kind in ("cone", "ellipsoid", "dome", "taper") else 1
+        for i in range(steps):
+            prisms.append((part.section((i + 0.5) / steps), z0 + part.height*i/steps, z0 + part.height*(i+1)/steps))
     mesh = item.mesh if isinstance(item.mesh, dict) else None
     if mesh and mesh.get("vertices") and mesh.get("faces"):
         vertices = np.asarray(mesh["vertices"], float)

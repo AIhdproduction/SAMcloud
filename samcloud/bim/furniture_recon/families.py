@@ -13,6 +13,7 @@ _FAMILY_NAMES: dict[str, tuple[str, ...]] = {
     # the raised bar top of a peninsula: measured by the kitchen layout (board, underside, support), kept as measured
     "bar_top": ("bar_top", "bar top", "theke"),
     "kitchen_insert": ("kitchen_sink", "cooktop", "spüle", "spuele", "herd", "hob"),
+    "carton": ("carton", "cardboard box", "karton"),
     "toilet": ("toilet", "wc", "wc_wall", "wc_floor"),
     "mesh": (
         "washbasin", "lavabo", "waschbecken", "shower", "shower enclosure",
@@ -21,7 +22,6 @@ _FAMILY_NAMES: dict[str, tuple[str, ...]] = {
     # kitchen counters / islands without a separate worktop item: one box up to the measured worktop (never the uppers above)
     "counter": ("fine_kitchen", "kitchen counter", "counter", "kitchen_island", "island", "segment", "küche", "kueche"),
     "box": (
-        # a bathtub / shower tray is an accurate oriented box (its basin is not modelled); fixtures with a shape get a mesh
         "bathtub", "badewanne", "shower tray", "dusche",
         "cabinet", "schrank", "wardrobe", "kleiderschrank", "shelf", "regal", "bookcase", "bücherregal", "bookshelf",
         "chest of drawers", "kommode", "dresser", "sideboard", "tv stand", "nightstand", "nachttisch", "refrigerator", "fridge",

@@ -21,10 +21,11 @@ class FitMetrics:
     p90_m: float
     coverage: float  # share of points within the coverage distance of the surface
     volume_m3: float
+    median_m: float = 0.0
 
     def as_dict(self) -> dict[str, float | int]:
         return {
-            "points": self.points, "mean_m": round(self.mean_m, 4), "p90_m": round(self.p90_m, 4),
+            "points": self.points, "median_m": round(self.median_m, 4), "mean_m": round(self.mean_m, 4), "p90_m": round(self.p90_m, 4),
             "coverage": round(self.coverage, 4), "volume_m3": round(self.volume_m3, 4),
         }
 
@@ -44,7 +45,7 @@ def evaluate(points: np.ndarray, solids: list[Solid], mesh: Mesh | None, coverag
             logger.warning("furniture fit: volume failed (%s); using the sum of the part volumes", exc)
             volume = float(sum(s.volume() for s in solids)) + (abs(mesh.volume()) if mesh is not None else 0.0)
         return FitMetrics(
-            points=int(len(points)), mean_m=float(distance.mean()), p90_m=float(np.percentile(distance, 90)),
+            points=int(len(points)), mean_m=float(distance.mean()), median_m=float(np.median(distance)), p90_m=float(np.percentile(distance, 90)),
             coverage=float((distance <= coverage_distance).mean()), volume_m3=volume,
         )
     except Exception as exc:  # noqa: BLE001 - metrics are advisory: None means "no metrics", callers handle it

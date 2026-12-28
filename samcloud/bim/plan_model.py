@@ -924,9 +924,9 @@ def _insert_footprint(insert: dict[str, Any]) -> Polygon | None:
         )
         body = box(
             -entry.width_m / 2.0 * scale,
-            y0 * scale,
+            y0 * float(insert.get("yscale", scale)),
             entry.width_m / 2.0 * scale,
-            y1 * scale,
+            y1 * float(insert.get("yscale", scale)),
         )
     else:
         try:
@@ -2407,7 +2407,6 @@ def build_plan_model(
                 )
             ),
         )
-        _assign_back_walls(furniture, walls, upm)
         furniture = _drop_unmounted_uppers(
             furniture,
             walls,
@@ -2431,6 +2430,7 @@ def build_plan_model(
                 objects_report,
             )
         recon_report = _reconstruct_furniture(furniture, sidecar_frame, level, upm, instances_path, wall_lines)
+        _assign_back_walls(furniture, walls, upm)
     finally:
         from samcloud.bim.furniture_recon.cloud import clear_scene_cloud_cache
 

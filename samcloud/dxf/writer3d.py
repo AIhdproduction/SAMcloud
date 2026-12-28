@@ -75,6 +75,9 @@ def _tessellate(model: Any, products: list[Any]) -> dict[int, tuple[np.ndarray, 
             verts = np.asarray(shape.geometry.verts, dtype=np.float64).reshape(-1, 3)
             faces = np.asarray(shape.geometry.faces, dtype=np.int64).reshape(-1, 3)
             if len(verts) and len(faces):
+                from samcloud.bim.furniture_recon.geometry import unique_part_faces
+
+                faces = faces[unique_part_faces(shape.geometry, faces)]
                 shapes[int(shape.id)] = (verts, faces)
             if not iterator.next():
                 break

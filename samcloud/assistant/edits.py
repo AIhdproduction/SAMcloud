@@ -1301,8 +1301,11 @@ def _transform_furniture(item: PlanFurniture, transform: Callable[[np.ndarray], 
     for solid in item.solids or []:
         if not isinstance(solid, dict):
             continue
-        if solid.get("outline"):
-            solid["outline"] = ring(solid["outline"])
+        for key in ("outline", "bottom_ring", "top_ring"):
+            if solid.get(key):
+                solid[key] = ring(solid[key])
+        if solid.get("holes"):
+            solid["holes"] = [ring(hole) for hole in solid["holes"]]
         if solid.get("center") is not None and len(solid["center"]) >= 2:
             moved = transform(np.asarray(solid["center"][:2], dtype=float).reshape(1, 2))[0]
             solid["center"] = [float(moved[0]), float(moved[1]), *[float(v) for v in solid["center"][2:]]]

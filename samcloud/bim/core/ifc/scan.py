@@ -40,6 +40,7 @@ import ifcopenshell.api.spatial
 import ifcopenshell.api.style
 import ifcopenshell.api.type
 import ifcopenshell.util.pset
+import numpy as np
 from shapely.geometry import Polygon
 
 from samcloud.bim.core.ifc import shapes
@@ -160,7 +161,7 @@ def _reconstructed_geometry(extra: dict[str, Any]) -> _Reconstructed | None:
             continue
         ring = _clean_ring(solid.get("outline") or [])
         bottom, top = float(solid.get("z_bottom", 0.0)), float(solid.get("z_top", 0.0))
-        if top - bottom < 0.005:
+        if top - bottom < 0.001:
             continue
         if solid.get("type") == "cylinder" and solid.get("center") is not None and float(solid.get("radius") or 0.0) > 1e-3:
             cx, cy = float(solid["center"][0]), float(solid["center"][1])
@@ -169,7 +170,7 @@ def _reconstructed_geometry(extra: dict[str, Any]) -> _Reconstructed | None:
                            "ring": [(cx - r, cy - r), (cx + r, cy - r), (cx + r, cy + r), (cx - r, cy + r)]})
             continue
         if len(ring) >= 3 and Polygon(ring).is_valid and Polygon(ring).area > 1e-6:
-            usable.append({"type": "prism", "ring": ring, "z_bottom": bottom, "z_top": top})
+            usable.append({**solid, "ring": ring, "z_bottom": bottom, "z_top": top})
     if not usable:
         return None
     xs = [p[0] for solid in usable for p in solid["ring"]]
@@ -180,26 +181,88 @@ def _reconstructed_geometry(extra: dict[str, Any]) -> _Reconstructed | None:
     )
 
 
+def _faceted(f, solid, origin):
+    from samcloud.bim.furniture_recon.geometry import read_solid, solid_mesh
+
+    shell = solid_mesh(read_solid(solid))
+    points = [f.createIfcCartesianPoint(p) for p in (shell.vertices - origin).tolist()]
+    faces = []
+    for tri in shell.faces:
+        loop = f.createIfcPolyLoop([points[i] for i in tri])
+        faces.append(f.createIfcFace([f.createIfcFaceOuterBound(loop, True)]))
+    return f.createIfcFacetedBrep(f.createIfcClosedShell(faces))
+
+
+def _part(f, solid, origin):
+    """Use a native IFC solid wherever the profile relationship is expressible in IFC4."""
+    ox, oy, oz = origin
+    kind = solid["type"]
+    depth = solid["z_top"] - solid["z_bottom"]
+    z = solid["z_bottom"] - oz
+
+    def local(ring):
+        return [(x - ox, y - oy) for x, y in ring]
+
+    if kind == "taper":
+        # An arbitrary start profile requires an IfcDerivedProfileDef as its end.
+        a, b = (np.asarray(local(solid[key])) for key in ("bottom_ring", "top_ring"))
+        u, v = a - a.mean(axis=0), b - b.mean(axis=0)
+        scale = float((u*v).sum() / (u*u).sum())
+        shift = b.mean(axis=0) - scale * a.mean(axis=0)
+        if scale <= 0 or not np.allclose(scale*a + shift, b, atol=1e-6, rtol=0):
+            return _faceted(f, solid, origin)
+        profile = shapes.polygon_profile(f, a.tolist())
+        operator = f.createIfcCartesianTransformationOperator2D(None, None, f.createIfcCartesianPoint(shift.tolist()), scale)
+        end = f.createIfcDerivedProfileDef("AREA", None, profile, operator, None)
+        position = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint((0., 0., z)), None, None)
+        return f.createIfcExtrudedAreaSolidTapered(profile, position, f.createIfcDirection((0., 0., 1.)), depth, end)
+    if kind in ("cone", "ellipsoid", "dome"):
+        x, y = solid["center"]
+        centre = (x - ox, y - oy, z)
+        if kind == "cone":
+            low, high = solid["r_bottom"], solid["r_top"]
+            path = [(0., 0.)] + ([(low, 0.)] if low else []) + ([(high, depth)] if high else []) + [(0., depth)]
+        else:
+            r = solid["rx"]
+            if not math.isclose(r, solid["ry"], abs_tol=1e-6):
+                return _faceted(f, solid, origin)
+            if kind == "ellipsoid" and math.isclose(depth, 2*r, abs_tol=1e-4):
+                point = f.createIfcCartesianPoint((*centre[:2], z + depth/2))
+                return f.createIfcCsgSolid(f.createIfcSphere(f.createIfcAxis2Placement3D(point, None, None), r))
+            # Revolve a meridian in the local XZ plane. Its endpoints on the axis close the profile.
+            if kind == "ellipsoid":
+                angles = np.linspace(-math.pi/2, math.pi/2, 13)
+                path = [(r*math.cos(t), depth*(1+math.sin(t))/2) for t in angles]
+                path[0], path[-1] = (0., 0.), (0., depth)
+            else:
+                path = [(0., 0.)] + [(r*math.cos(t), depth*math.sin(t)) for t in np.arange(6)*math.pi/12] + [(0., depth)]
+                if not solid["up"]:
+                    path = [(x, depth-y) for x, y in reversed(path)]
+        position = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint(centre), f.createIfcDirection((0., -1., 0.)),
+                                               f.createIfcDirection((1., 0., 0.)))
+        axis = f.createIfcAxis1Placement(f.createIfcCartesianPoint((0., 0., 0.)), f.createIfcDirection((0., 1., 0.)))
+        return f.createIfcRevolvedAreaSolid(shapes.polygon_profile(f, path), position, axis, 2*math.pi)
+    if kind == "cylinder":
+        cx, cy = solid["center"]
+        position = f.createIfcAxis2Placement2D(f.createIfcCartesianPoint((cx - ox, cy - oy)), None)
+        profile = f.createIfcCircleProfileDef("AREA", None, position, float(solid["radius"]))
+    else:
+        holes = [local(_clean_ring(r)[::-1]) for r in solid.get("holes", [])]
+        profile = shapes.polygon_profile(f, local(solid["ring"]), holes)
+    return shapes.extrusion(f, profile, depth, origin=(0., 0., z))
+
+
 def _reconstructed_body(ctx: ExportContext, recon: _Reconstructed, origin: tuple[float, float, float]) -> Entity:
-    """Body representation: one extruded solid per part (SweptSolid; cylinders with a circle profile) or one
-    IfcTriangulatedFaceSet (Tessellation)."""
     f = ctx.file
     ox, oy, oz = origin
     if recon.vertices:
         local = [(x - ox, y - oy, z - oz) for x, y, z in recon.vertices]
         return shapes.tessellation_representation(ctx, shapes.triangulated_face_set(f, local, recon.faces))
-    items: list[Entity] = []
-    for solid in recon.solids:
-        depth = solid["z_top"] - solid["z_bottom"]
-        start = (0.0, 0.0, solid["z_bottom"] - oz)
-        if solid["type"] == "cylinder":
-            cx, cy = solid["center"]
-            profile = f.createIfcCircleProfileDef(
-                "AREA", None, f.createIfcAxis2Placement2D(f.createIfcCartesianPoint((cx - ox, cy - oy)), None), float(solid["radius"])
-            )
-        else:
-            profile = shapes.polygon_profile(f, [(x - ox, y - oy) for x, y in solid["ring"]])
-        items.append(shapes.extrusion(f, profile, depth, origin=start))
+    items = [_part(f, solid, origin) for solid in recon.solids]
+    if any(not item.is_a("IfcSweptAreaSolid") for item in items):
+        return f.createIfcShapeRepresentation(ctx.body, "Body", "SolidModel", items)
+    if any(item.is_a("IfcExtrudedAreaSolidTapered") for item in items):
+        return f.createIfcShapeRepresentation(ctx.body, "Body", "AdvancedSweptSolid", items)
     return shapes.swept_solid_representation(ctx, items)
 
 
@@ -306,6 +369,13 @@ def write_furniture(ctx: ExportContext) -> int:
         edges = sorted(
             math.hypot(corners[i + 1][0] - corners[i][0], corners[i + 1][1] - corners[i][1]) for i in range(2)
         )
+        width, depth = edges
+        if extra.get("facing_deg") is not None:
+            angle = math.radians(float(extra["facing_deg"]))
+            front = np.array([math.cos(angle), math.sin(angle)])
+            points = np.asarray([p for part in recon.solids for p in part["ring"]] if recon and recon.solids else ring)
+            width = float(np.ptp(points @ [-front[1], front[0]]))
+            depth = float(np.ptp(points @ front))
         props: dict[str, Any] = {
             "Label": str(extra.get("label") or ""),
             "SemanticLabel": str(extra.get("semantic_label") or ""),
@@ -313,7 +383,9 @@ def write_furniture(ctx: ExportContext) -> int:
             "Layer": str(extra.get("layer") or ""),
             "CatalogueKind": str(extra.get("catalogue_kind") or ""),
             "Length": f.create_entity("IfcLengthMeasure", float(edges[1])),
-            "Width": f.create_entity("IfcLengthMeasure", float(edges[0])),
+            "Width": f.create_entity("IfcLengthMeasure", float(width)),
+            "Depth": f.create_entity("IfcLengthMeasure", float(depth)),
+            "Mounting": str(extra.get("mounting") or "unknown"),
             "Height": f.create_entity("IfcLengthMeasure", float(z1 - z0)),
             "ZMin": f.create_entity("IfcLengthMeasure", float(z0)),
             "PartCount": len(recon.solids) if recon is not None and recon.solids else len(solid_parts),

@@ -12,6 +12,7 @@ from samcloud.bim.core.model import FurnitureElement, Scene
 from samcloud.bim.core.model.elements import OpaqueParams
 from samcloud.bim.core.model.scene import Storey
 from samcloud.bim.furniture import FurnitureMapping
+from samcloud.bim.furniture_recon.geometry import scene_solid
 
 CEILING_LAYER = "A-CLNG-OBJ"
 
@@ -30,11 +31,17 @@ def add_ceiling_objects(
     added = 0
     for entry in plan.ceiling_objects:
         try:
-            vertices = np.asarray(entry["mesh"]["vertices"], dtype=float) / upm
-            faces = [[int(v) for v in face] for face in entry["mesh"]["faces"]]
             polygon = Polygon(np.asarray(entry["footprint"], dtype=float) / upm)
-            z0, z1 = float(vertices[:, 2].min()), float(vertices[:, 2].max())
-            usable = polygon.is_valid and polygon.area > 1e-4 and z1 - z0 >= 0.01 and len(faces) >= 4
+            solids = [scene_solid(part, upm) for part in entry.get("solids") or []]
+            if solids:
+                z0, z1 = min(s["z_bottom"] for s in solids), max(s["z_top"] for s in solids)
+                shape = {"solids": solids}
+            else:
+                vertices = np.asarray(entry["mesh"]["vertices"], dtype=float) / upm
+                faces = [[int(v) for v in face] for face in entry["mesh"]["faces"]]
+                z0, z1 = float(vertices[:, 2].min()), float(vertices[:, 2].max())
+                shape = {"mesh": {"vertices": vertices.tolist(), "faces": faces}}
+            usable = polygon.is_valid and polygon.area > 1e-4 and z1 - z0 >= 0.01 and (bool(solids) or len(faces) >= 4)
         except (KeyError, TypeError, ValueError, IndexError):
             usable = False
         if not usable:
@@ -65,7 +72,7 @@ def add_ceiling_objects(
                     z_bottom=z0,
                     z_top=z1,
                     parts=[{"footprint": ring, "z_bottom": z0, "z_top": z1}],
-                    mesh={"vertices": vertices.tolist(), "faces": faces},
+                    **shape,
                     mounting="ceiling",
                     object_type=object_type,
                     colour=list(klass.colour),
@@ -80,7 +87,7 @@ def add_ceiling_objects(
                     class_key=klass.key,
                     facing_deg=None,
                     back_wall_id=None,
-                    shape_source="mesh",
+                    shape_source="parametric" if solids else "mesh",
                 ),
             )
         )
