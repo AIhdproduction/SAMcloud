@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 from samcloud.bim.invariants import door_backing
 from samcloud.bim.plan_model import load_refine_plan
@@ -29,6 +29,7 @@ from .walls import walls_fingerprint, walls_match, wall_lines
 _LOGGER = logging.getLogger(__name__)
 SNAP_TOLERANCE_M = 0.30  # a refined opening must lie this close to a measured wall face line of the current pass
 PARALLEL_TOLERANCE_DEG = 5.0
+TURNED_TOLERANCE_DEG = 15.0  # an opening follows its wall when that wall got its direction from its foot or lintel afterwards
 
 
 def load_matching_openings(cache_directory: Path | str, config: Settings | None = None) -> OpeningsResult | None:
@@ -51,7 +52,7 @@ def load_matching_openings(cache_directory: Path | str, config: Settings | None 
         return None
 
 
-def _snap_to_face(centre: np.ndarray, angle: float, face_lines: list[LineString], tolerance: float) -> tuple[np.ndarray, float] | None:
+def _snap_to_face(centre: np.ndarray, angle: float, face_lines: list[LineString], tolerance: float, parallel_deg: float = PARALLEL_TOLERANCE_DEG) -> tuple[np.ndarray, float] | None:
     """Project the centre onto the nearest roughly parallel face line within ``tolerance``; None when no face is near."""
     original_axis = np.asarray((math.cos(angle), math.sin(angle)))
     best: tuple[float, np.ndarray, np.ndarray] | None = None
@@ -63,7 +64,7 @@ def _snap_to_face(centre: np.ndarray, angle: float, face_lines: list[LineString]
             continue
         axis = axis / length
         deviation = math.degrees(math.asin(float(np.clip(abs(axis[0] * original_axis[1] - axis[1] * original_axis[0]), 0.0, 1.0))))
-        if deviation > PARALLEL_TOLERANCE_DEG:
+        if deviation > parallel_deg:
             continue
         offset = abs(float(np.dot(centre - start, np.asarray((-axis[1], axis[0])))))
         if offset > tolerance:
@@ -74,6 +75,12 @@ def _snap_to_face(centre: np.ndarray, angle: float, face_lines: list[LineString]
     if best is None:
         return None
     return best[1], math.atan2(float(best[2][1]), float(best[2][0])) % math.pi
+
+
+def _snap_to_wall(centre: np.ndarray, angle: float, face_lines: list[LineString], tolerance: float, turned_lines: list[LineString] | None) -> tuple[np.ndarray, float] | None:
+    """As ``_snap_to_face``; an opening standing in a wall whose direction was corrected (``turned_lines``) turns with it."""
+    beside = [line for line in turned_lines or [] if line.distance(Point(centre)) <= tolerance]
+    return _snap_to_face(centre, angle, beside, tolerance, TURNED_TOLERANCE_DEG) or _snap_to_face(centre, angle, face_lines, tolerance)
 
 
 class _ClosedSpan:
@@ -161,6 +168,7 @@ def apply_refined_openings(
     face_lines: list[LineString],
     units_per_metre: float,
     config: Settings | None = None,
+    turned_lines: list[LineString] | None = None,
 ) -> tuple[list[Opening], dict[str, Any]]:
     """Replace ``openings`` by the refined ones when a matching ``openings_3d.json`` exists.
 
@@ -181,7 +189,7 @@ def apply_refined_openings(
     replaced: list[Opening] = []
     dropped: list[str] = []
     for refined in result.openings:
-        placed = _snap_to_face(np.asarray(refined.center, float), float(refined.axis_angle), face_lines, snap)
+        placed = _snap_to_wall(np.asarray(refined.center, float), float(refined.axis_angle), face_lines, snap, turned_lines)
         if placed is None:
             dropped.append(refined.id)
             continue
@@ -189,7 +197,7 @@ def apply_refined_openings(
         replaced.append(to_plan_opening(refined, units_per_metre, (float(centre[0]), float(centre[1])), angle))
     closed: list[dict[str, Any]] = []
     for item in result.closed:
-        placed = _snap_to_face(np.asarray(item["center"], float), float(item["axis_angle"]), face_lines, snap)
+        placed = _snap_to_wall(np.asarray(item["center"], float), float(item["axis_angle"]), face_lines, snap, turned_lines)
         if placed is not None:  # a door candidate classified as no opening: the wall has to be closed over its span
             closed.append({"center": [round(float(placed[0][0]), 4), round(float(placed[0][1]), 4)], "axis_angle": round(float(placed[1]), 5), "width": round(float(item["width_m"]) * units_per_metre, 4), "thickness": round(float(item["wall_thickness_m"]) * units_per_metre, 4)})
     fills = host_side_spans(result.openings, load_refine_plan(cache_directory), config or load_openings_config(), [_ClosedSpan(item) for item in result.closed])

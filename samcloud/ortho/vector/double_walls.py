@@ -554,6 +554,7 @@ def build_double_walls(
         stats["cabinet_back_extensions"] = recovered
         stats["cabinet_fronts_replaced"] = len(units)
         unit_shapes.extend(units)
+    stats["double_wall_unseen_cores_filled"] = _fill_unseen_cores(runs, faces, valid_mask, grid, upm)
     if settings.leaf_walls:
         stats["double_wall_leaf_runs_dropped"] = _drop_leaf_runs(runs, faces, openings, upm, settings)
     spans = list(close_spans)
@@ -4043,6 +4044,40 @@ def _assign_thickness(runs: list[WallRun], faces: list[_Face], samples: list[_Sa
 def _axis_of(opening: Any) -> np.ndarray:
     angle = float(getattr(opening, "axis_angle", 0.0))
     return np.asarray((math.cos(angle), math.sin(angle)))
+
+
+def _fill_unseen_cores(runs: list[WallRun], faces: list[_Face], valid: np.ndarray, grid: RasterGrid, upm: float, max_gap_m: float = 0.35, angle_deg: float = 4.0) -> int:
+    """Two walls back to back with a narrow strip nobody saw between them are one wall core.
+
+    The thickness of both is assumed (their backs were never measured), so the strip is no cavity: both grow to its middle.  A strip
+    with points in it (a shaft, a niche) stays as it is."""
+    by_index = {face.index: face for face in faces}
+    grow: dict[int, float] = {}
+    for at, first in enumerate(runs):
+        for second in runs[at + 1:]:
+            a, b = by_index[first.face], by_index[second.face]
+            if min(first.thickness, second.thickness) <= 0.0 or not a.side or not b.side or not _parallel(a.direction, b.direction, angle_deg):
+                continue
+            if float(np.dot(a.normal * a.side, b.normal * b.side)) > 0.0:
+                continue
+            ends = sorted(float(np.dot(b.point(value) - a.start, a.direction)) for value in (second.start, second.end))
+            low, high = max(first.start, ends[0]), min(first.end, ends[1])
+            if high - low < 0.8 * upm:
+                continue
+            solid = a.normal * a.side
+            offset = a.point((low + high) / 2.0, 0.0)
+            other = float(np.dot(b.point(float(np.dot(offset - b.start, b.direction)), second.thickness) - offset, solid))
+            gap = other - first.thickness
+            if not 0.005 * upm < gap <= max_gap_m * upm:
+                continue
+            strip = np.vstack([[a.point(t, first.thickness + share * gap) for t in np.arange(low, high, 0.05 * upm)] for share in (0.2, 0.5, 0.8)])
+            if float(_lookup(valid, grid, strip).mean()) > 0.4:
+                continue
+            for index in (at, runs.index(second)):
+                grow[index] = max(grow.get(index, 0.0), gap / 2.0 + 0.001 * upm)
+    for index, more in grow.items():
+        runs[index].thickness += more
+    return len(grow)
 
 
 def _band(face: _Face, start: float, end: float, thickness: float) -> Polygon:

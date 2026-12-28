@@ -103,6 +103,7 @@ from samcloud.scan_cad.terraces import add_terraces
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
+from samcloud.ortho.vector.measured_lines import MeasuredLineSettings, add_measured_lines, drop_pieces_behind
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
 from samcloud.ortho.vector.labels import class_display_name, label_entities, load_label_settings, resolve_label_overlaps
 from samcloud.ortho.vector.door_rooms import DoorRoomSettings, door_bounded_rooms, opening_slab
@@ -171,6 +172,7 @@ class CleanPlanSettings:
     indoor_label_size: LabelSizeSettings = LabelSizeSettings()
     walls: DoubleWallSettings = DoubleWallSettings()
     indoor_wall_directions: DirectionSettings = DirectionSettings()
+    indoor_measured_lines: MeasuredLineSettings = MeasuredLineSettings()
     indoor_unobserved_edges: UnobservedEdgeSettings = UnobservedEdgeSettings()
     indoor_scan_walls: ScanWallSettings = ScanWallSettings()  # laser scans only (config/scan_profile.yaml)
     plan_polish: PlanPolishSettings = PlanPolishSettings()
@@ -268,6 +270,7 @@ def load_clean_plan_settings(path: Path | str | None = None) -> CleanPlanSetting
         indoor_label_size=section_of("indoor_label_size", LabelSizeSettings),
         walls=section_of("walls", DoubleWallSettings),
         indoor_wall_directions=DirectionSettings.from_mapping(data.get("indoor_wall_directions", {})),
+        indoor_measured_lines=MeasuredLineSettings(enabled=bool((data.get("indoor_measured_lines") or {}).get("enabled", True))),
         indoor_scan_walls=ScanWallSettings(**(data.get("indoor_scan_walls") or {})),
         indoor_unobserved_edges=UnobservedEdgeSettings.from_mapping(data.get("indoor_unobserved_edges", {})),
         plan_polish=section_of("plan_polish", PlanPolishSettings),
@@ -1026,6 +1029,13 @@ def _generate_indoor_clean_plan(
             furniture_faces, vertical.wall_bits, plan_settings.indoor_vertical.bins, bands["wall"][1] / 0.94, grid, units_per_metre,
             kept_faces=faces, settings=plan_settings.indoor_furniture_faces,
         )
+    foot_lines: list[dict[str, Any]] = []
+    if scan is None and plan_settings.indoor_measured_lines.enabled:
+        # Behind a washbasin, a cupboard or glass the wall band is empty, but the foot or the lintel of the wall shows its line.
+        measured_axis = _indoor_wall_axis([face.line for face in faces if face.kind == "line" and face.line is not None], [face.axis_snapped for face in faces if face.kind == "line" and face.line is not None])
+        faces, foot_lines = add_measured_lines(faces, vertical.wall_bits, vertical.bitmask, plan_settings.indoor_vertical.bins, bands["wall"][1] / 0.94, grid, units_per_metre, plan_settings.indoor_measured_lines, theta=measured_axis, floor=free_space)
+        if foot_lines:
+            _LOGGER.info("clean plan: %d wall line(s) read off the foot or the lintel: %s", len(foot_lines), foot_lines)
     theta = _indoor_wall_axis([face.line for face in faces if face.kind == "line" and face.line is not None], [face.axis_snapped for face in faces if face.kind == "line" and face.line is not None])
     ceiling_height = bands["wall"][1] / 0.94
     rooms_data = ceiling_rooms(
@@ -1052,6 +1062,10 @@ def _generate_indoor_clean_plan(
         ceiling_faces, ceiling_unobserved_dropped = [], 0  # a scan wall is measured, never completed
     if ceiling_unobserved_dropped:
         _LOGGER.info("clean plan: %d ceiling wall piece(s) on the edge of unscanned space dropped", ceiling_unobserved_dropped)
+    if foot_lines:
+        ceiling_faces, crossing = drop_pieces_behind(ceiling_faces, foot_lines, units_per_metre, plan_settings.indoor_measured_lines)
+        if crossing:
+            _LOGGER.info("clean plan: %d assumed wall piece(s) across or behind a measured wall line dropped", crossing)
     faces.extend(ceiling_faces)
     if plan_settings.indoor_unobserved_edges.enabled and scan is None:
         # Walls running into an unscanned corner meet there instead of the room cutting the corner off.
@@ -1107,7 +1121,7 @@ def _generate_indoor_clean_plan(
     doors_deduplicated = opening_candidate_count - len(openings)
     openings = [opening for opening in openings if not _opening_into_void(opening, classes != 0, grid, units_per_metre)]
     measured_openings = openings
-    openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings))
+    openings, openings_3d_info = _apply_refined_openings(openings, faces, project, level, units_per_metre, clean_plan_fingerprint(project, level, plan_settings), turned=[LineString([(x * units_per_metre, y * units_per_metre) for x, y in item["line"]]) for item in foot_lines])
     if scan is not None:
         openings = without_doors_above_parapets(scan, without_free_standing_doors(scan, openings, units_per_metre), units_per_metre)
     if opening_points and scan is None:
@@ -2058,7 +2072,7 @@ def _store_pass1_snapshot(cache_dir: Path, openings_3d_info: dict[str, Any], fin
     save_pass1_snapshot(cache_dir)
 
 
-def _apply_refined_openings(openings: list[Opening], faces: list[WallFace], project: Path, level: Level, units_per_metre: float, fingerprint: str) -> tuple[list[Opening], dict[str, Any]]:
+def _apply_refined_openings(openings: list[Opening], faces: list[WallFace], project: Path, level: Level, units_per_metre: float, fingerprint: str, turned: list[LineString] | None = None) -> tuple[list[Opening], dict[str, Any]]:
     """Hook: swap the 2D openings for the 3D-refined ones when a matching openings_3d.json exists (never fatal).
 
     Refined openings are applied only when a pure pass-1 snapshot of the current fingerprint exists; otherwise this pass
@@ -2073,7 +2087,7 @@ def _apply_refined_openings(openings: list[Opening], faces: list[WallFace], proj
         if openings_3d_sha256(cache_directory) is not None and not pass1_snapshot_is_current(cache_directory, fingerprint):
             return openings, {"sha256": "", "applied": False, "reason": "no current pass-1 snapshot yet"}
         face_lines = [face.line for face in faces if face.kind == "line" and face.line is not None]
-        return apply_refined_openings(openings, cache_directory, face_lines, units_per_metre)
+        return apply_refined_openings(openings, cache_directory, face_lines, units_per_metre, turned_lines=turned)
     except Exception:  # noqa: BLE001 - refinement is an optional improvement
         _LOGGER.warning("refined openings could not be applied; using the 2D openings", exc_info=True)
         return openings, {}
