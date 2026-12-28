@@ -145,3 +145,76 @@ def test_adjustment_times_solves_and_reports_each_checked_point(proposed, monkey
     assert "3 of 7 points checked" in home._phase_text("control_points", {"control_points": "running"}, checks[3])
     use_language(monkeypatch, "de")
     assert "3 von 7 Punkten geprüft" in home._phase_text("control_points", {"control_points": "running"}, checks[3])
+
+
+def _solution_for(residual_m: float, observations: list[dict]) -> dict:
+    return {"points": {"P1": {"residual_m": residual_m, "observations": observations}}}
+
+
+def test_apply_solution_keeps_matching_manual_click_across_switch() -> None:
+    solution_a = _solution_for(0.03, [
+        {"image": "a.jpg", "u": 100.0, "v": 200.0, "source": "auto", "enabled": True},
+        {"image": "b.jpg", "u": 300.0, "v": 400.0, "source": "auto", "enabled": True},
+        {"image": "c.jpg", "u": 500.0, "v": 600.0, "source": "auto", "enabled": True},
+    ])
+    solution_b = _solution_for(0.05, [
+        {"image": "a.jpg", "u": 1014.0, "v": 200.0, "source": "auto", "enabled": True},
+        {"image": "b.jpg", "u": 350.0, "v": 450.0, "source": "auto", "enabled": True},
+    ])
+    detections = {"P1": {"observations": [{"image": "a.jpg", "u": 114.0, "v": 200.0, "source": "manual", "enabled": True}]}}
+
+    target_proposal.apply_solution(detections, solution_b)
+    entry = detections["P1"]
+    assert not entry.get("proposed") and "residual_m" not in entry
+    assert entry["observations"] == [{"image": "a.jpg", "u": 114.0, "v": 200.0, "source": "manual", "enabled": True}]
+
+    target_proposal.apply_solution(detections, solution_a)
+    assert entry["proposed"] is True and entry["residual_m"] == 0.03
+    by_image = {item["image"]: item for item in entry["observations"]}
+    assert set(by_image) == {"a.jpg", "b.jpg", "c.jpg"}
+    assert by_image["a.jpg"]["source"] == "manual" and (by_image["a.jpg"]["u"], by_image["a.jpg"]["v"]) == (114.0, 200.0)
+    assert by_image["b.jpg"]["source"] == "auto" and (by_image["b.jpg"]["u"], by_image["b.jpg"]["v"]) == (300.0, 400.0)
+    assert by_image["c.jpg"]["source"] == "auto" and (by_image["c.jpg"]["u"], by_image["c.jpg"]["v"]) == (500.0, 600.0)
+
+
+def test_apply_solution_skips_auto_finds_when_manual_click_is_far() -> None:
+    solution_a = _solution_for(0.03, [
+        {"image": "a.jpg", "u": 100.0, "v": 200.0, "source": "auto", "enabled": True},
+        {"image": "b.jpg", "u": 300.0, "v": 400.0, "source": "auto", "enabled": True},
+        {"image": "c.jpg", "u": 500.0, "v": 600.0, "source": "auto", "enabled": True},
+    ])
+    detections = {"P1": {"observations": [{"image": "a.jpg", "u": 1000.0, "v": 200.0, "source": "manual", "enabled": True}]}}
+
+    target_proposal.apply_solution(detections, solution_a)
+    entry = detections["P1"]
+    assert not entry.get("proposed") and "residual_m" not in entry
+    assert entry["observations"] == [{"image": "a.jpg", "u": 1000.0, "v": 200.0, "source": "manual", "enabled": True}]
+
+
+def test_apply_solution_skips_auto_finds_when_manual_click_photo_has_no_find() -> None:
+    solution_a = _solution_for(0.03, [
+        {"image": "a.jpg", "u": 100.0, "v": 200.0, "source": "auto", "enabled": True},
+        {"image": "b.jpg", "u": 300.0, "v": 400.0, "source": "auto", "enabled": True},
+        {"image": "c.jpg", "u": 500.0, "v": 600.0, "source": "auto", "enabled": True},
+    ])
+    detections = {"P1": {"observations": [{"image": "d.jpg", "u": 50.0, "v": 60.0, "source": "manual", "enabled": True}]}}
+
+    target_proposal.apply_solution(detections, solution_a)
+    entry = detections["P1"]
+    assert not entry.get("proposed") and "residual_m" not in entry
+    assert entry["observations"] == [{"image": "d.jpg", "u": 50.0, "v": 60.0, "source": "manual", "enabled": True}]
+
+
+def test_apply_solution_uses_all_three_finds_without_manual_clicks() -> None:
+    solution_a = _solution_for(0.03, [
+        {"image": "a.jpg", "u": 100.0, "v": 200.0, "source": "auto", "enabled": True},
+        {"image": "b.jpg", "u": 300.0, "v": 400.0, "source": "auto", "enabled": True},
+        {"image": "c.jpg", "u": 500.0, "v": 600.0, "source": "auto", "enabled": True},
+    ])
+    detections = {"P1": {"observations": []}}
+
+    target_proposal.apply_solution(detections, solution_a)
+    entry = detections["P1"]
+    assert entry["proposed"] is True and entry["residual_m"] == 0.03
+    assert [item["image"] for item in entry["observations"]] == ["a.jpg", "b.jpg", "c.jpg"]
+

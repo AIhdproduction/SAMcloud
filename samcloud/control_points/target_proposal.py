@@ -21,6 +21,8 @@ from samcloud.control_points.target_match import WEAK_LOG_CHANCE, Prior, Solutio
 from samcloud.control_points.target_search import TargetCandidate, merge_finds, photo_views, search_photos, visible_photos
 
 PROPOSALS_NAME = "target_proposals.json"
+# A manual click within this distance still means the same proposed target when switching back to a solution.
+SAME_MARK_PX = 40.0
 
 
 def model_cameras(reconstruction: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -130,7 +132,15 @@ def apply_solution(detections: dict[str, dict[str, Any]], solution: dict[str, An
         entry["observations"] = [item for item in entry["observations"] if item.get("source") == "manual"]  # also those switched off
         entry["triangulated_model_xyz"] = None
         found = (solution or {}).get("points", {}).get(name)
-        if found and not marks_of(entry):
+        if not found:
+            continue
+        by_image = {item["image"]: item for item in found["observations"]}
+        marks = marks_of(entry)
+        distances = [
+            float(np.hypot(item["u"] - by_image[item["image"]]["u"], item["v"] - by_image[item["image"]]["v"]))
+            for item in marks if item["image"] in by_image
+        ]
+        if not marks or (distances and max(distances) <= SAME_MARK_PX):
             clicked = {item["image"] for item in entry["observations"]}
             entry["observations"] += [dict(item) for item in found["observations"] if item["image"] not in clicked]
             entry["proposed"], entry["residual_m"] = True, float(found["residual_m"])
