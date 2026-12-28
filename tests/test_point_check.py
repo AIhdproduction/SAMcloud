@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
-"""Points that deserve a second look and a file with too few points are said clearly."""
+"""Points that deserve a second look, a height corrected without help and a file with too few points are said clearly."""
 
 from __future__ import annotations
 
@@ -88,17 +88,36 @@ def test_a_wrong_coordinate_is_yellow_in_the_proposal(proposed: Path) -> None:  
 def test_the_review_page_and_the_protocol_name_position_and_height(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project = _project(tmp_path / "flight")
     monkeypatch.setattr(state, "active_project_directory", project)
-    _write_report(project)
+    _write_report(project, height_datum={"whole_photo_search": True, "height_offset_m": 30.2, "inlier_count": 5})
     (project / "control_points" / "detections.json").write_text(json.dumps(
         {name: {"role": "pass", "status": "accepted", "observations": []} for name in REAL}), encoding="utf-8")
     use_language(monkeypatch, "de")
     payload = json.loads(application.control_point_markers().body)
     assert {marker["name"]: marker["light"] for marker in payload["markers"]}["J"] == "yellow"
-    assert "J (Lage 0.4 cm, Höhe -20.0 cm)" in payload["notice"]
+    assert "J (Lage 0.4 cm, Höhe -20.0 cm)" in payload["notice"] and "um -30.20 m korrigiert, anhand von 5 Passpunkten" in payload["notice"]
     section = collect.collect_protocol_data(project, language="de").sections["control_points"]
     story = texts(pdf.sec_control_points(ctx_for("de"), section))
-    assert "J liegt nach dem Ausgleich daneben" in story and "! " in story
+    assert "J liegt nach dem Ausgleich daneben" in story and "korrigiert, anhand von 5 Passpunkten" in story and "! " in story
     assert "Bewertung je Punkt" in story
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("language, height, point", [
+    ("de", "um -30.20 m korrigiert, anhand von 5 Passpunkten", "Höhe -20.0 cm"), ("en", "by -30.20 m, based on 5 control points", "height -20.0 cm")])
+async def test_the_start_page_reports_the_corrected_height(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str, height: str, point: str) -> None:
+    project = _project(tmp_path / "flight")
+    monkeypatch.setattr(state, "active_project_directory", project)
+    _write_report(project, height_datum={"whole_photo_search": True, "height_offset_m": 30.2, "inlier_count": 5})
+    use_language(monkeypatch, language)
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/")(_home_route)
+        await user.open("/")
+        await user.should_see(height)
+        await user.should_see(point)
+        await user.should_see(marker="control-point-notice-open")
+        _write_report(project, points=[], height_datum={"whole_photo_search": False, "height_offset_m": 30.2, "inlier_count": 5})
+        await user.open("/")
+        await user.should_not_see(marker="control-point-notice")
 
 
 @pytest.mark.anyio

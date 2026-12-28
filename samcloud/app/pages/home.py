@@ -305,7 +305,7 @@ def _render_no_position(project_directory: Path) -> None:
 
 
 def _render_control_point_notices(project_directory: Path) -> None:
-    """A file with too few points, and points that lie off after the adjustment."""
+    """A file with too few points, a height corrected without help, and points that lie off after the adjustment."""
     few = too_few_points_text(project_directory)
     lines = [few] if few else result_notices(project_directory)
     if not lines:

@@ -205,6 +205,7 @@
  "cp": {
   "point_legend": "Rating per point: ✓ below 10 cm, ! from 10 cm, ✗ from 25 cm (or from 4 times the median if that is more)",
   "noticeable": "Please check: {name} is off after the adjustment (position {position} cm, height {height} cm).",
+  "height_search": "The GPS height of the photos was wrong. The height was corrected by {metres} m, based on {count} control points SAMcloud found in the photos itself.",
   "without": "This project was processed without control points. The georeference is not based on control points.",
   "points": "Pass points and control points",
   "type": "Type",

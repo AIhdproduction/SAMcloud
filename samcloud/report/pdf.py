@@ -566,6 +566,8 @@ def sec_control_points(ctx: _Ctx, sec: Any) -> list[Any]:
     def shift() -> list[Any]:
         value = _num(data.get("height_shift_m"))
         out: list[Any] = []
+        if search := _d(data.get("height_search")):
+            out.append(ctx.p(tr("cp.height_search", metres=ctx.n(_num(search.get("metres")), 2), count=ctx.i(_num(search.get("points"))))))
         if value is not None:
             applied = data.get("height_shift_applied")
             note = tr("cp.applied") if applied else tr("cp.not_applied") if applied is not None else ""

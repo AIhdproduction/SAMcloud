@@ -84,3 +84,11 @@ def noticeable_points(points: list[Mapping[str, Any]]) -> list[tuple[str, float,
     found = [(str(point.get("name", point.get("id"))), _errors(point)) for point in points]
     found = [(name, errors) for name, errors in found if errors and levels[name] != "green"]
     return [(name, errors[1], errors[2]) for name, errors in sorted(found, key=lambda item: -item[1][0])]
+
+
+def searched_height(report: Mapping[str, Any]) -> tuple[float, int] | None:
+    """(metres the height of the model was moved, number of points) when targets found in the whole photos corrected the GPS."""
+    datum = report.get("height_datum") or {}
+    if not datum.get("whole_photo_search") or datum.get("height_offset_m") is None or (report.get("gate") or {}).get("passed") is not True:
+        return None
+    return -float(datum["height_offset_m"]), int(datum.get("inlier_count") or 0)
