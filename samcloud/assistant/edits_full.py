@@ -101,6 +101,10 @@ BULK_CHAIN_OPS = ("move_wall", "set_wall_thickness")  # chain defaults to False 
 
 # ----------------------------------------------------------------------------------------------------------- helpers
 
+ASSUMED_ANGLE_DEG = 5.0
+ASSUMED_INSIDE = 0.5  # share of an assumed piece inside the wall that takes its place
+
+
 def _xy(value: Any, name: str) -> tuple[float, float]:
     """A plan point [x, y] in metres (finite numbers)."""
     if not isinstance(value, (list, tuple)) or len(value) < 2:
@@ -273,6 +277,28 @@ def _join_end(plan: BuildingPlan, end: np.ndarray, u: np.ndarray, reach: float) 
     return best[1], best[2]
 
 
+def _assumed_walls_inside(plan: BuildingPlan, wall: PlanWall, band: Polygon, joins: list[str]) -> list[PlanWall]:
+    """The pieces a new computation put around an opening alone (no measured faces) where a stored edit adds the whole wall."""
+    upm = plan.units_per_metre or 1.0
+    p0, _p1, u, length = _wall_axis(wall)
+    found = []
+    for other in plan.walls:
+        if other.id in joins or not str(other.evidence or "").startswith("door"):
+            continue
+        try:
+            _q0, _q1, v, _length = _wall_axis(other)
+            inside = band.intersection(wall_band(other, upm)).area / max(wall_band(other, upm).area, 1e-12)
+        except EditError:
+            continue
+        if abs(float(u @ v)) < math.cos(math.radians(ASSUMED_ANGLE_DEG)) or inside < ASSUMED_INSIDE:
+            continue
+        spans = [(float((np.asarray(item.center[:2], dtype=float) - p0) @ u), float(item.width_m) * upm / 2.0)
+                 for item in plan.openings if item.host_wall_id == other.id]
+        if spans and all(half <= station <= length - half for station, half in spans):
+            found.append(other)
+    return found
+
+
 def _op_add_wall(ctx: _Context, op: EditOp) -> list[Change]:
     plan, upm = ctx.plan, ctx.upm
     start = np.asarray(_xy(op.params.get("start"), "start"), dtype=float) * upm
@@ -314,6 +340,18 @@ def _op_add_wall(ctx: _Context, op: EditOp) -> list[Change]:
         height_source="storey" if height is None else "assistant",
     )
     band = wall_band(wall, upm)
+    replaced = _assumed_walls_inside(plan, wall, band, joins) if ctx.replay else []
+    taken_over = {opening.id: snapshot(plan, "opening", opening) for opening in plan.openings if opening.host_wall_id in {item.id for item in replaced}}
+    gone = [Change(item.id, "wall", "removed", snapshot(plan, "wall", item), None, f"part of wall {wall_id}") for item in replaced]
+    old_band = unary_union([wall_band(item, upm) for item in replaced])
+    plan.walls = [item for item in plan.walls if item not in replaced]
+    for opening in plan.openings:
+        if opening.id in taken_over:  # its place along the wall stays, it lies in the new one
+            station = float((np.asarray(opening.center[:2], dtype=float) - start) @ u)
+            angle = math.atan2(float(u[1]), float(u[0]))
+            angle += math.pi if math.cos(angle - float(opening.axis_angle)) < 0.0 else 0.0
+            opening.center = [float(value) for value in start + u * station]
+            opening.axis_angle, opening.host_wall_id = float(angle % (2.0 * math.pi)), None
     # no duplicate of an existing wall (the walls it joins only touch it at its ends)
     for other in plan.walls:
         if other.id in joins or len(other.centreline) < 2:
@@ -342,7 +380,7 @@ def _op_add_wall(ctx: _Context, op: EditOp) -> list[Change]:
                             params={"id": wall_id, "opening": opening.id})
     plan.walls.append(wall)
     note = f"joined to {', '.join(joins)}" if joins else ""
-    changes = [Change(wall.id, "wall", "added", None, snapshot(plan, "wall", wall), note)]
+    changes = [Change(wall.id, "wall", "added", None, snapshot(plan, "wall", wall), note), *gone]
     if joins:
         ctx.notes.append(f"new wall {wall.id}: ends joined to {', '.join(joins)}")
     # unhosted openings inside the new band get it as host
@@ -351,7 +389,7 @@ def _op_add_wall(ctx: _Context, op: EditOp) -> list[Change]:
             continue
         if band.distance(Point(float(opening.center[0]), float(opening.center[1]))) > OPENING_HOST_REACH_M * upm:
             continue
-        before = snapshot(plan, "opening", opening)
+        before = taken_over.get(opening.id) or snapshot(plan, "opening", opening)
         opening.host_wall_id = wall.id
         opening.wall_thickness_m = thickness
         changes.append(Change(opening.id, "opening", "modified", before, snapshot(plan, "opening", opening),
@@ -376,7 +414,7 @@ def _op_add_wall(ctx: _Context, op: EditOp) -> list[Change]:
             plan.rooms.append(new_room)
             changes.append(Change(new_room.id, "room", "added", None, snapshot(plan, "room", new_room), f"split from {room.id} by wall {wall.id}"))
             ctx.notes.append(f"room {room.id} split by wall {wall.id}: new room {new_room.id} ({new_room.name})")
-    _update_bodies(ctx, Polygon(), band, wall.id)
+    _update_bodies(ctx, old_band if replaced else Polygon(), band, wall.id)
     return changes
 
 

@@ -47,9 +47,10 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import numpy as np
+from shapely.geometry import Polygon
 
 from samcloud.assistant.domains.base import HistoryBackend
-from samcloud.assistant.edits import FOUND_KEY, LOOSE_OPS, Change, EditError, EditOp, Proposal, diff_plans, find_element, resolve_signature, same_geometry, signature_of
+from samcloud.assistant.edits import FOUND_KEY, LOOSE_OPS, Change, EditError, EditOp, Proposal, diff_plans, find_element, resolve_signature, same_geometry, signature_of, still_fits
 from samcloud.assistant.paths import assistant_dir, plan_model_path, storey_gone
 from samcloud.assistant.visible_guard import KEY as VISIBLE_KEY
 from samcloud.bim.plan_model import OPENING_SIZES, BuildingPlan, PlanFurniture, load_plan_model, save_plan_model
@@ -397,6 +398,19 @@ class History:
             return None
         return plan
 
+    def _close_rooms(self, plan: BuildingPlan, base: BuildingPlan | None) -> BuildingPlan:
+        """``plan`` with its rooms extended to the wall where a wall or opening is gone (:mod:`samcloud.assistant.room_gaps`); a
+        room the user drew keeps its outline."""
+        if self.backend.kind != "indoor" or base is None:
+            return plan
+        from samcloud.assistant.room_gaps import close_room_gaps
+
+        drawn = [(op.get("params") or {}).get("outline") for record in self.active_edits() if user_owned(record)
+                 for op in record.get("ops") or [] if op.get("op") == "set_room_polygon"]
+        plan = copy.deepcopy(plan)
+        close_room_gaps(plan, base, [Polygon(outline).buffer(0) for outline in drawn if outline and len(outline) >= 3])
+        return plan
+
     def _sync(self, *, cloud: Any | None = None) -> ReapplyReport:
         """Bring plan_model.json, state.json and the base snapshot in line (call under the lock, after ``_read``).
 
@@ -421,20 +435,22 @@ class History:
         current = self.current_plan()
         if base is not None:
             expected = self._expected(base)
-            if expected is not None and self.backend.semantic_hash(expected) == self.backend.semantic_hash(current):
+            if expected is not None and self.backend.semantic_hash(current) in (
+                    self.backend.semantic_hash(expected), self.backend.semantic_hash(self._close_rooms(expected, base))):
                 self._write_state(current_hash, sizes_marked=0)  # the comparison ignores the marks
                 return ReapplyReport(active, [], self._mark_edited_sizes())
             if state is not None and state.get("pending_sha256") and current_hash == state.get("plan_model_sha256"):
                 # a commit stopped before plan_model.json was written: rebuild from base + the stored edits
                 plan, applied, stale = self._rebuild(base, cloud=cloud)
-                self._commit(plan)
+                self._commit(self._close_rooms(plan, base))
                 return ReapplyReport(applied, stale, True)
         # the pipeline rewrote plan_model.json: it is the new automatic base
         if base is not None and self.backend.kind == "indoor":
             self._remember_outlines(base)
         _atomic_write(self.base_path, self.plan_path.read_text(encoding="utf-8"))
-        plan, applied, stale = self._rebuild(self.backend.load(self.base_path), cloud=cloud)
-        self._commit(plan)
+        base = self.backend.load(self.base_path)
+        plan, applied, stale = self._rebuild(base, cloud=cloud)
+        self._commit(self._close_rooms(plan, base))
         LOGGER.info("assistant: re-applied %d edit(s), %d stale, level %s", len(applied), len(stale), self.level_id)
         return ReapplyReport(applied, stale, True)
 
@@ -449,6 +465,12 @@ class History:
                     now = signature_of(plan, element_id) or {}
                     if now.get("outline") and all(now.get(name) == signature.get(name) for name in ("center", "area_m2")):
                         signature["outline"] = now["outline"]
+            for data in record.get("ops") or []:  # walls an older version stored by their id alone
+                if data.get("op") == "align_walls_to_line":
+                    for element_id in sorted(_ids_in(data.get("params") or {}) - set(record.get("signatures") or {})):
+                        signature = signature_of(plan, element_id)
+                        if signature is not None:
+                            record.setdefault("signatures", {})[element_id] = signature
             try:
                 plan = reapply_edit(plan, record, backend=self.backend)
             except EditError:
@@ -631,7 +653,7 @@ class History:
                 record["request_id"] = str(request_id)
             self._link_user_input(record, photos)
             self.data["edits"].append(record)
-            self._commit(plan)
+            self._commit(self._close_rooms(plan, self.base_plan()))
             self.last_rebase = dict(rebase)
             self.last_notes = list(notes)
             return AcceptReport(edit_id, dict(rebase), list(notes))
@@ -697,7 +719,7 @@ class History:
             record["status"] = "undone"
             record["undone_at"] = _now()
             plan, applied, stale = self._rebuild(base, cloud=cloud)
-            self._commit(plan)
+            self._commit(self._close_rooms(plan, base))
             return UndoReport(edit_id, applied, stale, True)
 
     # ------------------------------------------------------------------------------------------------------- metadata
@@ -785,7 +807,7 @@ def _replay_with_mapping(plan: BuildingPlan, record: dict[str, Any], *, cloud: A
         except EditError as error:
             raise HistoryError(error.message, key="assistant.history.ambiguous", params=dict(error.params)) from error
         targeting = [data for data in kept if isinstance(data, dict) and data.get("target") == old_id]
-        if new_id is not None and backend.kind == "indoor" and any(data.get("op") not in LOOSE_OPS for data in targeting) and not same_geometry(plan, new_id, signature):
+        if new_id is not None and backend.kind == "indoor" and any(not still_fits(plan, new_id, signature, data) for data in targeting):
             raise EditError(f"Element {old_id} of this edit has another shape now.", key="assistant.history.element_changed", params={"id": old_id})
         if new_id is None:
             if targeting and all(str(data.get("op") or "").startswith("delete_") for data in targeting):
@@ -920,10 +942,10 @@ def _replay_by_parts(plan: BuildingPlan, record: dict[str, Any], refused: list[d
             users = [index for index in range(len(ops)) if index not in out and old_id in names[index]]
             if failed is None:
                 mapping[old_id] = new_id
-                if not same_geometry(plan, new_id, signatures[old_id]):
+                if not same_geometry(plan, new_id, signatures[old_id]):  # a rename or the same end of a longer wall still fits
                     changed = EditError(f"Element {old_id} of this edit has another shape now.", key="assistant.history.element_changed", params={"id": old_id})
                     for index in users:
-                        if ops[index].get("op") not in LOOSE_OPS:
+                        if ops[index].get("target") != old_id and ops[index].get("op") not in LOOSE_OPS or not still_fits(plan, new_id, signatures[old_id], ops[index]):
                             leave_out(index, changed)
             elif failed.key == "assistant.history.element_gone" and all(deletes[index] for index in users):
                 gone.add(old_id)  # deleted already
