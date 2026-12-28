@@ -1,6 +1,17 @@
 {
   "title": "Passpunkt- und Kontrollpunktprüfung",
+  "marks": {
+    "intro": "Die Bilder haben kein brauchbares GPS. Markiere mindestens 3 Passpunkte in je mindestens 2 Bildern (besser 4 oder mehr Punkte in je 3 bis 5 Bildern), danach rechnet SAMcloud weiter.",
+    "progress": "Fertig markiert: {ready} von {needed} Punkten.",
+    "one_more": "Noch 1 Bild fehlt bei: {names}.",
+    "inconsistent": "Die Klicks dieser Punkte passen zwischen den Bildern nicht zusammen: {names}. Prüfe, ob in jedem Bild derselbe Punkt markiert ist.",
+    "collinear": "Die markierten Punkte ({names}) liegen fast auf einer Linie. Markiere einen weiteren Punkt, der seitlich davon liegt.",
+    "mismatch": "Diese Punkte passen nicht zu den Koordinaten: {names}. Prüfe, ob der richtige Punktname gewählt ist und die Koordinaten stimmen.",
+    "ready": "{ready} Punkte sind markiert, das reicht. Du kannst die Verarbeitung jetzt fortsetzen. Mehr Punkte machen das Ergebnis genauer.",
+    "steps": "So geht es: 1. Punkt in der Tabelle wählen. 2. Foto anklicken. 3. Im ganzen Foto ungefähr auf den Punkt klicken. 4. Im vergrösserten Ausschnitt genau auf die Mitte klicken. Sobald 3 Punkte markiert sind, zeigt SAMcloud Vorschläge für die übrigen."
+  },
   "html": {
+    "whole_photo": "Ganzes Foto zeigen",
     "loading": "Kontrollpunkte werden geladen.",
     "optimize": "Optimieren",
     "continue": "Weiter verarbeiten",
@@ -19,6 +30,10 @@
     "col_tag_mm": "Tag-Grösse mm"
   },
   "js": {
+    "not_marked": "noch nicht markiert",
+    "suggested": "Vorschlag, bitte anklicken",
+    "click_near": "Klicke ungefähr auf den Punkt, dann wird die Stelle vergrössert.",
+    "click_exact": "Klicke genau auf die Mitte des Punkts. Mausrad: Zoom, ziehen: Verschieben.",
     "action_failed": "Aktion fehlgeschlagen",
     "quality_passed": "Qualitätsprüfung bestanden.",
     "quality_failed": "Qualitätsprüfung fehlgeschlagen",

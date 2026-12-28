@@ -11,6 +11,7 @@
     "classified_outdated": "The point cloud belongs to an older camera alignment. Finish the processing first",
     "no_cache": "No processing cache: enable it in the settings and process the project once",
     "dense_not_kept": "The dense cloud was not kept for this project; process it again from the start",
+    "control_points_failed": "The control points did not pass the check. Please review them on the control points page. Your marks are saved.",
     "control_points_not_waiting": "Control points are not waiting for continuation",
     "control_points_insufficient": "At least {points} control points with {observations} observations are required",
     "pipeline_exit": "Pipeline ended with exit code {code}. See reports/pipeline.log.",

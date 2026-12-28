@@ -14,7 +14,7 @@ from samcloud.app.components.protocol_panel import render_protocol_panel
 from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import t
 from samcloud.app.layout import render_page
-from samcloud.app.gcp_review import has_apriltag_review_data
+from samcloud.app.gcp_review import has_apriltag_review_data, marks_text
 from samcloud.app.pages.gcp_review import render_review_workspace
 from samcloud.app.state import state
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, apply_roles, read_apriltag_coordinates, load_observations, read_control_points, save_observations, write_control_points
@@ -81,6 +81,8 @@ def render() -> None:
         if project_directory is None or project is None:
             ui.label(t("control_points.no_project"))
             return
+        if marks_text(project_directory):
+            ui.label(t("gcp_review.marks.intro")).classes("text-amber-4").mark("marks-needed")
         control_directory = project_directory / "control_points"
         csv_path, observations_path = control_directory / "control_points.csv", control_directory / "observations.json"
         settings = project.setdefault("settings", {}).setdefault("control_points", {})

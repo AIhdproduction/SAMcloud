@@ -7,7 +7,9 @@ import re
 
 from nicegui import ui
 
+from samcloud.app.gcp_review import marks_text
 from samcloud.app.i18n import FALLBACK_LANGUAGE, catalogue, t
+from samcloud.app.state import state
 
 
 _JS_PREFIX = "gcp_review.js."
@@ -16,8 +18,11 @@ _HTML_TOKEN = re.compile(r"\[\[([A-Za-z0-9_.]+)\]\]")
 
 def render_review_workspace() -> None:
     """Render the marker table, filtered photo strip, and pixel-level viewer."""
+    missing = marks_text(state.active_project_directory) if state.active_project_directory else ""
     with ui.card().classes("w-full"):
         ui.label(t("gcp_review.title")).classes("text-lg font-medium")
+        if missing:
+            ui.label(t("gcp_review.marks.steps")).classes("sam-muted text-sm").mark("marks-steps")
         ui.html(_workspace_html(), sanitize=False).classes("w-full")
     ui.add_body_html(_workspace_script())
 
@@ -55,7 +60,7 @@ _WORKSPACE_HTML = """
     <div class="sam-gcp-table-wrap"><table class="sam-gcp-table"><thead><tr><th>[[gcp_review.html.col_active]]</th><th>[[common.name]]</th><th>[[gcp_review.html.col_role]]</th><th>X</th><th>Y</th><th>Z</th><th>[[gcp_review.html.col_error_x]]</th><th>[[gcp_review.html.col_error_y]]</th><th>[[gcp_review.html.col_error_z]]</th><th>[[gcp_review.html.col_error]]</th><th>[[gcp_review.html.col_projections]]</th><th>[[gcp_review.html.col_error_px]]</th><th>[[gcp_review.html.col_tag_mm]]</th><th>[[gcp_review.html.col_deviation]]</th></tr></thead><tbody data-table></tbody></table></div>
     <div class="sam-gcp-photos"><div class="sam-gcp-photos-head"><strong data-title>[[gcp_review.html.filter_photos]]</strong><button data-sort>[[gcp_review.html.sort_residual]]</button></div><div class="sam-gcp-strip" data-photos></div></div>
   </div>
-  <div class="sam-gcp-viewer"><div class="sam-gcp-info" data-info>[[gcp_review.html.viewer_help]]</div><div class="sam-gcp-photo-canvas" data-viewer></div></div>
+  <div class="sam-gcp-viewer"><div class="sam-gcp-actions" data-overview-bar hidden><button data-overview>[[gcp_review.html.whole_photo]]</button></div><div class="sam-gcp-info" data-info>[[gcp_review.html.viewer_help]]</div><div class="sam-gcp-photo-canvas" data-viewer></div></div>
 </section>
 """
 
@@ -78,6 +83,8 @@ _WORKSPACE_SCRIPT = """
 
     const state = {
       markers: [],
+      images: [],
+      overview: false,
       requestedHandled: false,
       selected: '',
       photos: [],
@@ -139,6 +146,8 @@ _WORKSPACE_SCRIPT = """
       });
     };
 
+    const overviewUrl = (photo, size) => '/api/control-points/overview?' + new URLSearchParams({image: photo.image, size: String(size)});
+
     const marker = () => state.markers.find(item => item.name === state.selected);
 
     const getPhotos = () => {
@@ -153,12 +162,17 @@ _WORKSPACE_SCRIPT = """
         return state.descending ? rb - ra : ra - rb;
       };
       detected.sort(sortFn);
-      return [...detected, ...predicted];
+      const listed = new Set(list.map(p => p.image));
+      // photos of a run without GPS: nothing is known about the point there yet
+      const unmarked = item.kind === 'apriltag' ? [] : state.images.filter(image => !listed.has(image))
+        .map(image => ({image, kind: 'unmarked', u: null, v: null, enabled: false}));
+      return [...detected, ...predicted, ...unmarked];
     };
 
     const renderSvgOverlay = (photo, originU, originV, S) => {
-      const r = Math.max(4, Math.min(14, S * 0.025));
+      const r = S > 1024 ? S * 0.012 : Math.max(4, Math.min(14, S * 0.025));
       const elements = [];
+      if (photo.u === null || photo.u === undefined) return '';
       if (photo.kind === 'predicted') {
         const px = photo.u - originU;
         const py = photo.v - originV;
@@ -197,7 +211,11 @@ _WORKSPACE_SCRIPT = """
 
     const renderGate = value => {
       const accepted = value.gate && value.gate.passed;
-      gate.classList.toggle('failed', !accepted);
+      gate.classList.toggle('failed', !accepted && !value.marks_ready);
+      if (value.message) {
+        gate.textContent = value.message;
+        return;
+      }
       const reasons = (value.gate && value.gate.reasons || []).join('; ');
       gate.textContent = accepted ? L.quality_passed : `${L.quality_failed}${reasons ? ': ' + reasons : ''}`;
     };
@@ -282,7 +300,9 @@ _WORKSPACE_SCRIPT = """
 
         const label2 = document.createElement('small');
         if (photo.kind === 'predicted') {
-          label2.textContent = L.not_detected;
+          label2.textContent = state.images.length ? L.suggested : L.not_detected;
+        } else if (photo.kind === 'unmarked') {
+          label2.textContent = L.not_marked;
         } else {
           const kindLabel = photo.kind === 'manual' ? L.manual : L.automatic;
           label2.textContent = photo.source === 'apriltag' ? L.apriltag_detected : `${number(photo.reprojection_px)} px · ${kindLabel}`;
@@ -298,10 +318,21 @@ _WORKSPACE_SCRIPT = """
           state.cropCenterU = photo.u;
           state.cropCenterV = photo.v;
           state.lastPhotoKey = photo.image;
+          state.overview = photo.kind === 'unmarked';
           renderViewer();
         };
 
         photos.append(thumb);
+
+        if (photo.kind === 'unmarked') {
+          const img = document.createElement('img');
+          img.loading = 'lazy';
+          img.src = overviewUrl(photo, 240);
+          img.alt = photo.image;
+          img.style.cssText = 'width:100%;height:100%;display:block;image-rendering:auto;';
+          mediaWrap.append(img);
+          return;
+        }
 
         fetch(cropUrl(photo, 96))
           .then(async res => {
@@ -329,6 +360,14 @@ _WORKSPACE_SCRIPT = """
     const updateInfoText = () => {
       const photo = state.photos[state.current];
       if (!photo) return;
+      if (state.overview) {
+        info.textContent = `${photo.image}: ${L.click_near}`;
+        return;
+      }
+      if (photo.kind === 'unmarked') {
+        info.textContent = `${photo.image}: ${L.click_exact}`;
+        return;
+      }
       const liveU = state.currentU !== null && !isNaN(state.currentU) ? state.currentU.toFixed(2) : Number(photo.u).toFixed(2);
       const liveV = state.currentV !== null && !isNaN(state.currentV) ? state.currentV.toFixed(2) : Number(photo.v).toFixed(2);
       const reproj = photo.reprojection_px !== null && photo.reprojection_px !== undefined ? ', ' + fmt(L.residual, {value: number(photo.reprojection_px)}) : '';
@@ -368,10 +407,13 @@ _WORKSPACE_SCRIPT = """
         return;
       }
 
-      const url = cropUrl(photo, 512, state.cropCenterU, state.cropCenterV);
+      const overview = state.overview;
+      const url = overview ? overviewUrl(photo, 1600) : cropUrl(photo, 512, state.cropCenterU, state.cropCenterV);
       try {
         const res = await fetch(url);
         if (!res.ok) return;
+        // another photo or view was chosen meanwhile
+        if (photo.image !== (state.photos[state.current] || {}).image || overview !== state.overview) return;
 
         const originU = parseFloat(res.headers.get('X-Crop-Origin-U') || '0');
         const originV = parseFloat(res.headers.get('X-Crop-Origin-V') || '0');
@@ -390,7 +432,9 @@ _WORKSPACE_SCRIPT = """
         const canvasW = viewer.clientWidth || 512;
         const canvasH = viewer.clientHeight || 430;
 
-        if (!keepView) {
+        if (overview) {
+          fitView();
+        } else if (!keepView) {
           const markerX = ((photo.u - originU) / cropSize) * 512;
           const markerY = ((photo.v - originV) / cropSize) * 512;
           state.panX = canvasW / 2 - markerX * state.zoom;
@@ -422,9 +466,10 @@ _WORKSPACE_SCRIPT = """
         fitView();
         state.currentU = null;
         state.currentV = null;
+        state.overview = photo.kind === 'unmarked';
       }
 
-      loadViewerCrop(false);
+      loadViewerCrop(photo.kind === 'unmarked');
     };
 
     viewer.onpointerdown = event => {
@@ -483,6 +528,15 @@ _WORKSPACE_SCRIPT = """
         const clickU = state.viewerOriginU + (offsetX / 512) * state.viewerCropSize;
         const clickV = state.viewerOriginV + (offsetY / 512) * state.viewerCropSize;
 
+        if (state.overview) {  // first the place, then the exact point
+          state.overview = false;
+          state.cropCenterU = clickU;
+          state.cropCenterV = clickV;
+          fitView();
+          await loadViewerCrop(true);
+          return;
+        }
+
         try {
           await post('/api/control-points/observation', {
             name: selected.name,
@@ -499,6 +553,7 @@ _WORKSPACE_SCRIPT = """
         return;
       }
 
+      if (state.overview) return;
       const canvasW = viewer.clientWidth || 512;
       const canvasH = viewer.clientHeight || 430;
       const viewCenterOffsetX = (canvasW / 2 - state.panX) / state.zoom;
@@ -560,6 +615,8 @@ _WORKSPACE_SCRIPT = """
         if (!response.ok) throw new Error((await response.json()).error || L.markers_failed);
         const value = await response.json();
         state.markers = value.markers || [];
+        state.images = value.images || [];
+        root.querySelector('[data-overview-bar]').hidden = !state.images.length;
         if (!state.requestedHandled) {
           state.requestedHandled = true;
           const requested = new URLSearchParams(window.location.search).get('marker');
@@ -581,6 +638,12 @@ _WORKSPACE_SCRIPT = """
       state.descending = !state.descending;
       renderPhotos();
       renderViewer();
+    };
+
+    root.querySelector('[data-overview]').onclick = () => {
+      if (!state.photos[state.current]) return;
+      state.overview = true;
+      loadViewerCrop(false);
     };
 
     root.querySelector('[data-reload]').onclick = load;
@@ -628,7 +691,7 @@ _WORKSPACE_SCRIPT = """
       }
       const selected = marker(), photo = state.photos[state.current];
       if (!selected || !photo) return;
-      if (photo.kind === 'predicted' || photo.source === 'apriltag') return;
+      if (photo.kind === 'predicted' || photo.kind === 'unmarked' || photo.source === 'apriltag') return;
       try {
         if (event.key === 'Delete') {
           event.preventDefault();

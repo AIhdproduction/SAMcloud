@@ -26,6 +26,7 @@
     "stopped": "Von dir gestoppt",
     "error": "Der Lauf konnte nicht gestoppt werden. Prüfe das Projektprotokoll."
   },
+  "no_position": "Die Bilder haben kein brauchbares GPS. Das Modell wird ohne Lage und ohne sicheren Massstab berechnet. Mit Passpunkten bekommt es beides.",
   "workspace": {
     "continue_hint_earlier": "Die klassifizierte und gefilterte Punktwolke eines früheren Laufs ist noch vollständig da. Dieser Lauf kann fortgesetzt werden. Es fehlt noch: {steps}.",
     "continue_settings_changed": "Einstellungen oder Klassen wurden seit der Berechnung dieser Punktwolke geändert. Sie gelten erst nach einer neuen Klassifizierung. Beim Fortsetzen bleibt die bisherige Punktwolke.",

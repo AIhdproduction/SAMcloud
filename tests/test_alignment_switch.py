@@ -544,7 +544,7 @@ def test_the_height_correction_of_a_new_alignment_leaves_the_finished_project(tm
     new.write_text("{}", encoding="utf-8")
     model = new.parent / "sparse" / "0"; model.mkdir()
     monkeypatch.setitem(sys.modules, "pycolmap", SimpleNamespace(Reconstruction=lambda _path: SimpleNamespace()))
-    for name, value in {"camera_intrinsics": {}, "run_gcp_bundle_adjustment": {"intrinsics": {}}, "quality_gate": (False, [], {}),
+    for name, value in {"camera_intrinsics": {}, "_camera_spread": None, "run_gcp_bundle_adjustment": {"intrinsics": {}}, "quality_gate": (False, [], {}),
                         "populate_review_projections": None, "save_detections": None,
                         "build_control_point_report": {"gate": {"passed": False}, "points": []}}.items():
         monkeypatch.setattr(pipeline, name, lambda *_a, _value=value, **_k: _value)

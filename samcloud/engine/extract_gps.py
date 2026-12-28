@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import exifread
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,39 @@ def read_gps(image_path):
     return lat, lon, alt
 
 
+# Photos that can be aligned are taken metres apart; positions within two metres cannot tell them apart.
+SAME_PLACE_M = 2.0
+# Many photos with exactly the same position: the value was not measured for each photo. Within the error of an ordinary
+# GPS (3 m per axis, so about 10 m across) nothing of the flight is left in it.
+REPEATED_PER_POSITION = 5
+REPEATED_WITHIN_M = 10.0
+
+
+def spread_m(positions) -> float:
+    """Size of a set of positions, without the outermost 5 percent on each side (single wrong fixes do not count)."""
+    low, high = np.percentile(np.asarray(positions, dtype=float), [5, 95], axis=0)
+    return float(np.linalg.norm(high - low))
+
+
+def unusable_gps(positions) -> dict | None:
+    """Why the (lat, lon, alt) of the photos cannot place the model, or None when they can.
+
+    A flight counts by its size in all three directions: a facade flown up and down or a small circle is usable, a missing
+    height alone does no harm, and neither do some equal positions while hovering.
+    """
+    gps = np.asarray(positions, dtype=float).reshape(-1, 3)
+    if not len(gps):
+        return {"reason": "missing", "images": 0, "positions": 0, "spread_m": 0.0}
+    if len(gps) < 3:
+        return None
+    metres = (gps - gps[0]) * [111_320.0, 111_320.0 * np.cos(np.radians(gps[0, 0])), 1.0]
+    different = len(np.unique(np.round(metres, 2), axis=0))
+    size = spread_m(metres)
+    if size >= SAME_PLACE_M and different >= 3 and not (len(gps) >= REPEATED_PER_POSITION * different and size < REPEATED_WITHIN_M):
+        return None
+    return {"reason": "same_place", "images": len(gps), "positions": different, "spread_m": round(size, 2)}
+
+
 INPUT_HEIGHT_CHOICES = ("ellipsoidal", "ln02", "egm96")
 _VERTICAL_SOURCE_CRS = {"ln02": "EPSG:4326+5728", "egm96": "EPSG:4326+5773"}
 
@@ -219,6 +253,8 @@ def main():
     ap.add_argument("--out", required=True, help="output ref_images.txt path")
     ap.add_argument("--require-all", action="store_true",
                     help="fail if any supported image has no readable GPS EXIF")
+    ap.add_argument("--allow-none", action="store_true",
+                    help="write an empty file when no image at all has GPS EXIF")
     ap.add_argument("--input-height", default="ellipsoidal", choices=INPUT_HEIGHT_CHOICES,
                     help="datum of the EXIF GPSAltitude; ln02/egm96 are converted to ellipsoidal height")
     args = ap.parse_args()
@@ -248,6 +284,10 @@ def main():
         image_name = p.relative_to(images_dir).as_posix()
         lines.append(f"{image_name} {lat:.8f} {lon:.8f} {alt:.3f}")
 
+    if not lines and args.allow_none and image_paths:
+        Path(args.out).write_text("", encoding="utf-8")
+        print(f"No GPS EXIF found in any of the {len(image_paths)} images.")
+        return
     if not lines:
         sys.exit(
             f"No GPS EXIF found in any image in {images_dir}. "

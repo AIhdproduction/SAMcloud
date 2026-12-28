@@ -374,6 +374,8 @@ def quality_gate(reconstruction: Any, detections: dict[str, dict[str, object]], 
             entry["reason"] = "kein Target erkannt – bitte manuell setzen"
             continue
         required_projections = 2 if entry.get("role") == "control" else min_projections
+        if sum(item.get("source") == "manual" for item, _ in residuals if item.get("enabled", True)) >= 2:
+            required_projections = min(required_projections, int(settings.get("min_manual_projections", min_projections)))
         # Agisoft-style marker pixel error: residuals to the marker's estimated (triangulated) position;
         # the deviation from the surveyed reference is judged separately in metres below.
         active_items = [item for item, _ in residuals if item.get("enabled", True)]

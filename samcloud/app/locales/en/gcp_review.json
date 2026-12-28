@@ -1,6 +1,17 @@
 {
   "title": "Control and check point review",
+  "marks": {
+    "intro": "The photos have no usable GPS. Mark at least 3 control points in at least 2 photos each (better 4 or more points in 3 to 5 photos each), then SAMcloud continues.",
+    "progress": "Finished: {ready} of {needed} points.",
+    "one_more": "1 more photo is needed for: {names}.",
+    "inconsistent": "The clicks of these points do not agree between the photos: {names}. Check that the same point is marked in every photo.",
+    "collinear": "The marked points ({names}) lie almost on one line. Mark another point to the side of it.",
+    "mismatch": "These points do not match the coordinates: {names}. Check that the right point name is selected and the coordinates are correct.",
+    "ready": "{ready} points are marked, that is enough. You can continue the processing now. More points make the result more accurate.",
+    "steps": "How it works: 1. Select a point in the table. 2. Click a photo. 3. In the whole photo, click roughly on the point. 4. In the enlarged part, click exactly on its centre. As soon as 3 points are marked, SAMcloud suggests where the others are."
+  },
   "html": {
+    "whole_photo": "Show whole photo",
     "loading": "Loading control points.",
     "optimize": "Optimize",
     "continue": "Continue processing",
@@ -19,6 +30,10 @@
     "col_tag_mm": "Tag size mm"
   },
   "js": {
+    "not_marked": "not marked yet",
+    "suggested": "suggestion, please click",
+    "click_near": "Click roughly on the point, then this place is enlarged.",
+    "click_exact": "Click exactly on the centre of the point. Mouse wheel: zoom, drag: pan.",
     "action_failed": "Action failed",
     "quality_passed": "Quality check passed.",
     "quality_failed": "Quality check failed",

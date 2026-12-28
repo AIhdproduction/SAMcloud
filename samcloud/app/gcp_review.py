@@ -6,16 +6,23 @@ from __future__ import annotations
 import json
 import math
 import re
+from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 import cv2
 import numpy as np
 import yaml
+from PIL import Image
 
 from samcloud.acquisition.video import effective_image_directory
+from samcloud.app.i18n import t
 from samcloud.control_points.apriltags import load_tag_detections
-from samcloud.control_points.repository import load_detections
+from samcloud.control_points.manual_marks import (
+    MIN_MARKED_PHOTOS, MIN_MARKED_POINTS, MarksNeeded, predict_from_marks, seed_from_marks, usable_marks,
+)
+from samcloud.control_points.repository import load_detections, read_control_points, save_detections
 from samcloud.core.images import read_stored
 
 
@@ -139,7 +146,93 @@ def marker_payload(project_directory: Path) -> dict[str, object]:
         markers.append(marker_entry)
     present = {str(marker["name"]) for marker in markers}
     markers.extend(marker for marker in apriltag_marker_payload(project_directory) if marker["name"] not in present)
-    return _json_safe({"gate": report.get("gate", {"passed": False, "reasons": []}), "totals": report.get("totals", {}), "markers": markers})
+    payload = {"gate": report.get("gate", {"passed": False, "reasons": []}), "totals": report.get("totals", {}), "markers": markers}
+    if marks := _manual_marks(report):
+        payload.update(images=marks["images"], message=marks_text(project_directory), marks_ready=marks_ready(project_directory))
+    return _json_safe(payload)
+
+
+MARKS_LOCK = RLock()  # every click reads and writes detections.json
+
+
+def _manual_marks(report: dict[str, Any]) -> dict[str, Any] | None:
+    """Record of a run whose photos have no usable GPS: the points marked by hand place its model."""
+    marks = report.get("manual_marks")
+    return marks if isinstance(marks, dict) and isinstance(marks.get("images"), list) else None
+
+
+def _waits_for_marks(report: dict[str, Any]) -> bool:
+    return _manual_marks(report) is not None and "manual seeds needed" in ((report.get("gate") or {}).get("reasons") or [])
+
+
+def _marks_state(project_directory: Path) -> tuple[dict[str, Any], dict[str, int]]:
+    report = _load_report(project_directory / "reports" / "control_points_report.json")
+    if not _waits_for_marks(report):
+        return {}, {}
+    return report["manual_marks"], usable_marks(load_detections(project_directory / "control_points" / "detections.json"))
+
+
+def marks_ready(project_directory: Path) -> bool:
+    """Whether the points marked so far place the model."""
+    marks, counts = _marks_state(Path(project_directory))
+    return bool(marks) and not marks.get("reason") and sum(count >= MIN_MARKED_PHOTOS for count in counts.values()) >= MIN_MARKED_POINTS
+
+
+def marks_text(project_directory: Path) -> str:
+    """What the user has to do before a run without usable GPS can go on; empty when it does not wait for that."""
+    marks, counts = _marks_state(Path(project_directory))
+    if not marks:
+        return ""
+    ready = sum(count >= MIN_MARKED_PHOTOS for count in counts.values())
+    lines = [t("gcp_review.marks.intro")]
+    if ready < MIN_MARKED_POINTS:
+        lines.append(t("gcp_review.marks.progress", ready=ready, needed=MIN_MARKED_POINTS))
+        started = [name for name, count in counts.items() if 0 < count < MIN_MARKED_PHOTOS]
+        if started:
+            lines.append(t("gcp_review.marks.one_more", names=", ".join(started)))
+    elif marks.get("reason") in {"inconsistent", "collinear", "mismatch"}:
+        lines.append(t(f"gcp_review.marks.{marks['reason']}", names=", ".join(marks.get("names") or [])))
+    else:
+        lines.append(t("gcp_review.marks.ready", ready=ready))
+    return " ".join(lines)
+
+
+@lru_cache(maxsize=1)
+def _marking_model(directory: Path, _stamp: int) -> Any:
+    import pycolmap
+
+    return pycolmap.Reconstruction(directory)
+
+
+def refresh_marks(project_directory: Path) -> None:
+    """After a click: check whether the marked points place the model and suggest the other points in the photos."""
+    project_directory = Path(project_directory)
+    report_path = project_directory / "reports" / "control_points_report.json"
+    detections_path = project_directory / "control_points" / "detections.json"
+    with MARKS_LOCK:
+        report = _load_report(report_path)
+        if not _waits_for_marks(report):
+            return
+        detections = load_detections(detections_path)
+        for entry in detections.values():
+            entry.pop("predictions", None)
+        reason, names = "few", []
+        if sum(count >= MIN_MARKED_PHOTOS for count in usable_marks(detections).values()) >= MIN_MARKED_POINTS:
+            model = project_directory / "products" / "sparse" / "pre_gcp"
+            reconstruction = _marking_model(model, (model / "images.bin").stat().st_mtime_ns)
+            project = yaml.safe_load((project_directory / "project.samcloud.yml").read_text(encoding="utf-8")) or {}
+            crs = str((project.get("settings", {}).get("control_points") or {}).get("crs") or "EPSG:2056+5728")
+            points = read_control_points(project_directory / "control_points" / "control_points.csv")
+            try:
+                seed = seed_from_marks(reconstruction, points, detections, crs, local=crs.upper() == "LOCAL")
+            except MarksNeeded as needed:
+                reason, names = needed.reason, needed.names
+            else:
+                reason = None
+                predict_from_marks(reconstruction, seed, detections)
+        save_detections(detections_path, detections)
+        report["manual_marks"].update(reason=reason, names=names)
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
 def apriltag_marker_payload(project_directory: Path) -> list[dict[str, Any]]:
@@ -250,6 +343,31 @@ def image_crop(
     if not success:
         raise OSError("Could not encode image crop")
     return bytes(encoded), crop_size, origin_u, origin_v
+
+
+def image_overview(project_directory: Path, image: str, size: object) -> tuple[bytes, int, int, int]:
+    """The whole photo as a small square picture with the meaning of :func:`image_crop` (edge length and origin in photo pixels)."""
+    path = resolve_project_image(project_directory, image, "original")
+    try:
+        edge = max(64, min(2400, int(float(size))))
+    except (TypeError, ValueError) as error:
+        raise ValueError("Image size must be a number") from error
+    with Image.open(path) as header:
+        width, height = header.size  # as stored, like the pixels below
+    square = max(width, height)
+    flag = next((value for part, value in ((8, cv2.IMREAD_REDUCED_COLOR_8), (4, cv2.IMREAD_REDUCED_COLOR_4),
+                                           (2, cv2.IMREAD_REDUCED_COLOR_2)) if square >= part * edge), cv2.IMREAD_COLOR)
+    pixels = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
+    if pixels is None:
+        raise FileNotFoundError("Image cannot be read")
+    edge = min(edge, square)
+    shown = (max(1, round(width * edge / square)), max(1, round(height * edge / square)))
+    canvas = np.zeros((edge, edge, 3), dtype=np.uint8)
+    canvas[:shown[1], :shown[0]] = cv2.resize(pixels, shown, interpolation=cv2.INTER_AREA)
+    success, encoded = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not success:
+        raise OSError("Could not encode image")
+    return bytes(encoded), square, 0, 0
 
 
 def clamp_crop_size(value: object) -> int:

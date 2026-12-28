@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _WINDOWS_NO_CONSOLE = 0x08000000
+CONTROL_POINTS_FAILED = "The control points did not pass the check."
 
 
 def _project_control_points_mode(project: dict[str, Any]) -> str:
@@ -425,8 +427,12 @@ class ProcessingManager:
         project = self._state.projects.load(project_directory)
         if project.get("workflow", {}).get("control_points") != "waiting":
             raise ValueError(t("processing.error.control_points_not_waiting"))
+        from samcloud.app.gcp_review import marks_ready, marks_text, refresh_marks
         from samcloud.control_points.repository import load_detections, load_observations, read_control_points
 
+        refresh_marks(project_directory)
+        if (missing := marks_text(project_directory)) and not marks_ready(project_directory):
+            raise ValueError(missing)
         settings = project.get("settings", {}).get("control_points", {})
         minimum_points = int(settings.get("min_points", 3))
         minimum_observations = int(settings.get("min_observations_per_point", 2))
@@ -680,10 +686,10 @@ class ProcessingManager:
             workflow["alignment"] = "completed"
             if mode == "after_alignment":
                 workflow["control_points"] = "waiting"
-            elif mode == "automatic":
+            elif mode == "automatic" or (
+                    mode == "auto" and (project_directory / "control_points" / "control_points.csv").is_file()):
                 report_path = project_directory / "reports" / "control_points_report.json"
                 try:
-                    import json
                     passed = bool(json.loads(report_path.read_text(encoding="utf-8")).get("gate", {}).get("passed"))
                 except (OSError, ValueError, json.JSONDecodeError):
                     passed = True
@@ -708,6 +714,12 @@ class ProcessingManager:
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 "progress": {"percent": 100, "stage": "Complete", "detail": ""},
             })
+        elif mode == "resume" and self._control_points_failed(project_directory, launched_at):
+            workflow["control_points"] = "waiting"  # the marked points are kept and can be corrected
+            project.setdefault("processing", {}).update({
+                "completed_at": datetime.now(timezone.utc).isoformat(), "last_error": CONTROL_POINTS_FAILED,
+                "progress": {"percent": 57, "stage": "Waiting for control points", "detail": ""},
+            })
         else:
             current = ("refinement" if mode in {"refine", "continue"} else "classification" if mode in ("reclassify", "scan")
                        else "alignment" if workflow.get("dense_cloud") == "queued" else "dense_cloud")
@@ -727,6 +739,16 @@ class ProcessingManager:
         self._state.projects.save(project_directory, project)
         with self._lock:
             self._jobs.pop(project_directory, None)
+
+    @staticmethod
+    def _control_points_failed(project_directory: Path, since: float) -> bool:
+        """Whether this run ended at the check of the control points."""
+        report_path = project_directory / "reports" / "control_points_report.json"
+        try:
+            return (report_path.stat().st_mtime >= since - 1
+                    and json.loads(report_path.read_text(encoding="utf-8"))["gate"]["passed"] is False)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
 
     def _watch_export(self, project_directory: Path, process: subprocess.Popen[str]) -> None:
         return_code = process.wait()
@@ -819,6 +841,8 @@ _PROGRESS_TEXT_KEYS = {
     "Improving and filtering": "processing.stage.improving_and_filtering",
     "Reclassifying": "processing.stage.reclassifying",
     "Thinning the points": "processing.scan.thinning",
+    CONTROL_POINTS_FAILED: "processing.error.control_points_failed",
+    "Waiting for control points": "home.stage.waiting_for_control_points",
     "Applying control points": "processing.stage.applying_control_points",
     "Complete": "processing.stage.complete",
     "Failed": "processing.stage.failed",

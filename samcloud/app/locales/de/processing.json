@@ -11,6 +11,7 @@
     "classified_outdated": "Die Punktwolke gehört zu einer älteren Ausrichtung der Kameras. Schliesse zuerst die Verarbeitung ab",
     "no_cache": "Kein Zwischenstand vorhanden: in den Einstellungen aktivieren und das Projekt einmal verarbeiten",
     "dense_not_kept": "Die dichte Punktwolke wurde für dieses Projekt nicht aufbewahrt; bitte von Anfang an neu verarbeiten",
+    "control_points_failed": "Die Passpunkte haben die Prüfung nicht bestanden. Bitte auf der Passpunkte-Seite prüfen. Deine Markierungen sind gespeichert.",
     "control_points_not_waiting": "Die Passpunkte warten nicht auf eine Fortsetzung",
     "control_points_insufficient": "Mindestens {points} Passpunkte mit je {observations} Beobachtungen sind erforderlich",
     "pipeline_exit": "Die Pipeline wurde mit Exit-Code {code} beendet. Siehe reports/pipeline.log.",

@@ -14,6 +14,7 @@ from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
 from samcloud.assistant import limit_wait
+from samcloud.app.gcp_review import marks_text
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.components.protocol_panel import render_protocol_panel
@@ -291,6 +292,16 @@ def _render_depth_model_failure(project_directory: Path) -> None:
             ui.label(f"{t('home.depth_model_missing')} {cause}").classes("text-sm text-amber-4")
 
 
+def _render_no_position(project_directory: Path) -> None:
+    """Say that the model has no position because the photos have no usable GPS and no control points placed it."""
+    products = project_directory / "products"
+    if ((products / "gps_ref_unusable.txt").is_file() and not (products / "gps_ref.txt").is_file()
+            and not (products / "georeference.json").is_file() and not marks_text(project_directory)):
+        with ui.row().classes("items-center justify-center gap-1 q-mt-sm no-wrap").mark("no-position"):
+            ui.icon("warning").classes("text-amber-4 text-sm")
+            ui.label(t("home.no_position")).classes("text-sm text-amber-4")
+
+
 def _render_wrong_places(project_directory: Path) -> None:
     """Warn that a part of a 360 degree video may stand at the wrong place in the model."""
     count = unsolved_places(project_directory)
@@ -360,6 +371,7 @@ def _render_project_workspace(project: dict | None) -> None:
         if state.active_project_directory:
             _render_depth_model_failure(state.active_project_directory)
             _render_wrong_places(state.active_project_directory)
+            _render_no_position(state.active_project_directory)
         workflow = _live_workflow(project)
         with ui.row().classes("q-mt-xl gap-3"):
             ui.button(t("home.workspace.review_settings"), icon="tune", on_click=lambda: ui.navigate.to("/settings")).classes("sam-button-primary")
@@ -390,6 +402,8 @@ def _render_project_workspace(project: dict | None) -> None:
         elif note is not None and not note.get("superseded"):
             _render_continue(project, state.active_project_directory, note)
         elif workflow.get("control_points") == "waiting":
+            if missing := marks_text(state.active_project_directory):
+                ui.label(missing).classes("text-amber-4 q-mt-md").style("max-width: 80%").mark("marks-needed")
             ui.button(
                 t("home.workspace.continue_processing"),
                 icon="play_arrow",
