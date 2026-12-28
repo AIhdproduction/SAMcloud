@@ -35,7 +35,7 @@ alignment: registered, total, registered_pct, unregistered_images[], submodels, 
     reprojection_error_px, matching_strategy, camera_model, cameras[{camera_id, model, width, height,
     params{...}}], images[{name, camera_id, center_xyz, reprojection_rms_px, observations}],
     overlap{cell_size, origin_xy, shape, counts, max, mean_over_occupied}, tiepoint_filter_passes[].
-control_points: points[{id, type ("target" | "apriltag"), role ("pass" | "control"), enabled, status,
+control_points: noticeable[[id, position error m, height error m]], height_search{metres, points} | None, points[{level, id, type ("target" | "apriltag"), role ("pass" | "control"), enabled, status,
     error_x_m, error_y_m, error_z_m, error_3d_m, images, excluded_reason}], rms_pass{x_m, y_m, z_m, xy_m, 3d_m,
     mean_reprojection_px, count}, rms_control{same}, height_shift_m, height_shift_applied, gcp_vs_shift{pre_gcp,
     post_gcp (checkpoint totals: rms_e_m, rms_n_m, rms_h_m, rms_2d_m, rms_3d_m, bias_h_m, n_points, name),
@@ -73,6 +73,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from samcloud.control_points.point_check import final_levels, noticeable_points, searched_height
 from samcloud.acquisition.recordings import load_manifest
 from samcloud.colmap.capture_sources import load_report
 from samcloud.core.licence_status import licence_status
@@ -515,6 +516,9 @@ def _control_points(b: _Builder) -> Section:
     totals = _dict(report.get("totals"))
     quick = _dict(report.get("quick_correction"))
     points = _error_points(report)
+    levels, height = final_levels(points), searched_height(report)
+    for point in points:
+        point["level"] = {"green": "good", "yellow": "warn", "red": "bad"}.get(levels.get(point["id"], ""))
     pre = sets.get("pre_gcp")
     post_name = next((name for name in sets if name != "pre_gcp" and ("gcp" in name or "after" in name)), None)
     gcp_vs_shift = None
@@ -524,7 +528,8 @@ def _control_points(b: _Builder) -> Section:
                         "height_shift_m": _num(quick.get("mean_dH_m", quick.get("height_offset_m")))}
     b.has = True
     b.data = {
-        "points": points, "rms_pass": _rms_block(_dict(totals.get("pass"))),
+        "points": points, "noticeable": [list(item) for item in noticeable_points(points)],
+        "height_search": {"metres": height[0], "points": height[1]} if height else None, "rms_pass": _rms_block(_dict(totals.get("pass"))),
         "rms_control": _rms_block(_dict(totals.get("control"))),
         "height_shift_m": _num(quick.get("height_offset_m", quick.get("mean_dH_m"))),
         "height_shift_applied": quick.get("applied"), "gcp_vs_shift": gcp_vs_shift,

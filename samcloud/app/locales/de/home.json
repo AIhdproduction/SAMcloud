@@ -26,6 +26,12 @@
     "stopped": "Von dir gestoppt",
     "error": "Der Lauf konnte nicht gestoppt werden. Prüfe das Projektprotokoll."
   },
+  "no_position": "Die Bilder haben kein brauchbares GPS. Das Modell wird ohne Lage und ohne sicheren Massstab berechnet. Mit Passpunkten bekommt es beides.",
+  "continue_at": {
+    "control_points": "Der Lauf wurde gestoppt. Er geht bei den Passpunkten weiter. Die Ausrichtung und deine Punkte bleiben erhalten.",
+    "dense_cloud": "Der Lauf wurde gestoppt. Er geht bei der dichten Punktwolke weiter. Ausrichtung und Passpunkte sind fertig und bleiben erhalten.",
+    "classification": "Der Lauf wurde gestoppt. Er geht bei der Klassifizierung weiter. Die dichte Punktwolke ist fertig und bleibt erhalten."
+  },
   "workspace": {
     "continue_hint_earlier": "Die klassifizierte und gefilterte Punktwolke eines früheren Laufs ist noch vollständig da. Dieser Lauf kann fortgesetzt werden. Es fehlt noch: {steps}.",
     "continue_settings_changed": "Einstellungen oder Klassen wurden seit der Berechnung dieser Punktwolke geändert. Sie gelten erst nach einer neuen Klassifizierung. Beim Fortsetzen bleibt die bisherige Punktwolke.",

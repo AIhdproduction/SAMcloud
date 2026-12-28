@@ -14,7 +14,7 @@ from samcloud.app.components.protocol_panel import render_protocol_panel
 from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import t
 from samcloud.app.layout import render_page
-from samcloud.app.gcp_review import has_apriltag_review_data
+from samcloud.app.gcp_review import has_apriltag_review_data, marks_text, too_few_points_text
 from samcloud.app.pages.gcp_review import render_review_workspace
 from samcloud.app.state import state
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, apply_roles, read_apriltag_coordinates, load_observations, read_control_points, save_observations, write_control_points
@@ -82,6 +82,7 @@ def render() -> None:
             ui.label(t("control_points.no_project"))
             return
         control_directory = project_directory / "control_points"
+        review_slot = ui.column().classes("w-full") if marks_text(project_directory) else None
         csv_path, observations_path = control_directory / "control_points.csv", control_directory / "observations.json"
         settings = project.setdefault("settings", {}).setdefault("control_points", {})
         settings.setdefault("crs", "EPSG:2056+5728"); settings.setdefault("min_points", 3); settings.setdefault("min_observations_per_point", 2)
@@ -289,6 +290,8 @@ def render() -> None:
 
         @ui.refreshable
         def table() -> None:
+            if few := too_few_points_text(project_directory):
+                ui.label(few).classes("text-amber-4 q-mt-md").mark("too-few-points")
             if (control_directory / "detections.json").is_file():
                 return
             control_points = points()
@@ -379,7 +382,13 @@ def render() -> None:
                 leave_one_out = point.get("leave_one_out_residual_m")
                 suffix = t("control_points.check.leave_one_out", value=f"{leave_one_out:.3f}") if leave_one_out is not None else ""
                 ui.label(t("control_points.check.point", name=point["name"], residual=f"{point['residual_m']:.3f}") + f"{suffix}{warning}").classes("text-red-4" if warning else "sam-muted")
-        import_table(); table(); workspace(); preview_panel()
+        import_table(); table()
+        if review_slot is not None:
+            with review_slot:
+                workspace()
+        else:
+            workspace()
+        preview_panel()
         render_protocol_panel(project_directory, project)
     render_page(t("control_points.page_title"), content, current_path="/control-points", wide=True)
 

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 import copy
 import math
 
@@ -155,16 +155,25 @@ def robust_helmert(
     }
 
 
-def helmert_start_usable(helmert: dict[str, Any] | None, plausible_count: int, horizontal_xy: np.ndarray) -> tuple[bool, str]:
+def helmert_start_usable(
+    helmert: dict[str, Any] | None, plausible_count: int, horizontal_xy: np.ndarray, *, unit_m: float = 1.0,
+) -> tuple[bool, str]:
     """Accept a Helmert start only from enough, clearly non-collinear inliers.
 
     ``horizontal_xy`` are the inliers' horizontal survey coordinates (E, N). The second-to-first singular value ratio
     of their centred cloud is the across-to-along width of the layout; below 0.2 the rotation about the long axis
     rests on a strip under a fifth of its length, so decimetre target errors already tilt the model by degrees.
+    Three checkpoints fit almost any similarity; they count when all of them agree closely and the GPS confirms the
+    result: nearly the same scale and no visible rotation. ``unit_m`` is the length of a model unit.
     """
     if helmert is None:
         return False, "fewer than three agreeing checkpoints"
     needed = max(4, -(-plausible_count // 2))
+    if len(helmert["inliers"]) == plausible_count == 3:
+        scale, turned, rms = helmert.get("scale", 0.0), helmert.get("rotation_deg", 180.0), helmert.get("rms_m", math.inf) * unit_m
+        if abs(scale - 1.0) > HELMERT_THREE_SCALE or turned > HELMERT_THREE_ROTATION_DEG or rms > HELMERT_THREE_RMS_M:
+            return False, f"three checkpoints do not agree well enough (scale {scale:.4f}, rotation {turned:.2f} deg, RMS {rms:.2f} m)"
+        needed = 3
     if len(helmert["inliers"]) < needed:
         return False, f"{len(helmert['inliers'])} inliers, at least {needed} needed"
     xy = np.asarray(horizontal_xy, dtype=float)
@@ -176,12 +185,15 @@ def helmert_start_usable(helmert: dict[str, Any] | None, plausible_count: int, h
 
 
 HELMERT_MIN_SPREAD_RATIO = 0.2
+HELMERT_THREE_SCALE = 0.02
+HELMERT_THREE_ROTATION_DEG = 3.0
+HELMERT_THREE_RMS_M = 0.3
 
 
 def run_gcp_bundle_adjustment(
     model_dir: Path, output_dir: Path, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray],
     *, pose_priors: list[Any] | None = None, prior_stddev: float = 3.0, second_pass: bool = True,
-    initial_translation: np.ndarray | None = None,
+    initial_translation: np.ndarray | None = None, progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Adjust with fixed pass points, optionally starting in the translated model frame of the supplied priors."""
     import pycolmap
@@ -192,8 +204,13 @@ def run_gcp_bundle_adjustment(
         reconstruction.transform(initial_sim3d(initial_translation))
     before = camera_intrinsics(reconstruction)
     priors_in_model_frame = initial_translation is not None
+    rounds = 2 if second_pass else 1
+    if progress:
+        progress(0, rounds)
     point_ids = _solve(reconstruction, detections, references, pose_priors, prior_stddev, priors_in_model_frame)
     if second_pass:
+        if progress:
+            progress(1, 2)
         _filter_tie_points(reconstruction, set(point_ids))
         # The marker tracks are rebuilt for the second solve, preventing their
         # observations from being treated as ordinary filtered tie points.
@@ -203,6 +220,8 @@ def run_gcp_bundle_adjustment(
         point_ids = _solve(reconstruction, detections, references, pose_priors, prior_stddev, priors_in_model_frame)
     output_dir.mkdir(parents=True, exist_ok=True)
     reconstruction.write(output_dir)
+    if progress:
+        progress(rounds, rounds)
     return {"pass_point_ids": point_ids, "intrinsics_before": before, "intrinsics": camera_intrinsics(reconstruction)}
 
 
@@ -374,6 +393,8 @@ def quality_gate(reconstruction: Any, detections: dict[str, dict[str, object]], 
             entry["reason"] = "kein Target erkannt – bitte manuell setzen"
             continue
         required_projections = 2 if entry.get("role") == "control" else min_projections
+        if sum(item.get("source") == "manual" for item, _ in residuals if item.get("enabled", True)) >= 2:
+            required_projections = min(required_projections, int(settings.get("min_manual_projections", min_projections)))
         # Agisoft-style marker pixel error: residuals to the marker's estimated (triangulated) position;
         # the deviation from the surveyed reference is judged separately in metres below.
         active_items = [item for item, _ in residuals if item.get("enabled", True)]
@@ -405,6 +426,7 @@ def quality_gate(reconstruction: Any, detections: dict[str, dict[str, object]], 
 def leave_one_out_errors(
     model_dir: Path, output_root: Path, detections: dict[str, dict[str, object]], references: dict[str, np.ndarray],
     *, pose_priors: list[Any] | None = None, prior_stddev: float = 3.0, initial_translation: np.ndarray | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, float | None]:
     """Measure each pass point after re-adjusting without that marker."""
     enabled = [name for name, entry in detections.items() if entry.get("role") == "pass" and entry.get("enabled")]
@@ -412,7 +434,9 @@ def leave_one_out_errors(
         return {name: None for name in detections}
     result: dict[str, float | None] = {name: None for name in detections}
     import pycolmap
-    for name in enabled:
+    if progress:
+        progress(0, len(enabled))
+    for index, name in enumerate(enabled, 1):
         reduced = copy.deepcopy(detections)
         reduced[name]["enabled"] = False
         output = output_root / f"leave_one_out_{name}"
@@ -420,6 +444,8 @@ def leave_one_out_errors(
                                   prior_stddev=prior_stddev, second_pass=False, initial_translation=initial_translation)
         metrics = point_metrics(pycolmap.Reconstruction(output), {name: detections[name]}, {name: references[name]})
         result[name] = float(metrics[name]["error_3d_m"])
+        if progress:
+            progress(index, len(enabled))
     return result
 
 

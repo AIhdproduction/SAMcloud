@@ -312,6 +312,7 @@ def ensure_estimate(project_dir, *, force: bool = False, classified=None) -> dic
     """Cached estimate or a fresh one (written to ``reports/scale_estimate.json``); never raises.
 
     Only for unreferenced projects without metric evidence; with real evidence nothing is estimated (returns ``None``)."""
+    from samcloud.core.georeferenced import can_be_georeferenced
     from samcloud.core.metric_scale import metric_scale_decision
 
     project = Path(project_dir)
@@ -322,7 +323,7 @@ def ensure_estimate(project_dir, *, force: bool = False, classified=None) -> dic
         if cached is not None:
             return cached
     try:
-        if (project / "products" / "georeference.json").is_file() or (project / "products" / "gps_ref.txt").is_file():
+        if can_be_georeferenced(project):
             return None
         if metric_scale_decision(project, use_evidence=True, with_estimate=False).known_scale:
             return None

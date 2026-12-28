@@ -14,6 +14,8 @@ from samcloud.acquisition.scan import is_scan
 from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
 from samcloud.assistant import limit_wait
+from samcloud.app.continue_run import next_step
+from samcloud.app.gcp_review import marks_text, result_notices, too_few_points_text
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.components.protocol_panel import render_protocol_panel
@@ -45,6 +47,7 @@ from samcloud.app.workflow_results import (
     stopped_after_cloud,
 )
 from samcloud.colmap.loops import unsolved_places
+from samcloud.core.georeferenced import is_georeferenced
 from samcloud.core.licence_status import depth_model_failure
 from samcloud.core.project_manager import apriltags_enabled
 from samcloud.engine import step_times
@@ -291,6 +294,29 @@ def _render_depth_model_failure(project_directory: Path) -> None:
             ui.label(f"{t('home.depth_model_missing')} {cause}").classes("text-sm text-amber-4")
 
 
+def _render_no_position(project_directory: Path) -> None:
+    """Say that the model has no position because the photos have no usable GPS and no control points placed it."""
+    products = project_directory / "products"
+    if ((products / "gps_ref_unusable.txt").is_file() and not (products / "gps_ref.txt").is_file()
+            and not is_georeferenced(project_directory) and not marks_text(project_directory)):
+        with ui.row().classes("items-center justify-center gap-1 q-mt-sm no-wrap").mark("no-position"):
+            ui.icon("warning").classes("text-amber-4 text-sm")
+            ui.label(t("home.no_position")).classes("text-sm text-amber-4")
+
+
+def _render_control_point_notices(project_directory: Path) -> None:
+    """A file with too few points, a height corrected without help, and points that lie off after the adjustment."""
+    few = too_few_points_text(project_directory)
+    lines = [few] if few else result_notices(project_directory)
+    if not lines:
+        return
+    with ui.column().classes("items-center gap-1 q-mt-sm").style("max-width: 80%").mark("control-point-notice"):
+        for line in lines:
+            ui.label(line).classes("text-sm text-amber-4")
+        ui.button(t("home.workspace.review_control_points"), icon="my_location", on_click=lambda: ui.navigate.to("/control-points")).props(
+            "outline dense no-caps").classes("sam-button-secondary").mark("control-point-notice-open")
+
+
 def _render_wrong_places(project_directory: Path) -> None:
     """Warn that a part of a 360 degree video may stand at the wrong place in the model."""
     count = unsolved_places(project_directory)
@@ -360,6 +386,8 @@ def _render_project_workspace(project: dict | None) -> None:
         if state.active_project_directory:
             _render_depth_model_failure(state.active_project_directory)
             _render_wrong_places(state.active_project_directory)
+            _render_no_position(state.active_project_directory)
+            _render_control_point_notices(state.active_project_directory)
         workflow = _live_workflow(project)
         with ui.row().classes("q-mt-xl gap-3"):
             ui.button(t("home.workspace.review_settings"), icon="tune", on_click=lambda: ui.navigate.to("/settings")).classes("sam-button-primary")
@@ -389,7 +417,12 @@ def _render_project_workspace(project: dict | None) -> None:
             _render_processing_progress(project)
         elif note is not None and not note.get("superseded"):
             _render_continue(project, state.active_project_directory, note)
-        elif workflow.get("control_points") == "waiting":
+        elif workflow.get("control_points") == "waiting" or next_step(project, state.active_project_directory) is not None:
+            if isinstance((project.get("processing") or {}).get("continue_at"), dict):
+                ui.label(t(f"home.continue_at.{next_step(project, state.active_project_directory)}")).classes(
+                    "sam-muted text-sm q-mt-md").style("max-width: 80%").mark("continue-at")
+            if missing := marks_text(state.active_project_directory):
+                ui.label(missing).classes("text-amber-4 q-mt-md").style("max-width: 80%").mark("marks-needed")
             ui.button(
                 t("home.workspace.continue_processing"),
                 icon="play_arrow",
@@ -754,7 +787,8 @@ def _phase_text(stage: str, statuses: dict, progress: dict) -> str:
     # A remaining time only belongs to a phase of a run that is actually going on.
     eta = _phase_eta(stage, statuses, progress) if statuses.get(stage) in {"running", "queued"} else None
     detail = ""
-    if stage == "acquisition" and statuses.get(stage) == "running" and progress.get("stage_key") in {"prepare_images", "scan_import"}:
+    if (statuses.get(stage) == "running" and progress.get("stage_key") in {"prepare_images", "scan_import", "control_points"}
+            and stage == _phase_of_stage(progress["stage_key"])):
         detail = str(display_progress_text(progress.get("detail") or ""))
     parts = [f"{percent:.0f}%"]
     if detail:
@@ -934,7 +968,7 @@ def _render_processing_progress(project: dict) -> None:
             ))
         else:
             stage_label.set_text(t("home.progress.stage_percent", stage=stage_text, percent=f"{percent:.0f}"))
-        if snapshot.get("detail") and (snapshot.get("stage_key") == "prepare_images" or is_scan(current_project)):
+        if snapshot.get("detail") and (snapshot.get("stage_key") in {"prepare_images", "control_points"} or is_scan(current_project)):
             stage_label.set_text(f"{stage_label.text} · {display_progress_text(snapshot['detail'])}")
         if snapshot.get("photo_total") and not is_scan(current_project):  # a scan counts tiles, see the detail
             photo_label.set_text(t(

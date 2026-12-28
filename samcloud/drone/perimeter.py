@@ -111,7 +111,7 @@ def camera_positions_lv95(project_dir) -> np.ndarray:
 
     path = Path(project_dir) / "products" / "gps_ref.txt"
     if not path.is_file():
-        return np.zeros((0, 2))
+        return _placed_cameras_lv95(Path(project_dir))
     rows = []
     for line in path.read_text(encoding="utf-8").splitlines():
         parts = line.split()
@@ -127,25 +127,40 @@ def camera_positions_lv95(project_dir) -> np.ndarray:
     return np.column_stack([e, n])
 
 
+def _placed_cameras_lv95(project: Path) -> np.ndarray:
+    """Camera centres (N, 2) in LV95 of a model without camera GPS that control points placed; empty for any other."""
+    from samcloud.drone.frames import enu_to_lv95
+    from samcloud.pointcloud.georeference import georeference_is_control_point_based, load_georeference
+
+    path = project / "products" / "georeference.json"
+    if not georeference_is_control_point_based(path):
+        return np.zeros((0, 2))
+    centres = _model_centres(project)
+    return enu_to_lv95(centres, load_georeference(path))[:, :2] if len(centres) else np.zeros((0, 2))
+
+
 def camera_positions_local(project_dir, frame: LocalFrame) -> np.ndarray:
     """Registered camera centres (N, 2) in metres of an unreferenced (LOCAL) model: the final sparse model lives in the
     same axes as the cloud, so only the unit scale of the frame applies. Empty without a readable sparse model."""
+    return _model_centres(Path(project_dir))[:, :2] / (float(frame.units_per_metre) or 1.0)
+
+
+def _model_centres(project_dir: Path) -> np.ndarray:
+    """Registered camera centres (N, 3) of the final sparse model, empty without a readable one."""
     from samcloud.core.sparse_model import resolve_sparse_model
 
     model = resolve_sparse_model(Path(project_dir) / "products" / "sparse")
     if model is None:
-        return np.zeros((0, 2))
+        return np.zeros((0, 3))
     try:
         import pycolmap
 
         rec = pycolmap.Reconstruction(model)
-        centres = [np.asarray(rec.image(i).projection_center(), float)[:2] for i in rec.reg_image_ids()]
+        centres = [np.asarray(rec.image(i).projection_center(), float) for i in rec.reg_image_ids()]
     except Exception as error:  # noqa: BLE001 - unreadable model: no hull, the cloud stays unclipped
         logger.warning("camera centres of %s unreadable: %s", model, error)
-        return np.zeros((0, 2))
-    if not centres:
-        return np.zeros((0, 2))
-    return np.asarray(centres, float) / (float(frame.units_per_metre) or 1.0)
+        return np.zeros((0, 3))
+    return np.asarray(centres, float).reshape(-1, 3)
 
 
 def _camera_positions_plan(project_dir, frame: LocalFrame) -> np.ndarray:

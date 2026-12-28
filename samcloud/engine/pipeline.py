@@ -59,13 +59,20 @@ from samcloud.core.configuration import CONFIG_DIRECTORY, CONFIG_OVERLAY_ENV, ef
 from samcloud.core.processes import FINISHED_CLOUD, finished_cloud, forget_finished_cloud, note_finished_cloud, supersede_finished_cloud
 from samcloud.core.licence_status import FEATURES_RECORD, RESULT_RECORD, copy_features_record, write_result_record
 from samcloud.core.project_manager import ProjectManager, default_splat
+from samcloud.core.georeferenced import LOCAL_SURVEY_FRAME, can_be_georeferenced, in_local_survey_frame, is_georeferenced
 from samcloud.core.outdated import cameras_replaced, cameras_unfinished, clear_outdated, is_outdated, mark_outdated
 from samcloud.core.storage import compact_project, ensure_available, ensure_text_model, release_after_fusion, remove_generated, storage_settings, unshare
 from samcloud.engine.run_summary import RunSummary
 from samcloud.engine.fine_terms import LABELS_NAME, SOURCE_NAME, attach_fine_terms, snapshot_fine_terms
 from samcloud.engine.instances import SOURCE_NAME as INSTANCES_SOURCE_NAME, attach_instances, snapshot_instances
-from samcloud.engine.extract_gps import dji_rtk_fix_counts, rtk_request_check
+from samcloud.engine.extract_gps import dji_rtk_fix_counts, rtk_request_check, spread_m, unusable_gps
 from samcloud.control_points.georeference import coordinates_to_ecef, enu_rotation_at_ecef, gcp_georeference_from_ecef, georeference_from_control_points, save_control_point_report
+from samcloud.control_points.manual_marks import (
+    MARK_FIT_M, MIN_MARKED_PHOTOS, MarksNeeded, drop_contradicting_detections, predict_from_marks, seed_from_marks, unmarked_detections,
+)
+from samcloud.control_points.target_proposal import (
+    active_solution, apply_solution, find_candidates, load_proposals, match_metric_candidates, proposal_key, propose, save_proposals,
+)
 from samcloud.control_points.model_transform import transform_text_model
 from samcloud.control_points.repository import APRILTAG_CSV_NAME, load_detections, load_observations, read_apriltag_coordinates, read_control_points, save_detections, save_observations
 from samcloud.control_points.apriltags import (
@@ -77,8 +84,8 @@ from samcloud.control_points.apriltags import (
 from samcloud.control_points.auto_detect import _similarity, automatic_detection, estimate_gps_height_offset, populate_undistorted_coordinates, survey_datum_offset, triangulate_observations
 from samcloud.control_points.adjustment import apply_initial_transform, helmert_start_usable, robust_helmert, build_control_point_report, camera_intrinsics, leave_one_out_errors, populate_review_projections, pose_priors_in_model_frame, quality_gate, run_gcp_bundle_adjustment
 from samcloud.pointcloud.georeference import (
-    fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
-    georeference_is_control_point_based, load_georeference, save_georeference,
+    camera_centres, fit_enu_to_ecef, fit_similarity, format_residuals, gcp_georeference_for_cloud_frame,
+    georeference_is_control_point_based, load_georeference, read_gps_ref, save_georeference,
 )
 from samcloud.engine import alignment_switch, step_times
 from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, review_units, stage_units, time_range
@@ -107,6 +114,7 @@ class ProgressTracker:
 
     def begin(self, key: str, units: float | None = None) -> None:
         if self.estimator is not None:
+            self._detail = ""
             self.estimator.start_stage(key, units)
             self.write(force=True)
 
@@ -130,6 +138,11 @@ class ProgressTracker:
     def feed_line(self, line: str) -> None:
         if self.estimator is not None and self.estimator.parse_line(line):
             self.write()
+
+    def report_adjustment(self, done: int, total: int, detail: str) -> None:
+        if self.estimator is not None:
+            self.estimator.update_rounds(done, total)
+            self.update(57, "Applying control points", detail)
 
     def write(self, *, force: bool = False) -> None:
         """Replace the file as a whole. A file that cannot be written (locked, disk full) never stops the run."""
@@ -484,8 +497,9 @@ def _build_estimator(
                  ("mapping", num_images)]
         if tiepoints.get("enabled", True):
             plan.append(("tiepoint_filtering", num_images))
-    if automatic:
-        plan.append(("control_points", num_images))
+    point_count = getattr(args, "control_point_count", 0)
+    if automatic or (getattr(args, "resume_after_control_points", False) and point_count):
+        plan.append(("control_points", stage_units("control_points", images=num_images, points=point_count)))
     plan.append(("undistortion", num_images))
     if not args.stop_after_alignment:
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
@@ -538,7 +552,7 @@ def _plan_geometry_refinement(progress: "ProgressTracker | None", georeferenced:
 
 def _may_be_georeferenced(outdir: Path) -> bool:
     """Georeference state a resume run starts from (GPS reference to fit, or an AprilTag survey frame)."""
-    return (outdir / "gps_ref.txt").is_file() or _local_tag_georeferenced(outdir)
+    return can_be_georeferenced(outdir.parent)
 
 
 def _panorama_source_width(args) -> int | None:
@@ -850,7 +864,7 @@ def _write_final_model(sparse_dir: Path, model0: Path) -> None:
     (sparse_dir / "final_model.txt").write_text(model0.name + "\n", encoding="utf-8")
 
 
-LOCAL_TAGS_FRAME = "local_tags"
+LOCAL_TAGS_FRAME = LOCAL_SURVEY_FRAME
 
 
 def _is_local_crs(crs: str | None) -> bool:
@@ -860,15 +874,30 @@ def _is_local_crs(crs: str | None) -> bool:
 
 def _local_tag_georeferenced(outdir: Path) -> bool:
     """True when the passed AprilTag step placed the model into local survey coordinates (no georeference.json)."""
-    try:
-        report = json.loads((outdir.parent / "reports" / "control_points_report.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(report, dict) and report.get("source_frame") == LOCAL_TAGS_FRAME
+    return in_local_survey_frame(outdir.parent)
 
 
 def _is_georeferenced(outdir: Path) -> bool:
-    return (outdir / "georeference.json").is_file() or _local_tag_georeferenced(outdir)
+    return is_georeferenced(outdir.parent)
+
+
+def _resumed_georeference(outdir: Path, sparse_txt: Path, summary: RunSummary) -> bool:
+    """Georeference state of a run that continues with an existing model: placed by control points first, then by GPS."""
+    if _local_tag_georeferenced(outdir):
+        return True
+    georeference_path, gps_ref_path = outdir / "georeference.json", outdir / "gps_ref.txt"
+    if not can_be_georeferenced(outdir.parent):
+        return False
+    if not gps_ref_path.is_file() and not georeference_is_control_point_based(georeference_path):
+        return True  # nothing to fit again; the stored one stays
+    try:
+        georeference = _write_camera_centre_georeference(sparse_txt, gps_ref_path, georeference_path)
+        if georeference is not None:
+            summary.settings["georeference_residual_m"] = georeference["residual_m"]
+    except Exception as error:  # noqa: BLE001 - as in the full run
+        print(f"WARNING: Could not create GPS georeference: {error}")
+        return False
+    return True
 
 
 def _write_camera_centre_georeference(
@@ -1421,6 +1450,26 @@ def _analyze_model(colmap: str, model_path: Path, summary: RunSummary) -> dict[s
     return stats
 
 
+# An adjustment corrects the size of a model by percent. Several times larger or smaller: it was pulled together or apart.
+MAX_SIZE_CHANGE = 3.0
+
+
+def _camera_spread(model_path: Path) -> float | None:
+    """Extent of the camera positions in model units, None when the model has too few cameras to tell."""
+    try:
+        centres = list(camera_centres(model_path).values())
+    except (OSError, ValueError):
+        return None
+    return spread_m(centres) if len(centres) >= 3 else None
+
+
+def _size_changed(before: float | None, after: float | None) -> str | None:
+    """Message when an adjustment changed the extent of the cameras several times over."""
+    if not before or after is None or 1.0 / MAX_SIZE_CHANGE <= after / before <= MAX_SIZE_CHANGE:
+        return None
+    return f"camera extent changed from {before:.3f} to {after:.3f}"
+
+
 def _run_tiepoint_filtering(
     colmap: str,
     model_path: Path,
@@ -1485,6 +1534,12 @@ def _run_tiepoint_filtering(
             summary.record_stage(f"Bundle adjustment pass {index}", time.perf_counter() - started_at)
         else:
             run(adjustment, summary=summary, stage=f"Bundle adjustment pass {index}")
+        changed = _size_changed(_camera_spread(filtered_model), _camera_spread(adjusted_model))
+        if changed:
+            entry["skipped"] = f"adjustment not used: {changed}"
+            print(f"WARNING: Bundle adjustment pass {index} was not used: {changed}.")
+            statistics.append(entry)
+            continue
         current_model = adjusted_model
         entry["skipped"] = False
         statistics.append(entry)
@@ -1709,9 +1764,8 @@ def _resume_automatic_control_points(
         images_dir = Path(args.images).resolve()
     else:
         raise ValueError("The original image directory (--images) is required to continue automatic control points")
-    image_list_path = outdir / "image_list.txt"
     if progress and progress.estimator is None:
-        num_images = len([l for l in image_list_path.read_text(encoding="utf-8").splitlines() if l.strip()]) if image_list_path.is_file() else 0
+        num_images = _photo_count(outdir) or _model_registered_image_count(outdir / "sparse" / "pre_gcp") or 0
         progress.estimator = _build_estimator(
             args, num_images, colmap_config, resume=True, dense_max_image_size=dense_max_image_size,
         )
@@ -1740,7 +1794,7 @@ def _resume_automatic_control_points(
         progress.begin("undistortion")
     run([colmap, "image_undistorter",
          "--image_path", str(images_dir),
-         "--image_list_path", str(image_list_path),
+         "--image_list_path", str(outdir / "image_list.txt"),
          "--input_path", str(adjusted_model),
          "--output_path", str(dense_dir),
          "--output_type", "COLMAP",
@@ -1817,19 +1871,7 @@ def _resume_dense_stereo(
     sparse_txt.mkdir(parents=True, exist_ok=True)
     run([colmap, "model_converter", "--input_path", str(dense_dir / "sparse"), "--output_path", str(sparse_txt),
          "--output_type", "TXT"], summary=summary, stage="Preparing classification")
-    georeferenced = (outdir / "gps_ref.txt").is_file()
-    if georeferenced:
-        try:
-            georeference = _write_camera_centre_georeference(
-                sparse_txt, outdir / "gps_ref.txt", outdir / "georeference.json",
-            )
-            if georeference is not None:
-                summary.settings["georeference_residual_m"] = georeference["residual_m"]
-        except Exception as error:
-            print(f"WARNING: Could not create GPS georeference: {error}")
-            georeferenced = False
-    elif _local_tag_georeferenced(outdir):
-        georeferenced = True
+    georeferenced = _resumed_georeference(outdir, sparse_txt, summary)
     _classify_and_finish(
         args, outdir, dense_dir, sparse_txt, report_dir, summary, progress, classified_output, georeferenced,
     )
@@ -1864,19 +1906,7 @@ def _resume_classification(
         _ACTIVE_PROGRESS = progress
     _plan_geometry_refinement(progress, _may_be_georeferenced(outdir))
     summary.settings["classification_resumed"] = True
-    georeferenced = (outdir / "gps_ref.txt").is_file()
-    if georeferenced:
-        try:
-            georeference = _write_camera_centre_georeference(
-                sparse_txt, outdir / "gps_ref.txt", outdir / "georeference.json",
-            )
-            if georeference is not None:
-                summary.settings["georeference_residual_m"] = georeference["residual_m"]
-        except Exception as error:
-            print(f"WARNING: Could not create GPS georeference: {error}")
-            georeferenced = False
-    elif _local_tag_georeferenced(outdir):
-        georeferenced = True
+    georeferenced = _resumed_georeference(outdir, sparse_txt, summary)
     _classify_and_finish(
         args, outdir, dense_dir, sparse_txt, report_dir, summary, progress, classified_output, georeferenced,
     )
@@ -1889,8 +1919,7 @@ def _resume_after_control_points(
 ) -> None:
     """Run Phase B without repeating feature extraction, mapping, or undistortion."""
     if progress and progress.estimator is None:
-        image_list_path = outdir / "image_list.txt"
-        num_images = len([l for l in image_list_path.read_text(encoding="utf-8").splitlines() if l.strip()]) if image_list_path.is_file() else 0
+        num_images = _photo_count(outdir) or _model_registered_image_count(outdir / "sparse" / "pre_gcp") or 0
         progress.estimator = _build_estimator(
             args, num_images, colmap_config, resume=True, dense_max_image_size=dense_max_image_size,
         )
@@ -2159,17 +2188,34 @@ RTK_MAX_CAMERA_RESIDUAL_M = 0.5
 STANDARD_GPS_CHECKPOINT_TOLERANCE_M = 5.0
 # Inlier limit of the checkpoint Helmert start for standard GPS (residual deformation of a GPS-only model).
 HELMERT_INLIER_M = 1.0
+# Camera positions farther off (heights that jump between two flights) would pull the model away from the control points.
+GPS_PRIOR_MAX_RESIDUAL_M = 5.0
+
+
+def _reject_unusable_gps(gps_ref_path: Path) -> dict | None:
+    """Set positions that cannot place the photos aside (``gps_ref_unusable.txt``), so that no later step reads them."""
+    if not gps_ref_path.is_file():
+        return None
+    text = gps_ref_path.read_text(encoding="utf-8")
+    problem = unusable_gps(list(read_gps_ref(gps_ref_path).values()) if text.strip() else [])
+    if problem is None:
+        return None
+    os.replace(gps_ref_path, gps_ref_path.with_name("gps_ref_unusable.txt"))
+    print("WARNING: The photos contain no GPS; they are aligned without it and the model has no position." if problem["reason"] == "missing" else
+          f"WARNING: The GPS of the photos is unusable: {problem['images']} photos share {problem['positions']} positions within "
+          f"{problem['spread_m']:.1f} m; they are aligned without it and the model has no position.")
+    return problem
 
 
 def _automatic_control_points(
     model_path: Path, model_txt: Path, images_dir: Path, control_points_dir: Path, control_points_crs: str,
-    gps_ref_path: Path, settings: dict, report_path: Path, *, rtk: bool, summary: RunSummary | None = None,
+    gps_ref_path: Path, settings: dict, report_path: Path, *, rtk: bool, summary: RunSummary | None = None, search: bool = True,
 ) -> Path | None:
-    """Detect, adjust and transform GPS projects into the GCP-local ENU frame."""
+    """Detect, adjust and transform GPS projects into the GCP-local ENU frame; without GPS from points marked by hand."""
     if not gps_ref_path.is_file():
-        report = {"gate": {"passed": False, "reasons": ["manual seeds needed"]}, "points": []}
-        save_control_point_report(report_path, report)
-        return None
+        return _marked_control_points(
+            model_path, images_dir, control_points_dir, control_points_crs, settings, report_path, summary=summary, search=search,
+        )
     import pycolmap
 
     ensure_text_model(model_path, model_txt)
@@ -2229,7 +2275,6 @@ def _automatic_control_points(
             if point.get("status") == "ok" and point.get("model_xyz") is not None
         },
     )
-    del reconstruction
     if gps_height_offset_m is not None:
         detection_statistics["gps_height_offset_m"] = gps_height_offset_m
     initial_translation = None if prediction_shift is None else -prediction_shift
@@ -2243,7 +2288,7 @@ def _automatic_control_points(
     # from checkpoints still take precedence in the shared adjustment).
     if start_enu is not None and np.linalg.norm(start_enu) > 0.05:
         initial_translation = -np.linalg.solve(model_to_enu, start_enu)
-    helmert = None
+    helmert, use_pose_priors = None, True
     if not rtk:
         # Standard GPS models are shifted, tilted and scaled against the survey; a height-only start leaves the
         # adjustment metres off. A similarity from the plausible checkpoints replaces it (>= 3 points).
@@ -2254,20 +2299,44 @@ def _automatic_control_points(
         }
         helmert = robust_helmert(plausible, references, inlier_m=HELMERT_INLIER_M / scale)
         inlier_enu = [model_to_enu @ references[name] for name in (helmert or {}).get("inliers", [])]
-        usable, reason = helmert_start_usable(helmert, len(plausible), np.asarray(inlier_enu).reshape(-1, 3)[:, :2])
+        usable, reason = helmert_start_usable(helmert, len(plausible), np.asarray(inlier_enu).reshape(-1, 3)[:, :2], unit_m=scale)
         if helmert is not None and not usable:
             print(f"Helmert start not used ({reason}); keeping the height-only start.")
             height_datum["helmert_rejected"] = {**{k: v for k, v in helmert.items() if k != "matrix"}, "reason": reason}
             helmert = None
+        if helmert is None:
+            # The predicted windows found too little (height or position far off): points marked by hand, else the whole photos.
+            helmert = _helmert_from_marks(reconstruction, points, references, control_points_dir, control_points_crs, scale)
+            by_hand = helmert is not None
+            found = (helmert, {}) if by_hand else _targets_with_gps(reconstruction, points, references, model_to_enu, paths)
+            if found is not None:
+                helmert, whole_photo = found
+                detections = _detections_from_search(
+                    reconstruction, helmert, whole_photo, references, roles, paths, settings, scale,
+                    load_detections(control_points_dir / "detections.json"),
+                )
+                if not camera_residual_m <= GPS_PRIOR_MAX_RESIDUAL_M:
+                    use_pose_priors = False
+                    print(f"The GPS of the photos contradicts itself by {camera_residual_m:.1f} m; only the control points place the model.")
+                height_datum = {**_whole_photo_datum(helmert, references, model_to_enu, by_hand=by_hand), "rtk_requested": rtk or rtk_ignored,
+                                "rtk_ignored": rtk_ignored, "camera_residual_m": height_datum["camera_residual_m"]}
         if helmert is not None:
             initial_translation = helmert["matrix"]
+            if len(helmert["inliers"]) == 3:
+                height_datum["no_check"] = True
+                height_datum["message"] += " Nur 3 Passpunkte halten das Modell: ohne Kontrolle."
+                print("WARNING: Only 3 control points place the model; without a fourth one there is no check.")
             print(
                 f"Helmert start: {len(helmert['inliers'])} checkpoints, scale {helmert['scale']:.5f}, rotation "
                 f"{helmert['rotation_deg']:.3f} deg, residual RMS {helmert['rms_m'] * scale:.3f} m"
                 + (f", outliers {', '.join(helmert['outliers'])}" if helmert["outliers"] else "") + "."
             )
             height_datum["helmert"] = {key: value for key, value in helmert.items() if key != "matrix"}
-            height_datum["start_reason"] = "Helmert-Transformation (7 Parameter) aus den plausiblen Checkpoints als Startwert"
+            height_datum["start_reason"] = "Helmert-Transformation (7 Parameter) aus den " + (
+                "von Hand markierten Passpunkten" if height_datum.get("marked_by_hand") else
+                "in den ganzen Bildern gefundenen Passpunkten" if height_datum.get("whole_photo_search") else "plausiblen Checkpoints"
+            ) + " als Startwert"
+    del reconstruction
     if summary is not None:
         summary.settings["height_datum"] = height_datum
     return _finish_control_point_adjustment(
@@ -2275,10 +2344,209 @@ def _automatic_control_points(
         detections, detection_statistics, references,
         {str(name): ecef[index] for index, name in enumerate(points["name"].astype(str))},
         [str(name) for name in points.loc[points["role"] == "pass", "name"]],
-        rtk=rtk, use_pose_priors=True, quick_correction=quick_correction, ecef_to_model_linear=rotation.T / scale,
+        rtk=rtk, use_pose_priors=use_pose_priors, quick_correction=quick_correction, ecef_to_model_linear=rotation.T / scale,
         initial_translation=initial_translation, height_datum=height_datum,
         summary=summary,
     )
+
+
+def _helmert_from_marks(
+    reconstruction, points, references: dict[str, np.ndarray], control_points_dir: Path, crs: str, scale: float,
+) -> dict | None:
+    """Similarity model -> survey from at least three points marked by hand, None without them."""
+    marks = {name: {**entry, "proposed": False} for name, entry in load_detections(control_points_dir / "detections.json").items()
+             if name in references}
+    try:
+        seed = seed_from_marks(reconstruction, points, marks, crs, local=_is_local_crs(crs))
+    except MarksNeeded:
+        return None
+    return robust_helmert(seed.marked, references, inlier_m=MARK_FIT_M / scale)
+
+
+def _targets_with_gps(
+    reconstruction, points, references: dict[str, np.ndarray], model_to_enu: np.ndarray, paths: dict[str, Path],
+) -> tuple[dict, dict[str, list[dict]]] | None:
+    """Similarity model -> survey from targets found in the whole photos; the GPS limits scale, direction and position."""
+    survey = {name: model_to_enu @ xyz for name, xyz in references.items()}
+    if len(survey) < 3:
+        return None
+    try:
+        candidates = find_candidates(reconstruction, paths)
+        metric = [item._replace(xyz=model_to_enu @ item.xyz) for item in candidates]
+        solutions = match_metric_candidates(reconstruction, metric, survey, model_to_enu)
+    except Exception as error:  # noqa: BLE001 - a help for a run that would go on without it
+        print(f"WARNING: The search for targets in the photos failed: {type(error).__name__}: {error}")
+        return None
+    if not solutions or not solutions[0].safe:
+        print("Targets in the whole photos: no arrangement fits the control points clearly" + (
+            f" (best: {len(solutions[0].pairs)} of {len(survey)} points, not certain)." if solutions else "."))
+        return None
+    best = solutions[0]
+    print(f"Targets in the whole photos: {len(best.pairs)} of {len(survey)} control points found.")
+    # The solution is metric; the adjustment starts in model units, survey = A references.
+    inverse = np.linalg.inv(model_to_enu)
+    linear = inverse @ best.matrix[:, :3] @ model_to_enu
+    size = float(np.cbrt(np.linalg.det(model_to_enu)))
+    factor = float(np.cbrt(np.linalg.det(linear)))
+    turned = float(np.degrees(np.arccos(np.clip((np.trace(linear / factor) - 1.0) / 2.0, -1.0, 1.0))))
+    residuals = {name: value / size for name, value in best.residuals.items()}
+    shift = inverse @ best.matrix[:, 3]
+    return {
+        "matrix": np.column_stack((linear, shift)), "scale": factor, "rotation_deg": turned,
+        "translation": [float(value) for value in shift], "inlier_m": max(residuals.values()),
+        "inliers": sorted(best.pairs), "outliers": [], "residuals_m": residuals,
+        "rms_m": float(np.sqrt(np.mean(np.square(list(residuals.values()))))),
+    }, {name: candidates[index].observations for name, index in best.pairs.items()}
+
+
+def _detections_from_search(
+    reconstruction, helmert: dict, found: dict[str, list[dict]], references: dict[str, np.ndarray], roles: dict[str, str],
+    paths: dict[str, Path], settings: dict, scale: float, existing: dict[str, dict],
+) -> dict[str, dict]:
+    """Targets of the whole-photo search; the other points are looked for once more where they now have to be."""
+    linear, shift = helmert["matrix"][:, :3], helmert["matrix"][:, 3]
+    open_points = {name: np.linalg.solve(linear, xyz - shift) for name, xyz in references.items() if name not in found}
+    detections = automatic_detection(
+        reconstruction, open_points, roles, paths, settings, MARKED_PREDICTION_STD_M / scale, MARKED_PREDICTION_STD_M / scale,
+        existing=existing,
+    )[0] if open_points else {}
+    result = {}
+    for name in references:
+        if name not in found:
+            result[name] = detections[name]
+            xyz = result[name].get("triangulated_model_xyz")
+            if xyz is not None and np.linalg.norm(np.asarray(xyz) - open_points[name]) * scale > MARK_FIT_M:
+                for item in result[name]["observations"]:
+                    item["enabled"] = item["source"] == "manual"
+            continue
+        old = existing.get(name, {})
+        manual = [dict(item) for item in old.get("observations", []) if item.get("source") == "manual"]
+        clicked, off = {item["image"] for item in manual}, bool(old.get("disabled_by_reviewer", False))
+        result[name] = {
+            "role": roles[name], "enabled": not off, "status": "disabled" if off else "needs_review", "disabled_by_reviewer": off,
+            "triangulated_model_xyz": None,
+            "observations": manual + [dict(item) for item in found[name] if item["image"] not in clicked],
+        }
+    return result
+
+
+def _whole_photo_datum(
+    helmert: dict, references: dict[str, np.ndarray], model_to_enu: np.ndarray, *, by_hand: bool = False,
+) -> dict:
+    """Report entry like :func:`_height_datum`: how far the GPS model lay from the control points."""
+    linear, shift = helmert["matrix"][:, :3], helmert["matrix"][:, 3]
+    offsets = np.asarray([
+        model_to_enu @ (np.linalg.solve(linear, references[name] - shift) - references[name]) for name in helmert["inliers"]])
+    offset = np.median(offsets, axis=0)
+    return {
+        "offset_enu_m": [float(value) for value in offset], "height_offset_m": float(offset[2]),
+        "height_spread_m": float(np.std(offsets[:, 2])), "inlier_count": len(offsets), "outliers": {}, "start_enu_m": None,
+        "whole_photo_search": not by_hand, "marked_by_hand": by_hand,
+        "message": (f"{len(offsets)} Passpunkte von Hand markiert." if by_hand else
+                    f"Passpunkte in den ganzen Bildern gesucht: {len(offsets)} gefunden.") + f" Eingegebene Passpunkt-Höhen und GPS-Höhen "
+                   f"der Bilder weichen um {-offset[2]:+.2f} m ab, die Lage um {float(np.hypot(*offset[:2])):.2f} m – korrigiert, "
+                   "Modell auf die Passpunkte eingepasst.",
+    }
+
+
+# Search window around a point predicted from the marked ones (the model may be bent by some decimetres).
+MARKED_PREDICTION_STD_M = 0.5
+
+
+def _search_is_open(report_dir: Path) -> bool:
+    try:
+        report = json.loads((report_dir / "control_points_report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool((report.get("manual_marks") or {}).get("search_open"))
+
+
+def _marked_control_points(
+    model_path: Path, images_dir: Path, control_points_dir: Path, crs: str, settings: dict, report_path: Path,
+    *, summary: RunSummary | None = None, search: bool = True,
+) -> Path | None:
+    """Photos without usable GPS: SAMcloud looks for the control points itself and shows what it found.
+
+    After the user has confirmed the proposal or marked points by hand, these place the model and the usual search and
+    adjustment follow. Until then every point waits in ``detections.json`` and the report says what is missing
+    (``manual_marks``). Without ``search`` the report only notes that the search is still open (``search_open``): the full
+    run does it once the alignment is in its place, so that a stop during the search costs no new alignment.
+    """
+    import pycolmap
+
+    local = _is_local_crs(crs)
+    points = read_control_points(control_points_dir / "control_points.csv")
+    detections_path = control_points_dir / "detections.json"
+    detections = unmarked_detections(points, load_detections(detections_path))
+    reconstruction = pycolmap.Reconstruction(model_path)
+    marks = {"reason": None, "names": [], "images": sorted(
+        str(reconstruction.image(image_id).name) for image_id in reconstruction.reg_image_ids())}
+    proposals = load_proposals(control_points_dir)
+    if proposals is not None and proposals.get("key") != proposal_key(points, reconstruction):
+        proposals = None  # other photos or coordinates
+        apply_solution(detections, None)
+    try:
+        if proposals is not None and active_solution(proposals) is not None and not proposals.get("confirmed"):
+            raise MarksNeeded("unconfirmed")
+        seed = seed_from_marks(reconstruction, points, detections, crs, local=local)
+    except MarksNeeded as needed:
+        if needed.reason == "few" and proposals is None and not search:
+            marks["search_open"] = True
+        elif needed.reason == "few" and proposals is None:
+            save_detections(detections_path, detections)  # valid files, should the search be stopped
+            save_control_point_report(report_path, {"gate": {"passed": False, "reasons": ["manual seeds needed"]}, "points": [],
+                                                    "manual_marks": {**marks, "reason": "few", "search_open": True}})
+            try:
+                proposals = propose(reconstruction, points, crs, local=local, image_paths=_image_path_map(images_dir))
+            except Exception as error:  # noqa: BLE001 - the search is a help; marking by hand still works
+                print(f"WARNING: The search for targets in the photos failed: {type(error).__name__}: {error}")
+            else:
+                save_proposals(control_points_dir, proposals)
+                solution = active_solution(proposals)
+                apply_solution(detections, solution)
+                if solution is not None:
+                    needed = MarksNeeded("unconfirmed")
+                    try:  # fills in where every point lies in the photos
+                        predict_from_marks(reconstruction, seed_from_marks(reconstruction, points, detections, crs, local=local), detections)
+                    except MarksNeeded:
+                        pass
+        save_detections(detections_path, detections)
+        marks.update(reason=needed.reason, names=needed.names)
+        save_control_point_report(report_path, {
+            "gate": {"passed": False, "reasons": ["manual seeds needed"]}, "points": [], "manual_marks": marks})
+        if marks.get("search_open"):
+            return None
+        print("The photos have no usable GPS; the control points found in the photos wait for confirmation."
+              if needed.reason == "unconfirmed" else
+              f"The photos have no usable GPS; control points have to be marked by hand ({needed}).")
+        return None
+    metric = pycolmap.Reconstruction(reconstruction)
+    metric.transform(pycolmap.Sim3d(seed.matrix))
+    roles = dict(zip(points["name"].astype(str), points["role"].astype(str), strict=True))
+    # What the search over the whole photos found stays; only the other points are looked for around their prediction.
+    open_references = {name: xyz for name, xyz in seed.references.items() if not detections[name].get("proposed")}
+    found, statistics = automatic_detection(
+        metric, open_references, roles, _image_path_map(images_dir), settings,
+        MARKED_PREDICTION_STD_M, MARKED_PREDICTION_STD_M, existing=detections,
+    ) if open_references else ({}, {})
+    for name, entry in found.items():
+        # Nobody has seen this find: off by more than the model can be bent it is another object.
+        xyz = entry.get("triangulated_model_xyz")
+        if name not in seed.marked and xyz is not None and np.linalg.norm(np.asarray(xyz) - seed.references[name]) > MARK_FIT_M:
+            for item in entry["observations"]:
+                item["enabled"] = False
+    found = {name: found.get(name, detections[name]) for name in seed.references}
+    drop_contradicting_detections(reconstruction, seed, found)
+    del reconstruction, metric
+    result = _finish_control_point_adjustment(
+        model_path, control_points_dir, crs, {**settings, "min_manual_projections": MIN_MARKED_PHOTOS}, report_path,
+        found, {**statistics, "marked_points": len(seed.marked)}, seed.references, seed.targets,
+        [name for name, role in roles.items() if role == "pass"],
+        rtk=False, use_pose_priors=False, local_frame=local, initial_translation=seed.matrix, summary=summary,
+    )
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    save_control_point_report(report_path, {**report, "manual_marks": marks})
+    return result
 
 
 def _height_datum(
@@ -2394,17 +2662,47 @@ def _finish_control_point_adjustment(
             for prior in pose_priors:
                 prior.position = apply_initial_transform(prior.position, initial_translation)
     del reconstruction
+    size_before = _camera_spread(model_path)
+    if size_before and np.shape(initial_translation) == (3, 4):
+        size_before *= float(np.cbrt(np.linalg.det(np.asarray(initial_translation)[:, :3])))
     raw_adjusted = model_path.parent / "gcp_adjusted_raw"
     adjustment: dict[str, object] = {}
     gate: tuple[bool, list[str], dict[str, dict[str, float]]] | None = None
+    progress = _ACTIVE_PROGRESS
+    estimator = progress.estimator if progress else None
+    reporting = estimator and estimator.current and estimator.current.name == "control_points"
+    if reporting:
+        images = _model_registered_image_count(model_path) or estimator.photos or 1
+        points = sum(1 for entry in detections.values() if entry.get("role") == "pass" and entry.get("enabled")
+                     and sum(obs.get("enabled", True) for obs in entry["observations"]) >= MIN_MARKED_PHOTOS)
+        estimator.set_units("control_points", stage_units("control_points", images=images, points=points))
+
+    def report_round(done: int, total: int) -> None:
+        rounds = iteration * total
+        checks = points if points >= 4 else 0
+        if done == total and not checks:
+            return  # The quality gate may still call for another round.
+        detail = f"Adjustment round {rounds + min(done + 1, total)}/{rounds + total}"
+        progress.report_adjustment(rounds + done, rounds + total + checks, detail)
+
+    def report_check(done: int, total: int) -> None:
+        rounds = (iteration + 1) * 2
+        progress.report_adjustment(rounds + done, rounds + total, f"Points checked {done}/{total}")
+
     for iteration in range(int(settings.get("max_gate_iterations", 3))):
         iteration_model = raw_adjusted if iteration == 0 else model_path.parent / f"gcp_adjusted_raw_{iteration + 1}"
         adjustment = run_gcp_bundle_adjustment(
             model_path, iteration_model, detections, references, pose_priors=pose_priors,
-            prior_stddev=prior_stddev, **frame_options,
+            prior_stddev=prior_stddev, **frame_options, **({"progress": report_round} if reporting else {}),
         )
         adjusted = pycolmap.Reconstruction(iteration_model)
         gate = quality_gate(adjusted, detections, references, settings)
+        changed = _size_changed(size_before, _camera_spread(iteration_model))
+        if changed:
+            print(f"WARNING: The control point adjustment was not used: {changed}.")
+            gate = (False, [f"adjustment not used: {changed}", *gate[1]], gate[2])
+            raw_adjusted = iteration_model
+            break
         if gate[0] or iteration + 1 >= int(settings.get("max_gate_iterations", 3)):
             raw_adjusted = iteration_model
             break
@@ -2464,7 +2762,7 @@ def _finish_control_point_adjustment(
     populate_review_projections(local_recon, detections, local_references)
     leave_one_out = leave_one_out_errors(
         model_path, model_path.parent / "gcp_leave_one_out", detections, references,
-        pose_priors=pose_priors, prior_stddev=prior_stddev, **frame_options,
+        pose_priors=pose_priors, prior_stddev=prior_stddev, progress=report_check if reporting else None, **frame_options,
     )
     leave_one_out = {name: None if error is None else float(local_scale) * error for name, error in leave_one_out.items()}
     report = build_control_point_report(detections, final_gate, before, adjustment["intrinsics"], leave_one_out=leave_one_out)
@@ -3075,7 +3373,7 @@ def _layer_cleanup_settings(args) -> dict | None:
 def _outdoor_units_per_metre(dense_dir: Path) -> float | None:
     """Cloud units per metre of an outdoor run: 1.0 when georeferenced, else the measured scale; None when unknown."""
     outdir = dense_dir.parent
-    if _is_georeferenced(outdir) or (outdir / "gps_ref.txt").is_file():
+    if can_be_georeferenced(outdir.parent):
         return 1.0
     from samcloud.core.metric_scale import metric_scale_decision
 
@@ -3274,7 +3572,7 @@ def _resolve_units_per_metre(args, dense_dir: Path, classified_raw: Path, fill_s
         outdir = dense_dir.parent
         info: dict = {"units_per_metre": 1.0, "source": "georeferenced"}
         metric = None
-        if not (_is_georeferenced(outdir) or (outdir / "gps_ref.txt").is_file()):
+        if not can_be_georeferenced(outdir.parent):
             # Same decision as the indoor plan (samcloud.core.metric_scale): an AprilTag-scaled or explicitly metric
             # cloud keeps 1.0 instead of the storey-height approximation.
             from samcloud.core.metric_scale import metric_scale_decision
@@ -3283,7 +3581,7 @@ def _resolve_units_per_metre(args, dense_dir: Path, classified_raw: Path, fill_s
             if metric.known_scale:
                 unit = 1.0 if metric.units_per_metre is None else float(metric.units_per_metre)
                 info = {"units_per_metre": unit, "source": metric.source}
-        if not (_is_georeferenced(outdir) or (outdir / "gps_ref.txt").is_file() or (metric is not None and metric.known_scale)):
+        if not (can_be_georeferenced(outdir.parent) or (metric is not None and metric.known_scale)):
             try:
                 from samcloud.colmap.surface_fusion import derive_units_per_metre
                 from samcloud.engine.ply_io import read_vertex_array
@@ -4800,9 +5098,11 @@ def main():
         args.control_points_mode = "none"
     if args.control_points_mode == "automatic":  # an unusable file stops the run now, not after the alignment
         try:
-            read_control_points(control_points_dir / "control_points.csv")
+            args.control_point_count = len(read_control_points(control_points_dir / "control_points.csv"))
         except ValueError as error:
             raise SystemExit(f"control_points/control_points.csv: {error}") from error
+    elif args.resume_after_control_points and (control_points_dir / "detections.json").is_file():
+        args.control_point_count = len(load_detections(control_points_dir / "detections.json"))
     classified_output = (
         Path(args.classified_output).resolve()
         if args.classified_output
@@ -4967,13 +5267,18 @@ def main():
 
     colmap = find_colmap_exe(args.colmap_bin)
     gps_ref_path = outdir / "gps_ref.txt"
-    if args.capture_type == "drone_gps":
+    use_gps = args.capture_type == "drone_gps"
+    if use_gps:
         gps_script = Path(__file__).resolve().parent / "extract_gps.py"
         run([sys.executable, str(gps_script),
              "--images-dir", str(images_dir),
              "--out", str(gps_ref_path),
              "--input-height", str(georeferencing_config.get("input_height", "ellipsoidal")),
-             "--require-all"], summary=summary, stage="Preparing GPS references")
+             "--allow-none", "--require-all"], summary=summary, stage="Preparing GPS references")
+        gps_problem = _reject_unusable_gps(gps_ref_path)
+        if gps_problem:
+            use_gps = effective_rtk = False
+            summary.settings.update(gps_mode="Not used", gps_max_error_m="Not used", auto_rtk=False, gps_problem=gps_problem)
 
     # 1) Feature extraction
     if progress:
@@ -5058,7 +5363,7 @@ def main():
         summary.settings["alignment_quality"]["camera_groups"] = group_counts
 
     has_pose_priors = False
-    if args.capture_type == "drone_gps":
+    if use_gps:
         prior_count = write_pose_priors_from_gps_ref(
             db_path, gps_ref_path, images_dir,
             standard_gps_std_xy_m=float(georeferencing_config.get("standard_gps_prior_std_xy_m", 3.0)),
@@ -5119,11 +5424,11 @@ def main():
         progress.begin("mapping")
         progress.update(32, "Aligning cameras")
     use_pose_priors = (
-        args.capture_type == "drone_gps"
+        use_gps
         and str(alignment_config.get("mapper", "pose_prior")) == "pose_prior"
         and has_pose_priors
     )
-    if args.capture_type == "drone_gps" and not use_pose_priors:
+    if use_gps and not use_pose_priors:
         print("GPS pose-prior mapper is unavailable; falling back to the incremental mapper.")
     summary.settings["alignment_quality"]["mapper"] = "pose_prior" if use_pose_priors else "incremental"
     sparse_dir.mkdir(parents=True, exist_ok=True)
@@ -5202,7 +5507,7 @@ def main():
     # 3b) GPS alignment only applies to drone images. Other capture types retain
     # a local frame until control points or another georeferencing step is used.
     georeferenced = False
-    if args.capture_type == "drone_gps":
+    if use_gps:
         if progress:
             progress.update(55, "Applying GPS alignment")
 
@@ -5266,7 +5571,7 @@ def main():
             automatic_model = _automatic_control_points(
                 pristine_distorted, pristine_text, images_dir, control_points_dir, args.control_points_crs,
                 gps_ref_path, dict(load_global_config("defaults.yml").get("control_points", {})),
-                report_dir / "control_points_report.json", rtk=effective_rtk, summary=summary,
+                report_dir / "control_points_report.json", rtk=effective_rtk, summary=summary, search=False,
             )
         if automatic_model is None:
             args.stop_after_alignment = True
@@ -5274,6 +5579,10 @@ def main():
         else:
             model0 = automatic_model
             automatic_model_used = True
+            # without GPS the control points are what places the model
+            georeferenced = georeferenced or (
+                not _is_tag_project(control_points_dir, gps_ref_path) and (
+                    (sparse_dir.parent / "georeference.json").is_file() or _is_local_crs(args.control_points_crs)))
 
     tag_georeferenced = tag_gate_failed = False
     if args.apriltags and not georeferenced and not automatic_model_used and args.control_points_mode != "automatic":
@@ -5349,6 +5658,16 @@ def main():
     cameras_replaced(outdir)
     # after the undistortion: the dense workspace now belongs to this alignment too
     (sparse_dir / FEATURES_RECORD).write_text(json.dumps(features, indent=2), encoding="utf-8")
+    if args.control_points_mode == "automatic" and not automatic_model_used and _search_is_open(report_dir):
+        if progress:
+            progress.update(57, "Applying control points")
+        searched_at = time.perf_counter()
+        _automatic_control_points(
+            sparse_dir / "pre_gcp", sparse_dir / "pre_gcp_txt", images_dir, control_points_dir, args.control_points_crs,
+            gps_ref_path, dict(load_global_config("defaults.yml").get("control_points", {})),
+            report_dir / "control_points_report.json", rtk=False, summary=summary,
+        )
+        summary.record_stage("Preparing automatic control points", time.perf_counter() - searched_at)
     if args.control_points_mode == "automatic":
         detections_path = control_points_dir / "detections.json"
         if detections_path.exists():

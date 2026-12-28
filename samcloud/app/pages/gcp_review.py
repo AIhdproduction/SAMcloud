@@ -7,7 +7,9 @@ import re
 
 from nicegui import ui
 
+from samcloud.app.gcp_review import marks_text, proposal_state
 from samcloud.app.i18n import FALLBACK_LANGUAGE, catalogue, t
+from samcloud.app.state import state
 
 
 _JS_PREFIX = "gcp_review.js."
@@ -16,8 +18,12 @@ _HTML_TOKEN = re.compile(r"\[\[([A-Za-z0-9_.]+)\]\]")
 
 def render_review_workspace() -> None:
     """Render the marker table, filtered photo strip, and pixel-level viewer."""
-    with ui.card().classes("w-full"):
+    missing = marks_text(state.active_project_directory) if state.active_project_directory else ""
+    with ui.card().classes("w-full sam-gcp-workspace"):
         ui.label(t("gcp_review.title")).classes("text-lg font-medium")
+        if missing:
+            ui.label(t("gcp_review.marks.check_steps" if proposal_state(state.active_project_directory) else "gcp_review.marks.steps")).classes("sam-muted text-sm").mark("marks-steps")
+        ui.label(missing or t("gcp_review.html.loading")).classes("sam-gcp-banner").props("data-gate").mark("marks-needed")
         ui.html(_workspace_html(), sanitize=False).classes("w-full")
     ui.add_body_html(_workspace_script())
 
@@ -46,16 +52,21 @@ def _workspace_script() -> str:
 
 _WORKSPACE_HTML = """
 <style>
-.sam-gcp-review { color:#dcecf6; }.sam-gcp-banner { margin:8px 0 14px; padding:10px 12px; border:1px solid #47718a; border-radius:6px; background:#102131; }.sam-gcp-banner.failed { border-color:#ff5a5a; }.sam-gcp-actions { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }.sam-gcp-actions button,.sam-gcp-table button { border:1px solid #47718a; background:#102131; color:#dcecf6; border-radius:5px; padding:5px 8px; cursor:pointer; }.sam-gcp-actions button.primary { border-color:#26b7ef; background:#16516c; }.sam-gcp-grid { display:grid; grid-template-columns:minmax(520px,1fr) minmax(360px,1fr); gap:14px; }.sam-gcp-table-wrap { overflow:auto; max-height:calc(45vh - 40px); min-height:260px; border:1px solid #28475b; border-radius:6px; }.sam-gcp-table { width:100%; border-collapse:collapse; font-size:12px; }.sam-gcp-table th,.sam-gcp-table td { border-bottom:1px solid #28475b; padding:6px; text-align:right; white-space:nowrap; }.sam-gcp-table th:first-child,.sam-gcp-table td:first-child,.sam-gcp-table td:nth-child(3) { text-align:left; }.sam-gcp-table tr { cursor:pointer; }.sam-gcp-table tr.selected { background:#16516c; }.sam-gcp-table th { position:sticky; top:0; background:#102131; }.sam-gcp-photos { min-height:260px; max-height:calc(45vh - 40px); overflow:auto; border:1px solid #28475b; border-radius:6px; padding:8px; }.sam-gcp-photos-head { display:flex; justify-content:space-between; gap:8px; }.sam-gcp-strip { display:flex; gap:9px; overflow:auto; padding-top:8px; }.sam-gcp-thumb { width:clamp(150px,11vw,240px); flex:0 0 clamp(150px,11vw,240px); border:1px solid #28475b; border-radius:5px; padding:5px; background:#050b12; cursor:pointer; text-align:left; }.sam-gcp-thumb img { width:100%; image-rendering:pixelated; display:block; }.sam-gcp-thumb.muted { opacity:.45; }.sam-gcp-thumb small { display:block; margin-top:4px; color:#b9ccda; }.sam-gcp-viewer { margin-top:14px; border:1px solid #28475b; border-radius:6px; padding:9px; }.sam-gcp-photo-canvas { height:max(430px, calc(100vh - 140px)); overflow:hidden; background:#050b12; position:relative; cursor:crosshair; user-select:none; }.sam-gcp-photo-canvas img { image-rendering:pixelated; }.sam-gcp-info { color:#b9ccda; font-size:12px; margin-bottom:7px; }.sam-gcp-empty { color:#b9ccda; padding:16px 0; } @media (max-width:900px) { .sam-gcp-grid { grid-template-columns:1fr; } }
+.sam-gcp-review [hidden] { display:none; }
+.sam-gcp-review { color:#dcecf6; }.sam-gcp-banner { margin:8px 0 14px; padding:10px 12px; border:1px solid #47718a; border-radius:6px; background:#102131; }.sam-gcp-banner.failed { border-color:#ff5a5a; }.sam-gcp-banner.sure { border-color:#3ddc84; border-left-width:10px; }.sam-gcp-banner.unsure { border-color:#ffb020; border-left-width:10px; }.sam-gcp-light { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; background:#6b7c8a; }.sam-gcp-light.green { background:#3ddc84; }.sam-gcp-light.yellow { background:#ffb020; }.sam-gcp-light.red { background:#ff5a5a; }.sam-gcp-actions { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }.sam-gcp-actions button,.sam-gcp-table button { border:1px solid #47718a; background:#102131; color:#dcecf6; border-radius:5px; padding:5px 8px; cursor:pointer; }.sam-gcp-actions button.primary { border-color:#26b7ef; background:#16516c; }.sam-gcp-grid { display:grid; grid-template-columns:minmax(520px,1fr) minmax(360px,1fr); gap:14px; }.sam-gcp-table-wrap { overflow:auto; max-height:calc(45vh - 40px); min-height:260px; border:1px solid #28475b; border-radius:6px; }.sam-gcp-table { width:100%; border-collapse:collapse; font-size:12px; }.sam-gcp-table th,.sam-gcp-table td { border-bottom:1px solid #28475b; padding:6px; text-align:right; white-space:nowrap; }.sam-gcp-table th:first-child,.sam-gcp-table td:first-child,.sam-gcp-table td:nth-child(3) { text-align:left; }.sam-gcp-table tr { cursor:pointer; }.sam-gcp-table tr.selected { background:#16516c; }.sam-gcp-table th { position:sticky; top:0; background:#102131; }.sam-gcp-photos { min-height:260px; max-height:calc(45vh - 40px); overflow:auto; border:1px solid #28475b; border-radius:6px; padding:8px; }.sam-gcp-photos-head { display:flex; justify-content:space-between; gap:8px; }.sam-gcp-strip { display:flex; gap:9px; overflow:auto; padding-top:8px; }.sam-gcp-thumb { width:clamp(150px,11vw,240px); flex:0 0 clamp(150px,11vw,240px); border:1px solid #28475b; border-radius:5px; padding:5px; background:#050b12; cursor:pointer; text-align:left; }.sam-gcp-thumb img { width:100%; image-rendering:pixelated; display:block; }.sam-gcp-thumb.muted { opacity:.45; }.sam-gcp-thumb small { display:block; margin-top:4px; color:#b9ccda; }.sam-gcp-viewer { margin-top:14px; border:1px solid #28475b; border-radius:6px; padding:9px; }.sam-gcp-photo-canvas { height:max(430px, calc(100vh - 140px)); overflow:hidden; background:#050b12; position:relative; cursor:crosshair; user-select:none; }.sam-gcp-photo-canvas img { image-rendering:pixelated; }.sam-gcp-info { color:#b9ccda; font-size:12px; margin-bottom:7px; }.sam-gcp-empty { color:#b9ccda; padding:16px 0; } @media (max-width:900px) { .sam-gcp-grid { grid-template-columns:1fr; } }
 </style>
 <section id="sam-gcp-review" class="sam-gcp-review">
-  <div class="sam-gcp-banner" data-gate>[[gcp_review.html.loading]]</div>
-  <div class="sam-gcp-actions"><button class="primary" data-optimize>[[gcp_review.html.optimize]]</button><button data-continue>[[gcp_review.html.continue]]</button><button data-reload>[[common.refresh]]</button></div>
+  <div class="sam-gcp-actions" data-proposal-bar hidden>
+    <button class="primary" data-accept>[[gcp_review.html.accept]]</button>
+    <button data-refuse>[[gcp_review.html.refuse]]</button>
+    <button data-previous hidden>[[gcp_review.html.previous]]</button>
+  </div>
+  <div class="sam-gcp-actions" data-run-bar><button class="primary" data-optimize>[[gcp_review.html.optimize]]</button><button data-continue>[[gcp_review.html.continue]]</button><button data-reload>[[common.refresh]]</button></div>
   <div class="sam-gcp-grid">
     <div class="sam-gcp-table-wrap"><table class="sam-gcp-table"><thead><tr><th>[[gcp_review.html.col_active]]</th><th>[[common.name]]</th><th>[[gcp_review.html.col_role]]</th><th>X</th><th>Y</th><th>Z</th><th>[[gcp_review.html.col_error_x]]</th><th>[[gcp_review.html.col_error_y]]</th><th>[[gcp_review.html.col_error_z]]</th><th>[[gcp_review.html.col_error]]</th><th>[[gcp_review.html.col_projections]]</th><th>[[gcp_review.html.col_error_px]]</th><th>[[gcp_review.html.col_tag_mm]]</th><th>[[gcp_review.html.col_deviation]]</th></tr></thead><tbody data-table></tbody></table></div>
     <div class="sam-gcp-photos"><div class="sam-gcp-photos-head"><strong data-title>[[gcp_review.html.filter_photos]]</strong><button data-sort>[[gcp_review.html.sort_residual]]</button></div><div class="sam-gcp-strip" data-photos></div></div>
   </div>
-  <div class="sam-gcp-viewer"><div class="sam-gcp-info" data-info>[[gcp_review.html.viewer_help]]</div><div class="sam-gcp-photo-canvas" data-viewer></div></div>
+  <div class="sam-gcp-viewer"><div class="sam-gcp-actions" data-overview-bar hidden><button data-overview>[[gcp_review.html.whole_photo]]</button></div><div class="sam-gcp-info" data-info>[[gcp_review.html.viewer_help]]</div><div class="sam-gcp-photo-canvas" data-viewer></div></div>
 </section>
 """
 
@@ -73,11 +84,13 @@ _WORKSPACE_SCRIPT = """
     const table = root.querySelector('[data-table]');
     const photos = root.querySelector('[data-photos]');
     const viewer = root.querySelector('[data-viewer]');
-    const gate = root.querySelector('[data-gate]');
+    const gate = root.closest('.sam-gcp-workspace').querySelector('[data-gate]');
     const info = root.querySelector('[data-info]');
 
     const state = {
       markers: [],
+      images: [],
+      overview: false,
       requestedHandled: false,
       selected: '',
       photos: [],
@@ -139,6 +152,8 @@ _WORKSPACE_SCRIPT = """
       });
     };
 
+    const overviewUrl = (photo, size) => '/api/control-points/overview?' + new URLSearchParams({image: photo.image, size: String(size)});
+
     const marker = () => state.markers.find(item => item.name === state.selected);
 
     const getPhotos = () => {
@@ -153,12 +168,17 @@ _WORKSPACE_SCRIPT = """
         return state.descending ? rb - ra : ra - rb;
       };
       detected.sort(sortFn);
-      return [...detected, ...predicted];
+      const listed = new Set(list.map(p => p.image));
+      // photos of a run without GPS: nothing is known about the point there yet
+      const unmarked = item.kind === 'apriltag' ? [] : state.images.filter(image => !listed.has(image))
+        .map(image => ({image, kind: 'unmarked', u: null, v: null, enabled: false}));
+      return [...detected, ...predicted, ...unmarked];
     };
 
     const renderSvgOverlay = (photo, originU, originV, S) => {
-      const r = Math.max(4, Math.min(14, S * 0.025));
+      const r = S > 1024 ? S * 0.012 : Math.max(4, Math.min(14, S * 0.025));
       const elements = [];
+      if (photo.u === null || photo.u === undefined) return '';
       if (photo.kind === 'predicted') {
         const px = photo.u - originU;
         const py = photo.v - originV;
@@ -197,9 +217,22 @@ _WORKSPACE_SCRIPT = """
 
     const renderGate = value => {
       const accepted = value.gate && value.gate.passed;
-      gate.classList.toggle('failed', !accepted);
+      const proposal = value.proposal;
+      gate.classList.toggle('failed', !accepted && !value.marks_ready && !proposal);
+      gate.classList.toggle('sure', !!proposal && proposal.safe);
+      gate.classList.toggle('unsure', !!proposal && !proposal.safe);
+      root.querySelector('[data-proposal-bar]').hidden = !proposal && !value.can_go_back;
+      root.querySelector('[data-accept]').hidden = !proposal;
+      root.querySelector('[data-refuse]').hidden = !proposal;
+      root.querySelector('[data-previous]').hidden = !value.can_go_back;
+      root.querySelector('[data-run-bar]').hidden = !!proposal;
+      if (value.message) {
+        gate.textContent = value.message;
+        return;
+      }
       const reasons = (value.gate && value.gate.reasons || []).join('; ');
       gate.textContent = accepted ? L.quality_passed : `${L.quality_failed}${reasons ? ': ' + reasons : ''}`;
+      if (value.notice) gate.textContent += ' ' + value.notice;
     };
 
     const renderTable = () => {
@@ -218,7 +251,7 @@ _WORKSPACE_SCRIPT = """
           root.querySelector('[data-photos]').scrollIntoView({behavior: 'smooth', block: 'nearest'});
         };
         const e = item.errors || {};
-        row.innerHTML = `<td><input type="checkbox" ${item.enabled ? 'checked' : ''}></td><td>${item.name}</td><td><button>${item.role === 'pass' ? L.role_pass : L.role_control}</button></td><td>${number(item.coordinates && item.coordinates[0])}</td><td>${number(item.coordinates && item.coordinates[1])}</td><td>${number(item.coordinates && item.coordinates[2])}</td><td>${number(e.x_m)}</td><td>${number(e.y_m)}</td><td>${number(e.z_m)}</td><td>${number(e.total_m)}</td><td>${item.projections}</td><td>${number(e.reprojection_px)}</td><td>${item.kind === 'apriltag' ? number1(item.tag_size_mm) : ''}</td><td>${item.kind === 'apriltag' ? number1(item.tag_deviation_pct) : ''}</td>`;
+        row.innerHTML = `<td><input type="checkbox" ${item.enabled ? 'checked' : ''}></td><td>${item.light ? `<span class="sam-gcp-light ${item.light}"></span>` : ''}${item.name}</td><td><button>${item.role === 'pass' ? L.role_pass : L.role_control}</button></td><td>${number(item.coordinates && item.coordinates[0])}</td><td>${number(item.coordinates && item.coordinates[1])}</td><td>${number(item.coordinates && item.coordinates[2])}</td><td>${number(e.x_m)}</td><td>${number(e.y_m)}</td><td>${number(e.z_m)}</td><td>${number(e.total_m)}</td><td>${item.projections}</td><td>${number(e.reprojection_px)}</td><td>${item.kind === 'apriltag' ? number1(item.tag_size_mm) : ''}</td><td>${item.kind === 'apriltag' ? number1(item.tag_deviation_pct) : ''}</td>`;
         const enabled = row.querySelector('input');
         enabled.onclick = event => event.stopPropagation();
         enabled.onchange = async () => {
@@ -282,7 +315,9 @@ _WORKSPACE_SCRIPT = """
 
         const label2 = document.createElement('small');
         if (photo.kind === 'predicted') {
-          label2.textContent = L.not_detected;
+          label2.textContent = state.images.length ? L.suggested : L.not_detected;
+        } else if (photo.kind === 'unmarked') {
+          label2.textContent = L.not_marked;
         } else {
           const kindLabel = photo.kind === 'manual' ? L.manual : L.automatic;
           label2.textContent = photo.source === 'apriltag' ? L.apriltag_detected : `${number(photo.reprojection_px)} px · ${kindLabel}`;
@@ -298,10 +333,21 @@ _WORKSPACE_SCRIPT = """
           state.cropCenterU = photo.u;
           state.cropCenterV = photo.v;
           state.lastPhotoKey = photo.image;
+          state.overview = photo.kind === 'unmarked';
           renderViewer();
         };
 
         photos.append(thumb);
+
+        if (photo.kind === 'unmarked') {
+          const img = document.createElement('img');
+          img.loading = 'lazy';
+          img.src = overviewUrl(photo, 240);
+          img.alt = photo.image;
+          img.style.cssText = 'width:100%;height:100%;display:block;image-rendering:auto;';
+          mediaWrap.append(img);
+          return;
+        }
 
         fetch(cropUrl(photo, 96))
           .then(async res => {
@@ -329,6 +375,14 @@ _WORKSPACE_SCRIPT = """
     const updateInfoText = () => {
       const photo = state.photos[state.current];
       if (!photo) return;
+      if (state.overview) {
+        info.textContent = `${photo.image}: ${L.click_near}`;
+        return;
+      }
+      if (photo.kind === 'unmarked') {
+        info.textContent = `${photo.image}: ${L.click_exact}`;
+        return;
+      }
       const liveU = state.currentU !== null && !isNaN(state.currentU) ? state.currentU.toFixed(2) : Number(photo.u).toFixed(2);
       const liveV = state.currentV !== null && !isNaN(state.currentV) ? state.currentV.toFixed(2) : Number(photo.v).toFixed(2);
       const reproj = photo.reprojection_px !== null && photo.reprojection_px !== undefined ? ', ' + fmt(L.residual, {value: number(photo.reprojection_px)}) : '';
@@ -368,10 +422,13 @@ _WORKSPACE_SCRIPT = """
         return;
       }
 
-      const url = cropUrl(photo, 512, state.cropCenterU, state.cropCenterV);
+      const overview = state.overview;
+      const url = overview ? overviewUrl(photo, 1600) : cropUrl(photo, 512, state.cropCenterU, state.cropCenterV);
       try {
         const res = await fetch(url);
         if (!res.ok) return;
+        // another photo or view was chosen meanwhile
+        if (photo.image !== (state.photos[state.current] || {}).image || overview !== state.overview) return;
 
         const originU = parseFloat(res.headers.get('X-Crop-Origin-U') || '0');
         const originV = parseFloat(res.headers.get('X-Crop-Origin-V') || '0');
@@ -390,7 +447,9 @@ _WORKSPACE_SCRIPT = """
         const canvasW = viewer.clientWidth || 512;
         const canvasH = viewer.clientHeight || 430;
 
-        if (!keepView) {
+        if (overview) {
+          fitView();
+        } else if (!keepView) {
           const markerX = ((photo.u - originU) / cropSize) * 512;
           const markerY = ((photo.v - originV) / cropSize) * 512;
           state.panX = canvasW / 2 - markerX * state.zoom;
@@ -422,9 +481,10 @@ _WORKSPACE_SCRIPT = """
         fitView();
         state.currentU = null;
         state.currentV = null;
+        state.overview = photo.kind === 'unmarked';
       }
 
-      loadViewerCrop(false);
+      loadViewerCrop(photo.kind === 'unmarked');
     };
 
     viewer.onpointerdown = event => {
@@ -483,6 +543,15 @@ _WORKSPACE_SCRIPT = """
         const clickU = state.viewerOriginU + (offsetX / 512) * state.viewerCropSize;
         const clickV = state.viewerOriginV + (offsetY / 512) * state.viewerCropSize;
 
+        if (state.overview) {  // first the place, then the exact point
+          state.overview = false;
+          state.cropCenterU = clickU;
+          state.cropCenterV = clickV;
+          fitView();
+          await loadViewerCrop(true);
+          return;
+        }
+
         try {
           await post('/api/control-points/observation', {
             name: selected.name,
@@ -499,6 +568,7 @@ _WORKSPACE_SCRIPT = """
         return;
       }
 
+      if (state.overview) return;
       const canvasW = viewer.clientWidth || 512;
       const canvasH = viewer.clientHeight || 430;
       const viewCenterOffsetX = (canvasW / 2 - state.panX) / state.zoom;
@@ -560,6 +630,8 @@ _WORKSPACE_SCRIPT = """
         if (!response.ok) throw new Error((await response.json()).error || L.markers_failed);
         const value = await response.json();
         state.markers = value.markers || [];
+        state.images = value.images || [];
+        root.querySelector('[data-overview-bar]').hidden = !state.images.length;
         if (!state.requestedHandled) {
           state.requestedHandled = true;
           const requested = new URLSearchParams(window.location.search).get('marker');
@@ -583,6 +655,12 @@ _WORKSPACE_SCRIPT = """
       renderViewer();
     };
 
+    root.querySelector('[data-overview]').onclick = () => {
+      if (!state.photos[state.current]) return;
+      state.overview = true;
+      loadViewerCrop(false);
+    };
+
     root.querySelector('[data-reload]').onclick = load;
 
     root.querySelector('[data-optimize]').onclick = async () => {
@@ -593,6 +671,28 @@ _WORKSPACE_SCRIPT = """
         info.textContent = error.message;
       }
     };
+
+    const decide = async choice => {
+      const buttons = root.querySelectorAll('[data-proposal-bar] button');
+      buttons.forEach(button => { button.disabled = true; });
+      try {
+        await post('/api/control-points/proposal', choice);
+        if (!choice.accept) {
+          state.selected = '';
+          state.lastPhotoKey = '';
+        }
+        await load();
+        if (!choice.previous) info.textContent = choice.accept ? L.continued : L.refused;
+      } catch (error) {
+        info.textContent = error.message;
+        gate.textContent = error.message;
+      } finally {
+        buttons.forEach(button => { button.disabled = false; });
+      }
+    };
+    root.querySelector('[data-accept]').onclick = () => decide({accept: true});
+    root.querySelector('[data-refuse]').onclick = () => decide({accept: false});
+    root.querySelector('[data-previous]').onclick = () => decide({previous: true});
 
     root.querySelector('[data-continue]').onclick = async () => {
       try {
@@ -628,7 +728,7 @@ _WORKSPACE_SCRIPT = """
       }
       const selected = marker(), photo = state.photos[state.current];
       if (!selected || !photo) return;
-      if (photo.kind === 'predicted' || photo.source === 'apriltag') return;
+      if (photo.kind === 'predicted' || photo.kind === 'unmarked' || photo.source === 'apriltag') return;
       try {
         if (event.key === 'Delete') {
           event.preventDefault();

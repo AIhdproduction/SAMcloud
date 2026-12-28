@@ -18,7 +18,10 @@ from samcloud.app.state import state
 from samcloud.app.dxf_controller import DxfPageController
 from samcloud.app.dxf_review_canvas import review_background, review_payload
 from samcloud.bim import ui_data as bim_ui_data
-from samcloud.app.gcp_review import apriltag_marker_payload, apriltag_warnings, image_crop, marker_payload, resolve_project_image
+from samcloud.app.gcp_review import (
+    MARKS_LOCK, apriltag_marker_payload, apriltag_warnings, image_crop, image_overview, marker_payload, refresh_marks,
+    decide_proposal, resolve_project_image, withdraw_confirmation,
+)
 from samcloud.core.paths import ASSETS_DIRECTORY
 from samcloud.control_points.repository import (
     move_detection_observation,
@@ -342,6 +345,26 @@ def control_point_crop(image: str, u: str, v: str, size: str = "96", source: str
     )
 
 
+@app.get("/api/control-points/overview")
+def control_point_overview(image: str, size: str = "1600"):
+    """Serve a whole photo reduced to a square picture, to find a point nothing is known about yet."""
+    project_directory = state.active_project_directory
+    if project_directory is None:
+        return JSONResponse({"error": t("app.errors.no_project")}, status_code=404)
+    try:
+        encoded, edge, origin_u, origin_v = image_overview(project_directory, image, size)
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    except FileNotFoundError as error:
+        return JSONResponse({"error": str(error)}, status_code=404)
+    except OSError as error:
+        return JSONResponse({"error": str(error)}, status_code=500)
+    return Response(encoded, media_type="image/jpeg", headers={
+        "Cache-Control": "private, max-age=3600", "X-Crop-Origin-U": str(origin_u), "X-Crop-Origin-V": str(origin_v),
+        "X-Crop-Size": str(edge),
+    })
+
+
 @app.post("/api/control-points/observation")
 def move_control_point_observation(payload: dict[str, object]):
     """Store one manual original-image marker placement."""
@@ -400,6 +423,31 @@ def optimize_reviewed_control_points(payload: dict[str, object] | None = None):
     except (OSError, ValueError) as error:
         return JSONResponse({"error": str(error)}, status_code=409)
     return JSONResponse({"status": "started"}, status_code=202)
+
+
+@app.post("/api/control-points/proposal")
+def decide_control_point_proposal(payload: dict[str, object]):
+    """Confirm the control points or move between proposals."""
+    project_directory = state.active_project_directory
+    if project_directory is None:
+        return JSONResponse({"error": t("app.errors.no_project")}, status_code=404)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": t("app.errors.invalid_body")}, status_code=400)
+    previous = payload.get("previous") is True and "accept" not in payload
+    if not previous and ("previous" in payload or not isinstance(payload.get("accept"), bool)):
+        return JSONResponse({"error": t("app.errors.invalid_body")}, status_code=400)
+    accept = payload.get("accept") is True
+    try:
+        decide_proposal(project_directory, accept, previous=previous)
+        if accept:
+            try:
+                state.processing.continue_after_control_points(project_directory)
+            except (OSError, ValueError):
+                withdraw_confirmation(project_directory)
+                raise
+    except (OSError, ValueError) as error:
+        return JSONResponse({"error": str(error)}, status_code=409)
+    return JSONResponse({"status": "started" if accept else "ok"}, status_code=202 if accept else 200)
 
 
 @app.post("/api/control-points/continue")
@@ -542,9 +590,14 @@ def _review_action(payload: dict[str, object], action):
     if not isinstance(payload, dict):
         return JSONResponse({"error": t("app.errors.invalid_body")}, status_code=400)
     try:
-        result = action(project_directory, payload)
+        with MARKS_LOCK:
+            result = action(project_directory, payload)
     except ValueError as error:
         return JSONResponse({"error": control_point_error_text(error)}, status_code=400)
+    try:
+        refresh_marks(project_directory)
+    except (OSError, ValueError, RuntimeError) as error:  # the click itself is saved
+        print(f"WARNING: The marked control points could not be checked: {error}")
     return JSONResponse({"status": "ok", "result": result})
 
 

@@ -201,6 +201,7 @@ def test_automatic_path_evaluates_checkpoints_before_bundle_adjustment(
         Database=SimpleNamespace(open=lambda _path: nullcontext(database)),
     ))
     monkeypatch.setattr(pipeline, "ensure_text_model", lambda *_args: None)
+    monkeypatch.setattr(pipeline, "_camera_spread", lambda _model: None)
     # ECEF up is X here. The inverse similarity maps it to model Y at half scale.
     monkeypatch.setattr(pipeline, "fit_enu_to_ecef", lambda *_args: {
         "scale": 2.0, "rotation": [[0, 1, 0], [-1, 0, 0], [0, 0, 1]], "translation": [0, 0, 0],
@@ -295,6 +296,7 @@ def test_height_shift_is_only_applied_after_a_failed_gate(
         SimpleNamespace(apply_height_shift=lambda _project, shift, _georeference: applied.append(float(shift["height_offset_m"]))),
     )
     monkeypatch.setattr(pipeline, "camera_intrinsics", lambda _reconstruction: {})
+    monkeypatch.setattr(pipeline, "_camera_spread", lambda _model: None)
     monkeypatch.setattr(pipeline, "run_gcp_bundle_adjustment", lambda *_args, **_kwargs: {"intrinsics": {}})
     monkeypatch.setattr(pipeline, "quality_gate", lambda *_args, **_kwargs: (gate_passed, [], {}))
     monkeypatch.setattr(pipeline, "populate_review_projections", lambda *_args: None)

@@ -523,18 +523,24 @@ def sec_control_points(ctx: _Ctx, sec: Any) -> list[Any]:
         points = [_d(p) for p in _l(data.get("points"))]
         if not points:
             return []
-        rows = []
+        rows, lights = [], {}
         for item in points[:MAX_TABLE_ROWS]:
+            if item.get("level"):
+                lights[(len(rows), 6)] = item["level"]
             role = item.get("role")
             rows.append([str(item.get("id", "")), ctx.lookup("cp", item.get("type") or "target") if item.get("type") in ("target", "apriltag") else str(item.get("type") or "–"),
                          tr("cp.control") if role == "control" else tr("cp.pass") if role == "pass" else "–",
                          ctx.cm(item.get("error_x_m")), ctx.cm(item.get("error_y_m")), ctx.cm(item.get("error_z_m")),
-                         ctx.cm(item.get("error_3d_m")), ctx.i(_num(item.get("images")))])
+                         ctx.lit(ctx.cm(item.get("error_3d_m")), item.get("level")), ctx.i(_num(item.get("images")))])
         out = [ctx.h2(tr("cp.points")),
                ctx.table([tr("common.id"), tr("cp.type"), tr("common.role"), tr("cp.ex"), tr("cp.ey"), tr("cp.ez"), tr("cp.e3d"),
-                          tr("cp.images")], rows, [2, 1.8, 2.2, 1.7, 1.7, 1.7, 1.9, 1.5], "lllrrrrr")]
+                          tr("cp.images")], rows, [2, 1.8, 2.2, 1.7, 1.7, 1.7, 1.9, 1.5], "lllrrrrr", lights)]
         if len(points) > MAX_TABLE_ROWS:
             out.append(ctx.more(len(points) - MAX_TABLE_ROWS))
+        if lights:
+            out.append(ctx.small(tr("cp.point_legend")))
+        for name, position, height in _l(data.get("noticeable"))[:MAX_TABLE_ROWS]:
+            out.append(ctx.p(tr("cp.noticeable", name=name, position=ctx.cm(position), height=ctx.cm(height))))
         return out
 
     def rms_table() -> list[Any]:
@@ -560,6 +566,8 @@ def sec_control_points(ctx: _Ctx, sec: Any) -> list[Any]:
     def shift() -> list[Any]:
         value = _num(data.get("height_shift_m"))
         out: list[Any] = []
+        if search := _d(data.get("height_search")):
+            out.append(ctx.p(tr("cp.height_search", metres=ctx.n(_num(search.get("metres")), 2), count=ctx.i(_num(search.get("points"))))))
         if value is not None:
             applied = data.get("height_shift_applied")
             note = tr("cp.applied") if applied else tr("cp.not_applied") if applied is not None else ""

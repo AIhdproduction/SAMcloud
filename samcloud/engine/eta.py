@@ -19,7 +19,7 @@ DEFAULT_RATES: dict[str, float] = {
     "matching": 0.0077,            # per image pair
     "mapping": 1.9,                # per image
     "tiepoint_filtering": 0.64,    # per image
-    "control_points": 0.4,         # per image (detection + control-point adjustment)
+    "control_points": 0.4,         # per image and adjustment round
     "undistortion": 0.03,          # per image
     "dense_stereo": 15.4,          # per image and pass at 3200 px / 3 iterations
     "dense_fusion": 1.45,          # per image
@@ -153,7 +153,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
 def stage_units(
     stage: str, *, images: int, max_image_size: int = 3200, num_iterations: int = 3,
     geometric_consistency: bool = True, matching: str = "exhaustive", spatial_neighbors: int = 50,
-    faces_per_frame: int = 1, sequential_overlap: int = 60,
+    faces_per_frame: int = 1, sequential_overlap: int = 60, points: int = 0,
 ) -> float:
     """Work units of a stage, matching the unit of DEFAULT_RATES.
 
@@ -161,6 +161,9 @@ def stage_units(
     skips the pairs inside one panorama, exactly like the real matcher.
     """
     images = max(int(images), 1)
+    if stage == "control_points":
+        # Two solves, then one per omitted point if at least three others remain.
+        return float(images * (2 + (points if points >= 4 else 0)))
     if stage == "matching":
         if matching == "exhaustive":
             pairs = images * (images - 1) / 2.0
@@ -279,6 +282,7 @@ class RateStore:
                  classifier: str = "sam3") -> None:
         self._stored_key = {stage: stage if feature_engine == "siftgpu" else f"{stage}@{feature_engine}"
                             for stage in ENGINE_STAGES}
+        self._stored_key["control_points"] = "control_points@round"  # old rates were per image
         if depth_provider and depth_provider != "depth_anything_v2":  # its plain key holds Depth-Anything times
             self._stored_key["depth_prior"] = f"depth_prior@{depth_provider}"
         if profile == "panorama_360":  # its plain key holds times per panorama, whatever the length of the video
@@ -340,6 +344,7 @@ class _Stage:
     done_fraction: float = 0.0
     started_at: float | None = None
     finished_at: float | None = None
+    rounds_started_at: float | None = None
 
 
 @dataclass
@@ -392,6 +397,7 @@ class ProgressEstimator:
         if units is not None:
             stage.units = float(units)
         stage.status, stage.started_at, stage.done_fraction = "running", self.clock(), 0.0
+        stage.rounds_started_at = None
         if name == "dense_stereo":
             self._stereo_pass, self._stereo_last_view = 0, 0
 
@@ -403,6 +409,13 @@ class ProgressEstimator:
         stage = self.current
         if stage is not None and total > 0:
             stage.done_fraction = max(stage.done_fraction, min(1.0, done / total))
+
+    def update_rounds(self, done: int, total: int) -> None:
+        """Time repeated solves separately from the initial search for control points."""
+        stage = self.current
+        if stage is not None and stage.rounds_started_at is None:
+            stage.rounds_started_at = self.clock()
+        self.update(done, total)
 
     def finish_stage(self, *, learn: bool = True, seconds: float | None = None) -> None:
         """``seconds``: what the result needed in all, when that is known better than from this run. A step that goes on
@@ -535,7 +548,10 @@ class ProgressEstimator:
             prior_total = self._scaled(stage, factor)
             prior_remaining = prior_total * (1.0 - stage.done_fraction)
             elapsed = now - stage.started_at if stage.started_at is not None else 0.0
-            if stage.done_fraction > 0.02 and elapsed > 10.0:
+            if stage.rounds_started_at is not None:
+                elapsed = now - stage.rounds_started_at
+                stage_eta = elapsed * (1.0 - stage.done_fraction) / stage.done_fraction if stage.done_fraction else prior_total
+            elif stage.done_fraction > 0.02 and elapsed > 10.0:
                 live_remaining = elapsed / stage.done_fraction * (1.0 - stage.done_fraction)
                 weight = min(1.0, stage.done_fraction * 4.0)
                 stage_eta = weight * live_remaining + (1.0 - weight) * prior_remaining

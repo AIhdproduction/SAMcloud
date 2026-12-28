@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from samcloud.control_points.repository import load_observations, read_control_points
+from samcloud.control_points.repository import load_observations, read_control_points, write_text_at_once
 from samcloud.engine.colmap_model import Camera, Image, load_model, qvec2rotmat
 from samcloud.pointcloud.georeference import (
     _transform_strict,
@@ -163,8 +163,7 @@ def enu_rotation_at_ecef(ecef: np.ndarray) -> np.ndarray:
 
 def save_control_point_report(path: Path, report: dict[str, Any]) -> None:
     """Save a human- and UI-readable control-point residual report."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    write_text_at_once(path, json.dumps(report, indent=2) + "\n")
 
 
 def _refine_point(point: np.ndarray, views: list[tuple[Image, np.ndarray, tuple[float, float, float, float], float, float]]) -> np.ndarray:
