@@ -429,6 +429,17 @@ def _put_in(faces: list[WallFace], straight: list[WallFace], chosen: list[tuple[
     return [face for face in combined if face.line is None or face.length > 0.05 * upm], report
 
 
+def mark_foot_entities(entities: list[dict[str, Any]], report: list[dict[str, Any]], upm: float) -> None:
+    """``_seen_at_foot`` on the wall lines that lie on a line read off the foot: what stands in front of them is furniture."""
+    lines = [LineString(np.asarray(item["line"], dtype=float) * upm) for item in report if item["seen_at"] == "foot"]
+    for entity in entities:
+        points = entity.get("points") or []
+        if entity.get("type") == "polyline" and not entity.get("closed") and len(points) == 2:
+            wall = LineString([point[:2] for point in points])
+            if wall.length > 1e-9 and any(wall.intersection(line.buffer(0.05 * upm)).length >= 0.6 * wall.length for line in lines):
+                entity["_seen_at_foot"] = True
+
+
 def windows_across_lines(openings: list[Any], report: list[dict[str, Any]], upm: float, max_width_m: float = 0.60) -> list[int]:
     """Indices of the narrow windows that stand across one of the lines: glass seen edge-on at a post, no opening of that wall."""
     found = []
@@ -478,4 +489,4 @@ def _joined(line: _Line, face: WallFace, upm: float, settings: MeasuredLineSetti
     return replace(line, start=centre + axis * min(along), end=centre + axis * max(along), points=points, rms=rms)
 
 
-__all__ = ["MeasuredLineSettings", "add_measured_lines", "drop_pieces_behind", "windows_across_lines"]
+__all__ = ["MeasuredLineSettings", "add_measured_lines", "drop_pieces_behind", "mark_foot_entities", "windows_across_lines"]

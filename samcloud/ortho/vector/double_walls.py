@@ -3525,7 +3525,8 @@ def _cabinet_wall_runs(
     kept: list[WallRun] = []
     for run in runs:
         face = face_of.get(run.face)
-        if face is None or run.thickness <= 0.0 or run.end - run.start < 0.3 * upm:
+        # a wall seen at its foot under the cabinet is no cabinet front
+        if face is None or run.thickness <= 0.0 or run.end - run.start < 0.3 * upm or face.entity.get("_seen_at_foot"):
             kept.append(run)
             continue
         along = np.arange(run.start, run.end + 1e-9, 0.04 * upm)
@@ -3550,7 +3551,7 @@ def _cabinet_wall_runs(
     final: list[WallRun] = []
     for run in kept:
         face = face_of.get(run.face)
-        if face is None or run.thickness <= 0.0 or run.evidence == "room-edge" or run.end - run.start < settings.cabinet_stretch_min_m * upm:
+        if face is None or run.thickness <= 0.0 or run.evidence == "room-edge" or run.end - run.start < settings.cabinet_stretch_min_m * upm or face.entity.get("_seen_at_foot"):
             final.append(run)
             continue
         along = np.arange(run.start, run.end + 1e-9, step)

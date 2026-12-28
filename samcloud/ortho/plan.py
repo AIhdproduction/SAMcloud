@@ -103,7 +103,7 @@ from samcloud.scan_cad.terraces import add_terraces
 from samcloud.scan_cad.eaves import find_eaves, gables_to_eaves, rooms_to_eaves, without_verge_boards
 from samcloud.ortho.vector.wall_tidy import tidy_wall_entities
 from samcloud.ortho.vector.wall_directions import DirectionSettings, UnobservedEdgeSettings, close_corners_through_unobserved, drop_unobserved_edge_pieces, extend_rooms_into_unobserved, trim_rooms_to_faces
-from samcloud.ortho.vector.measured_lines import MeasuredLineSettings, add_measured_lines, drop_pieces_behind, windows_across_lines
+from samcloud.ortho.vector.measured_lines import MeasuredLineSettings, add_measured_lines, drop_pieces_behind, mark_foot_entities, windows_across_lines
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, TallUnitEvidence, WallEvidence, bound_rooms_by_walls, build_double_walls, measured_wall_share, measured_wall_stretches, update_opening_symbols
 from samcloud.ortho.vector.labels import class_display_name, label_entities, load_label_settings, resolve_label_overlaps
 from samcloud.ortho.vector.door_rooms import DoorRoomSettings, door_bounded_rooms, opening_slab
@@ -1179,6 +1179,8 @@ def _generate_indoor_clean_plan(
     cutting_openings = [opening for opening in openings if not is_facade_window(opening)]
     faces = break_faces_at_openings(faces, cutting_openings, 0.15 * units_per_metre)
     output_layers["A-WALL"].extend(face_entities(faces))
+    if foot_lines:
+        mark_foot_entities(output_layers["A-WALL"], foot_lines, units_per_metre)
     # Room outlines and names are written after fixtures and furniture are known
     # (semantic names such as Bad / Küche need them).
     sorted_rooms = sorted(rooms_data.polygons, key=lambda item: (-item.representative_point().y, item.representative_point().x))

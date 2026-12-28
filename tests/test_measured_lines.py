@@ -11,7 +11,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from samcloud.ortho.vector.double_walls import DoubleWallSettings, build_double_walls
-from samcloud.ortho.vector.measured_lines import add_measured_lines, drop_pieces_behind, windows_across_lines
+from samcloud.ortho.vector.measured_lines import add_measured_lines, drop_pieces_behind, mark_foot_entities, windows_across_lines
 from samcloud.ortho.vector.raster_grid import RasterGrid
 from samcloud.ortho.vector.wall_lines import WallFace
 
@@ -166,3 +166,9 @@ def test_a_partition_with_points_down_to_the_floor_is_no_lintel() -> None:
     for shift in np.linspace(0.0, 0.3, 16):
         scene.line((0.0, 2.0 + shift), (5.0, 3.4 + shift), FULL, noise=0.004)
     assert scene.run([_face((0, 0), (0, 5)), _face((5, 0), (5, 5))])[1] == []
+
+
+def test_wall_lines_seen_at_the_foot_are_marked_so_no_cabinet_rule_cuts_them() -> None:
+    entities = [{"type": "polyline", "points": [[0.5, 0.01], [2.5, 0.0]]}, {"type": "polyline", "points": [[0.5, 0.4], [2.5, 0.4]]}]
+    mark_foot_entities(entities, [{"line": [[0.0, 0.0], [3.0, 0.0]], "facing": [0.0, 1.0], "seen_at": "foot"}], 1.0)
+    assert [entity.get("_seen_at_foot") for entity in entities] == [True, None]
