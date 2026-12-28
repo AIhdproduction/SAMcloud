@@ -7,6 +7,7 @@ import math
 
 import cv2
 import numpy as np
+import pytest
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
@@ -191,3 +192,37 @@ def test_a_piece_inside_a_longer_wall_is_built_once_unless_it_holds_an_opening()
         runs = [double_walls.WallRun(face.index, 0.0, face.length, 0.3, "interior", "learned") for face in faces]
         assert double_walls._drop_swallowed_runs(runs, faces, openings) == 3 - len(left)
         assert [run.face for run in runs] == left
+
+
+def _runs(*lines, thickness: float = 0.3, kind: str = "interior"):
+    from samcloud.ortho.vector import double_walls
+
+    faces = [double_walls._Face(index, np.array(a, dtype=float), np.array(b, dtype=float), {}, side=1) for index, (a, b) in enumerate(lines)]
+    return double_walls, faces, [double_walls.WallRun(face.index, 0.0, face.length, thickness, kind, "exterior") for face in faces]
+
+
+def test_the_edge_of_a_door_reveal_is_no_wall_beside_the_wall() -> None:
+    module, faces, runs = _runs(([0.0, 0.0], [2.0, 0.0]), ([-0.05, -0.09], [0.08, -0.085]))
+    assert module._drop_swallowed_runs(runs, faces, []) == 1 and [run.face for run in runs] == [0]
+
+
+@pytest.mark.parametrize("end, turned", [([1.4, 0.025], 1), ([1.4, 0.12], 0), ([1.36, 0.17], 0)])
+def test_a_short_piece_beside_a_door_takes_the_line_of_its_wall_only_when_it_lies_on_it(end: list[float], turned: int) -> None:
+    module, faces, runs = _runs(([2.4, 0.0], [4.4, 0.0]), ([1.0, 0.0], end))
+    before = faces[1].solid_normal.copy()
+    assert module._align_short_pieces(runs, faces, 1.0) == turned
+    if turned:
+        assert np.allclose([faces[1].start[1], faces[1].end[1]], 0.0) and float(faces[1].solid_normal @ before) > 0.99
+        assert runs[1].start == 0.0 and np.isclose(runs[1].end, faces[1].length)
+    else:
+        assert np.allclose(faces[1].end, end)
+
+
+@pytest.mark.parametrize("thickness, kind, facade", [(0.34, "WINDOW", True), (0.15, "WINDOW", False), (0.34, "DOOR", False)])
+def test_a_measured_thick_wall_with_a_window_behind_a_glazed_loggia_is_a_facade(thickness: float, kind: str, facade: bool) -> None:
+    from samcloud.ortho.vector.indoor import Opening
+
+    module, faces, runs = _runs(([0.0, 0.0], [4.0, 0.0]), thickness=thickness)
+    faces[0].entity["_lintel_body"] = [thickness, 0.0, 1.0]
+    assert module._glazed_facades(runs, faces, [Opening(kind, (2.0, 0.1), 1.2, 0.0, thickness)], 1.0) == int(facade)
+    assert runs[0].kind == ("exterior" if facade else "interior")

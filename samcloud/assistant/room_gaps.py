@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from itertools import combinations
 import logging
+import math
 from typing import Any
 
+import numpy as np
 from shapely import affinity
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
@@ -106,6 +108,35 @@ def _rooms_end_at_walls(plan: Any, base: Any, rooms: dict[str, Polygon], fixed: 
         rooms[key] = cut
         _set_room_geometry(plan, next(room for room in plan.rooms if room.id == key), cut)
         LOGGER.info("room %s ends at the wall again: %.2f m2 lay in or behind a wall", key, (polygon.area - cut.area) / (upm * upm))
+
+
+def drop_covered_walls(plan: Any, base: Any, share: float = 0.8, angle_deg: float = 5.0) -> list[str]:
+    """Take away the automatic wall pieces an edit drew a longer wall over: one wall is there, not two.
+
+    Only a piece that still stands as computed, holds no opening and lies inside one wall that an edit made or changed."""
+    from samcloud.assistant.edits import wall_band
+
+    upm = float(plan.units_per_metre or 1.0)
+    first = {wall.id: (wall.centreline, wall.thickness_m) for wall in base.walls}
+    hosts = {opening.host_wall_id for opening in plan.openings}
+
+    def direction(wall: Any) -> np.ndarray:
+        line = np.asarray(wall.centreline, dtype=float)
+        return (line[-1] - line[0]) / max(float(np.linalg.norm(line[-1] - line[0])), 1e-12)
+
+    changed = [wall for wall in plan.walls if first.get(wall.id) != (wall.centreline, wall.thickness_m)]
+    gone = []
+    for wall in list(plan.walls):
+        if wall in changed or wall.id in hosts:
+            continue
+        band = wall_band(wall, upm)
+        for other in changed:
+            if (abs(float(direction(wall) @ direction(other))) >= math.cos(math.radians(angle_deg))
+                    and band.intersection(wall_band(other, upm)).area >= share * band.area):
+                plan.walls.remove(wall)
+                gone.append(str(wall.id))
+                break
+    return gone
 
 
 def close_room_gaps(plan: Any, base: Any, keep: list[Polygon] | None = None) -> list[tuple[str, float]]:

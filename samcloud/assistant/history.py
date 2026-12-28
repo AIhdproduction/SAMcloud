@@ -403,11 +403,12 @@ class History:
         room the user drew keeps its outline."""
         if self.backend.kind != "indoor" or base is None:
             return plan
-        from samcloud.assistant.room_gaps import close_room_gaps
+        from samcloud.assistant.room_gaps import close_room_gaps, drop_covered_walls
 
         drawn = [(op.get("params") or {}).get("outline") for record in self.active_edits() if user_owned(record)
                  for op in record.get("ops") or [] if op.get("op") == "set_room_polygon"]
         plan = copy.deepcopy(plan)
+        drop_covered_walls(plan, base)
         close_room_gaps(plan, base, [Polygon(outline).buffer(0) for outline in drawn if outline and len(outline) >= 3])
         return plan
 
@@ -458,7 +459,8 @@ class History:
     def _remember_measurements(self, base: BuildingPlan) -> None:
         """What the scan check measured when an automatic edit of an older version was applied, taken again on the plan it was
         made on while that is still known (``measured``: op index -> :mod:`samcloud.assistant.visible_guard`).  A step the check
-        refuses there gets no measurement: it was never backed by the scan."""
+        refuses there gets no measurement: it was never backed by the scan.  A deletion from before the exception for loose things
+        existed gets it when the points confirm it."""
         records = self.active_edits()
         if all(user_owned(record) or "measured" in record for record in records):
             return
@@ -469,10 +471,32 @@ class History:
                 if user_owned(record):
                     plan = start = self._reapply_parts(plan, trial, cloud=None, start=None)
                     continue
-                plan = self._reapply_parts(plan, trial, cloud=None, start=start)
+                plan, before = self._reapply_parts(plan, trial, cloud=None, start=start), plan
+            except EditError:
+                before, trial["refused_ops"] = plan, [{"index": index, "code": VISIBLE_KEY} for index in range(len(record.get("ops") or []))]
+            if "measured" not in record and (loose := self._loose_things(before, record, trial["refused_ops"] if "refused_ops" in trial else [], start)):
+                for index in loose:
+                    record["ops"][index].setdefault("params", {})["because"] = "person_or_movable"
+                trial = copy.deepcopy(record)
+                plan = self._reapply_parts(before, trial, cloud=None, start=start)
+            record.setdefault("measured", trial.get("measured") or {})
+
+    def _loose_things(self, plan: BuildingPlan, record: dict[str, Any], refused: list[dict[str, Any]], start: BuildingPlan) -> list[int]:
+        """The refused deletions of furniture whose points are a person or loose things."""
+        ops = record.get("ops") or []
+        asked = [item["index"] for item in refused if item.get("code") == VISIBLE_KEY and ops[item["index"]].get("op") == "delete_furniture"
+                 and not (ops[item["index"]].get("params") or {}).get("because")]
+        found = []
+        for index in asked:
+            trial = {**copy.deepcopy(record), "ops": [copy.deepcopy(ops[index])]}
+            trial.pop("refused_ops", None)
+            trial["ops"][0].setdefault("params", {})["because"] = "person_or_movable"
+            try:
+                self._reapply_parts(plan, trial, cloud=None, start=start)
             except EditError:
                 continue
-            record.setdefault("measured", trial.get("measured") or {})
+            found.append(index)
+        return found
 
     def _remember_outlines(self, base: BuildingPlan) -> None:
         """Give the rooms an older version stored with centre and area alone their outline, while the plan they were taken from

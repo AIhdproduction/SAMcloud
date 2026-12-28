@@ -173,6 +173,23 @@ def test_a_wall_stored_by_its_id_alone_is_found_by_the_change_the_edit_stored() 
     assert _signature_before(record, "W010") is None
 
 
+@pytest.mark.parametrize("loose", [True, False])
+def test_a_deletion_from_before_the_exception_for_loose_things_gets_it_only_when_the_points_confirm_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loose: bool) -> None:
+    from samcloud.assistant import visible_guard
+
+    domain = IndoorDomain(make_project(tmp_path, with_cloud=True), LEVEL_ID)
+    plan = domain.load_base()
+    edit_id = _store(domain, DELETE, source=None, guarded=False)  # stored before anything was measured
+    history = _history(domain)
+    history.edit(edit_id)["source"] = "ai_review"
+    history._write()
+    monkeypatch.setattr(visible_guard, "_movable", lambda _counts: loose)
+    save_plan_model(renumbered_recompute(plan), domain.plan_path.parent)
+    report = ensure_applied(domain.project, LEVEL_ID, backend=domain.history_backend())
+    assert (report.applied == [edit_id]) is loose and (domain.load_base().furniture == []) is loose
+    assert _history(domain).edit(edit_id)["ops"][0]["params"].get("because") == ("person_or_movable" if loose else None)
+
+
 def test_only_the_refused_part_of_a_larger_edit_is_left_out_and_reported(tmp_path: Path) -> None:
     from samcloud.dxf.assistant_hooks import stale_edits
 

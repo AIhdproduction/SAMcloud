@@ -588,6 +588,7 @@ def build_double_walls(
         stats["double_wall_spans_closed"] = close_stats
     if settings.refined_openings:
         stats["double_wall_swallowed_runs"] = _drop_swallowed_runs(runs, faces, openings)
+        stats["double_wall_short_pieces_aligned"] = _align_short_pieces(runs, faces, upm)
         stats["double_wall_window_walls"] = _own_walls_of_windows(runs, faces, openings, exterior_value, roomish, grid, upm)
     if evidence is not None and settings.door_detect and not settings.refined_openings:
         openings, rejected = _reject_solid_doors(openings, runs, faces, evidence, grid, upm)
@@ -616,6 +617,8 @@ def build_double_walls(
             stats["double_wall_measured_bands"] = apply_measured_bands(runs, faces, evidence.two_faced, upm, settings, doorways, openings)
     if evidence is not None and settings.lintel_band:
         stats["double_wall_lintel_bands"] = apply_lintel_bands(runs, faces, openings, evidence.wall_points, evidence.storey_height, upm, settings)
+    if settings.refined_openings:
+        stats["double_wall_glazed_facades"] = _glazed_facades(runs, faces, openings, upm)
     stats["double_wall_jamb_runs_aligned"] = flush_interrupted_runs(runs, faces, openings, upm, settings)
 
     return _double_wall_result(
@@ -4064,6 +4067,57 @@ def _axis_of(opening: Any) -> np.ndarray:
     return np.asarray((math.cos(angle), math.sin(angle)))
 
 
+def _glazed_facades(runs: list[WallRun], faces: list[_Face], openings: list[Any], upm: float, min_thickness_m: float = 0.30) -> int:
+    """A wall measured on both sides, as thick as a facade and with a window in it, is one: a glazed loggia was put before it."""
+    face_of = {face.index: face for face in faces}
+    found = 0
+    for run in runs:
+        body = face_of[run.face].entity.get("_lintel_body")
+        if not body or run.kind == "exterior" or float(body[0]) < min_thickness_m * upm:
+            continue
+        band = _band(face_of[run.face], run.start, run.end, run.thickness)
+        if any(str(getattr(item, "kind", "")).upper() == "WINDOW" and band.distance(Point(tuple(np.asarray(item.center, dtype=float)[:2]))) <= 0.02 * upm
+               for item in openings):
+            run.kind = "exterior"
+            found += 1
+    return found
+
+
+def _align_short_pieces(runs: list[WallRun], faces: list[_Face], upm: float, length_m: float = 0.6, gap_m: float = 1.5, angle_deg: float = 6.0, aside_m: float = 0.04) -> int:
+    """A short piece beside a door takes the line of the longer wall it continues: over so little length the direction is noise.
+
+    Both its ends have to lie on that line within ``aside_m``."""
+    face_of = {face.index: face for face in faces}
+    turned = 0
+    for run in runs:
+        face = face_of[run.face]
+        length = run.end - run.start
+        if run.thickness <= 0.0 or not 0.0 < length < length_m * upm:
+            continue
+        ends = np.asarray([face.point(run.start), face.point(run.end)])
+        best: tuple[float, _Face] | None = None
+        for other in runs:
+            line = face_of[other.face]
+            if (other is run or other.thickness <= 0.0 or other.end - other.start < 1.25 * length or _parallel(line.direction, face.direction, 0.5)
+                    or not _parallel(line.direction, face.direction, angle_deg) or float(np.dot(line.solid_normal, face.solid_normal)) < 0.9):
+                continue
+            along, across = (ends - line.start) @ line.direction, (ends - line.start) @ line.solid_normal
+            gap = max(other.start - along.max(), along.min() - other.end, 0.0)
+            if np.abs(across).max() <= aside_m * upm and gap <= gap_m * upm and (best is None or gap < best[0]):
+                best = gap, line
+        if best is None or sum(other.face == run.face for other in runs) > 1:
+            continue
+        line = best[1]
+        on_line = [line.start + line.direction * float((end - line.start) @ line.direction) for end in ends]
+        side = face.solid_normal.copy()
+        face.start, face.end = on_line
+        if float(np.dot(face.solid_normal, side)) < 0.0:
+            face.side = -face.side
+        run.start, run.end = 0.0, face.length
+        turned += 1
+    return turned
+
+
 def _drop_swallowed_runs(runs: list[WallRun], faces: list[_Face], openings: list[Any]) -> int:
     """A wall piece that lies for the most part inside a longer one of the same direction is that wall seen twice.
 
@@ -4079,7 +4133,8 @@ def _drop_swallowed_runs(runs: list[WallRun], faces: list[_Face], openings: list
             if (other is run or other not in runs or other.end - other.start <= run.end - run.start
                     or not _parallel(face_of[other.face].direction, face_of[run.face].direction, 5.0)):
                 continue
-            if band.intersection(whole).area >= 0.6 * band.area:
+            stub = run.end - run.start < 0.5 * run.thickness  # the edge of a door reveal read as a wall
+            if band.intersection(whole).area >= (0.3 if stub else 0.6) * band.area:
                 runs.remove(run)
                 dropped += 1
                 break
