@@ -427,15 +427,19 @@ def optimize_reviewed_control_points(payload: dict[str, object] | None = None):
 
 @app.post("/api/control-points/proposal")
 def decide_control_point_proposal(payload: dict[str, object]):
-    """The user confirms the control points SAMcloud found (the run goes on) or refuses them (next proposal)."""
+    """Confirm the control points or move between proposals."""
     project_directory = state.active_project_directory
     if project_directory is None:
         return JSONResponse({"error": t("app.errors.no_project")}, status_code=404)
-    if not isinstance(payload, dict) or not isinstance(payload.get("accept"), bool):
+    if not isinstance(payload, dict):
         return JSONResponse({"error": t("app.errors.invalid_body")}, status_code=400)
+    previous = payload.get("previous") is True and "accept" not in payload
+    if not previous and ("previous" in payload or not isinstance(payload.get("accept"), bool)):
+        return JSONResponse({"error": t("app.errors.invalid_body")}, status_code=400)
+    accept = payload.get("accept") is True
     try:
-        decide_proposal(project_directory, payload["accept"])
-        if payload["accept"]:
+        decide_proposal(project_directory, accept, previous=previous)
+        if accept:
             try:
                 state.processing.continue_after_control_points(project_directory)
             except (OSError, ValueError):
@@ -443,7 +447,7 @@ def decide_control_point_proposal(payload: dict[str, object]):
                 raise
     except (OSError, ValueError) as error:
         return JSONResponse({"error": str(error)}, status_code=409)
-    return JSONResponse({"status": "started" if payload["accept"] else "ok"}, status_code=202 if payload["accept"] else 200)
+    return JSONResponse({"status": "started" if accept else "ok"}, status_code=202 if accept else 200)
 
 
 @app.post("/api/control-points/continue")

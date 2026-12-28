@@ -30,6 +30,7 @@ from samcloud.engine.auto_dxf import auto_dxf_enabled
 from samcloud.core.outdated import is_outdated
 from samcloud.core.processes import record_run, supersede_finished_cloud
 from samcloud.pointcloud.georeference import ensure_project_georeference
+from samcloud.scan.status import read_json
 from samcloud.scan_cad.project import is_combined as has_inside_and_outside
 
 if TYPE_CHECKING:
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _WINDOWS_NO_CONSOLE = 0x08000000
 CONTROL_POINTS_FAILED = "The control points did not pass the check."
+MATCHING_FAILED = "Camera alignment failed during image matching. See reports/pipeline.log."
 
 
 def _project_control_points_mode(project: dict[str, Any]) -> str:
@@ -752,9 +754,13 @@ class ProcessingManager:
             current = ("refinement" if mode in {"refine", "continue"} else "classification" if mode in ("reclassify", "scan")
                        else "alignment" if workflow.get("dense_cloud") == "queued" else "dense_cloud")
             workflow[current] = "failed"
-            project.setdefault("processing", {})["last_error"] = (
-                f"Pipeline ended with exit code {return_code}. See reports/pipeline.log."
-            )
+            error = f"Pipeline ended with exit code {return_code}. See reports/pipeline.log."
+            if current == "alignment":
+                progress = read_json(project_directory / "reports" / "progress.json")
+                updated = progress.get("updated_at")
+                if progress.get("stage_key") == "matching" and isinstance(updated, (int, float)) and updated >= launched_at - 5:
+                    error = MATCHING_FAILED
+            project["processing"]["last_error"] = error
             project.setdefault("processing", {}).setdefault("progress", {}).update({
                 "stage": "Failed",
                 "detail": project["processing"]["last_error"],
@@ -870,6 +876,7 @@ _PROGRESS_TEXT_KEYS = {
     "Reclassifying": "processing.stage.reclassifying",
     "Thinning the points": "processing.scan.thinning",
     CONTROL_POINTS_FAILED: "processing.error.control_points_failed",
+    MATCHING_FAILED: "processing.error.matching_failed",
     "Waiting for control points": "home.stage.waiting_for_control_points",
     "Applying control points": "processing.stage.applying_control_points",
     "Complete": "processing.stage.complete",
@@ -881,6 +888,8 @@ _EXIT_MESSAGES = (
 )
 _KNOWN_TEXT_PREFIXES = ("workflow.stage.", "workflow.step.")
 _SCAN_DETAIL_KEYS = {  # details of samcloud.scan.run: "<label> <done>/<total>"
+    "Adjustment round": "processing.adjustment_round",
+    "Points checked": "processing.points_checked",
     "Station": "processing.scan.station",
     "Million points read": "processing.scan.points_read",
     "Panorama": "processing.scan.panorama",

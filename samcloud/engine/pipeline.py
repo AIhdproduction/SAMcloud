@@ -114,6 +114,7 @@ class ProgressTracker:
 
     def begin(self, key: str, units: float | None = None) -> None:
         if self.estimator is not None:
+            self._detail = ""
             self.estimator.start_stage(key, units)
             self.write(force=True)
 
@@ -137,6 +138,11 @@ class ProgressTracker:
     def feed_line(self, line: str) -> None:
         if self.estimator is not None and self.estimator.parse_line(line):
             self.write()
+
+    def report_adjustment(self, done: int, total: int, detail: str) -> None:
+        if self.estimator is not None:
+            self.estimator.update_rounds(done, total)
+            self.update(57, "Applying control points", detail)
 
     def write(self, *, force: bool = False) -> None:
         """Replace the file as a whole. A file that cannot be written (locked, disk full) never stops the run."""
@@ -482,8 +488,9 @@ def _build_estimator(
                  ("mapping", num_images)]
         if tiepoints.get("enabled", True):
             plan.append(("tiepoint_filtering", num_images))
-    if automatic:
-        plan.append(("control_points", num_images))
+    point_count = getattr(args, "control_point_count", 0)
+    if automatic or (getattr(args, "resume_after_control_points", False) and point_count):
+        plan.append(("control_points", stage_units("control_points", images=num_images, points=point_count)))
     plan.append(("undistortion", num_images))
     if not args.stop_after_alignment:
         plan += [("dense_stereo", stage_units("dense_stereo", images=num_images, max_image_size=size,
@@ -1748,9 +1755,8 @@ def _resume_automatic_control_points(
         images_dir = Path(args.images).resolve()
     else:
         raise ValueError("The original image directory (--images) is required to continue automatic control points")
-    image_list_path = outdir / "image_list.txt"
     if progress and progress.estimator is None:
-        num_images = len([l for l in image_list_path.read_text(encoding="utf-8").splitlines() if l.strip()]) if image_list_path.is_file() else 0
+        num_images = _photo_count(outdir) or _model_registered_image_count(outdir / "sparse" / "pre_gcp") or 0
         progress.estimator = _build_estimator(
             args, num_images, colmap_config, resume=True, dense_max_image_size=dense_max_image_size,
         )
@@ -1779,7 +1785,7 @@ def _resume_automatic_control_points(
         progress.begin("undistortion")
     run([colmap, "image_undistorter",
          "--image_path", str(images_dir),
-         "--image_list_path", str(image_list_path),
+         "--image_list_path", str(outdir / "image_list.txt"),
          "--input_path", str(adjusted_model),
          "--output_path", str(dense_dir),
          "--output_type", "COLMAP",
@@ -1904,8 +1910,7 @@ def _resume_after_control_points(
 ) -> None:
     """Run Phase B without repeating feature extraction, mapping, or undistortion."""
     if progress and progress.estimator is None:
-        image_list_path = outdir / "image_list.txt"
-        num_images = len([l for l in image_list_path.read_text(encoding="utf-8").splitlines() if l.strip()]) if image_list_path.is_file() else 0
+        num_images = _photo_count(outdir) or _model_registered_image_count(outdir / "sparse" / "pre_gcp") or 0
         progress.estimator = _build_estimator(
             args, num_images, colmap_config, resume=True, dense_max_image_size=dense_max_image_size,
         )
@@ -2654,11 +2659,32 @@ def _finish_control_point_adjustment(
     raw_adjusted = model_path.parent / "gcp_adjusted_raw"
     adjustment: dict[str, object] = {}
     gate: tuple[bool, list[str], dict[str, dict[str, float]]] | None = None
+    progress = _ACTIVE_PROGRESS
+    estimator = progress.estimator if progress else None
+    reporting = estimator and estimator.current and estimator.current.name == "control_points"
+    if reporting:
+        images = _model_registered_image_count(model_path) or estimator.photos or 1
+        points = sum(1 for entry in detections.values() if entry.get("role") == "pass" and entry.get("enabled")
+                     and sum(obs.get("enabled", True) for obs in entry["observations"]) >= MIN_MARKED_PHOTOS)
+        estimator.set_units("control_points", stage_units("control_points", images=images, points=points))
+
+    def report_round(done: int, total: int) -> None:
+        rounds = iteration * total
+        checks = points if points >= 4 else 0
+        if done == total and not checks:
+            return  # The quality gate may still call for another round.
+        detail = f"Adjustment round {rounds + min(done + 1, total)}/{rounds + total}"
+        progress.report_adjustment(rounds + done, rounds + total + checks, detail)
+
+    def report_check(done: int, total: int) -> None:
+        rounds = (iteration + 1) * 2
+        progress.report_adjustment(rounds + done, rounds + total, f"Points checked {done}/{total}")
+
     for iteration in range(int(settings.get("max_gate_iterations", 3))):
         iteration_model = raw_adjusted if iteration == 0 else model_path.parent / f"gcp_adjusted_raw_{iteration + 1}"
         adjustment = run_gcp_bundle_adjustment(
             model_path, iteration_model, detections, references, pose_priors=pose_priors,
-            prior_stddev=prior_stddev, **frame_options,
+            prior_stddev=prior_stddev, **frame_options, **({"progress": report_round} if reporting else {}),
         )
         adjusted = pycolmap.Reconstruction(iteration_model)
         gate = quality_gate(adjusted, detections, references, settings)
@@ -2727,7 +2753,7 @@ def _finish_control_point_adjustment(
     populate_review_projections(local_recon, detections, local_references)
     leave_one_out = leave_one_out_errors(
         model_path, model_path.parent / "gcp_leave_one_out", detections, references,
-        pose_priors=pose_priors, prior_stddev=prior_stddev, **frame_options,
+        pose_priors=pose_priors, prior_stddev=prior_stddev, progress=report_check if reporting else None, **frame_options,
     )
     leave_one_out = {name: None if error is None else float(local_scale) * error for name, error in leave_one_out.items()}
     report = build_control_point_report(detections, final_gate, before, adjustment["intrinsics"], leave_one_out=leave_one_out)
@@ -5063,9 +5089,11 @@ def main():
         args.control_points_mode = "none"
     if args.control_points_mode == "automatic":  # an unusable file stops the run now, not after the alignment
         try:
-            read_control_points(control_points_dir / "control_points.csv")
+            args.control_point_count = len(read_control_points(control_points_dir / "control_points.csv"))
         except ValueError as error:
             raise SystemExit(f"control_points/control_points.csv: {error}") from error
+    elif args.resume_after_control_points and (control_points_dir / "detections.json").is_file():
+        args.control_point_count = len(load_detections(control_points_dir / "detections.json"))
     classified_output = (
         Path(args.classified_output).resolve()
         if args.classified_output

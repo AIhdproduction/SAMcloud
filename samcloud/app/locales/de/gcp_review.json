@@ -7,6 +7,7 @@
     "too_few": "Punkte in der Passpunkt-Datei: {count}. Es braucht mindestens 3 Passpunkte. Mit dieser Datei wird das Projekt ohne Passpunkte berechnet."
   },
   "marks": {
+    "confirmed": "{ready} Punkte sind bestätigt. Mit „Verarbeitung fortsetzen“ geht es beim Ausgleich weiter.",
     "search_stopped": "Die Suche nach den Passpunkten wurde gestoppt. Klicke auf „Verarbeitung fortsetzen“, dann sucht SAMcloud weiter. Oder markiere mindestens 3 Passpunkte selbst in je 2 Bildern.",
     "found": "Die Bilder haben kein brauchbares GPS. SAMcloud hat {matched} von {total} Passpunkten selbst in den Bildern gefunden. Mittlere Abweichung zur Passpunkt-Datei: {metres} m.",
     "sure": "Die Anordnung passt eindeutig.",
@@ -31,6 +32,7 @@
   "html": {
     "accept": "Stimmt, weiterrechnen",
     "refuse": "Stimmt nicht",
+    "previous": "Zurück zum vorherigen Vorschlag",
     "whole_photo": "Ganzes Foto zeigen",
     "loading": "Kontrollpunkte werden geladen.",
     "optimize": "Optimieren",

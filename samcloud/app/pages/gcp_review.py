@@ -19,10 +19,11 @@ _HTML_TOKEN = re.compile(r"\[\[([A-Za-z0-9_.]+)\]\]")
 def render_review_workspace() -> None:
     """Render the marker table, filtered photo strip, and pixel-level viewer."""
     missing = marks_text(state.active_project_directory) if state.active_project_directory else ""
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full sam-gcp-workspace"):
         ui.label(t("gcp_review.title")).classes("text-lg font-medium")
         if missing:
             ui.label(t("gcp_review.marks.check_steps" if proposal_state(state.active_project_directory) else "gcp_review.marks.steps")).classes("sam-muted text-sm").mark("marks-steps")
+        ui.label(missing or t("gcp_review.html.loading")).classes("sam-gcp-banner").props("data-gate").mark("marks-needed")
         ui.html(_workspace_html(), sanitize=False).classes("w-full")
     ui.add_body_html(_workspace_script())
 
@@ -51,11 +52,15 @@ def _workspace_script() -> str:
 
 _WORKSPACE_HTML = """
 <style>
+.sam-gcp-review [hidden] { display:none; }
 .sam-gcp-review { color:#dcecf6; }.sam-gcp-banner { margin:8px 0 14px; padding:10px 12px; border:1px solid #47718a; border-radius:6px; background:#102131; }.sam-gcp-banner.failed { border-color:#ff5a5a; }.sam-gcp-banner.sure { border-color:#3ddc84; border-left-width:10px; }.sam-gcp-banner.unsure { border-color:#ffb020; border-left-width:10px; }.sam-gcp-light { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; background:#6b7c8a; }.sam-gcp-light.green { background:#3ddc84; }.sam-gcp-light.yellow { background:#ffb020; }.sam-gcp-light.red { background:#ff5a5a; }.sam-gcp-actions { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }.sam-gcp-actions button,.sam-gcp-table button { border:1px solid #47718a; background:#102131; color:#dcecf6; border-radius:5px; padding:5px 8px; cursor:pointer; }.sam-gcp-actions button.primary { border-color:#26b7ef; background:#16516c; }.sam-gcp-grid { display:grid; grid-template-columns:minmax(520px,1fr) minmax(360px,1fr); gap:14px; }.sam-gcp-table-wrap { overflow:auto; max-height:calc(45vh - 40px); min-height:260px; border:1px solid #28475b; border-radius:6px; }.sam-gcp-table { width:100%; border-collapse:collapse; font-size:12px; }.sam-gcp-table th,.sam-gcp-table td { border-bottom:1px solid #28475b; padding:6px; text-align:right; white-space:nowrap; }.sam-gcp-table th:first-child,.sam-gcp-table td:first-child,.sam-gcp-table td:nth-child(3) { text-align:left; }.sam-gcp-table tr { cursor:pointer; }.sam-gcp-table tr.selected { background:#16516c; }.sam-gcp-table th { position:sticky; top:0; background:#102131; }.sam-gcp-photos { min-height:260px; max-height:calc(45vh - 40px); overflow:auto; border:1px solid #28475b; border-radius:6px; padding:8px; }.sam-gcp-photos-head { display:flex; justify-content:space-between; gap:8px; }.sam-gcp-strip { display:flex; gap:9px; overflow:auto; padding-top:8px; }.sam-gcp-thumb { width:clamp(150px,11vw,240px); flex:0 0 clamp(150px,11vw,240px); border:1px solid #28475b; border-radius:5px; padding:5px; background:#050b12; cursor:pointer; text-align:left; }.sam-gcp-thumb img { width:100%; image-rendering:pixelated; display:block; }.sam-gcp-thumb.muted { opacity:.45; }.sam-gcp-thumb small { display:block; margin-top:4px; color:#b9ccda; }.sam-gcp-viewer { margin-top:14px; border:1px solid #28475b; border-radius:6px; padding:9px; }.sam-gcp-photo-canvas { height:max(430px, calc(100vh - 140px)); overflow:hidden; background:#050b12; position:relative; cursor:crosshair; user-select:none; }.sam-gcp-photo-canvas img { image-rendering:pixelated; }.sam-gcp-info { color:#b9ccda; font-size:12px; margin-bottom:7px; }.sam-gcp-empty { color:#b9ccda; padding:16px 0; } @media (max-width:900px) { .sam-gcp-grid { grid-template-columns:1fr; } }
 </style>
 <section id="sam-gcp-review" class="sam-gcp-review">
-  <div class="sam-gcp-banner" data-gate>[[gcp_review.html.loading]]</div>
-  <div class="sam-gcp-actions" data-proposal-bar hidden><button class="primary" data-accept>[[gcp_review.html.accept]]</button><button data-refuse>[[gcp_review.html.refuse]]</button></div>
+  <div class="sam-gcp-actions" data-proposal-bar hidden>
+    <button class="primary" data-accept>[[gcp_review.html.accept]]</button>
+    <button data-refuse>[[gcp_review.html.refuse]]</button>
+    <button data-previous hidden>[[gcp_review.html.previous]]</button>
+  </div>
   <div class="sam-gcp-actions" data-run-bar><button class="primary" data-optimize>[[gcp_review.html.optimize]]</button><button data-continue>[[gcp_review.html.continue]]</button><button data-reload>[[common.refresh]]</button></div>
   <div class="sam-gcp-grid">
     <div class="sam-gcp-table-wrap"><table class="sam-gcp-table"><thead><tr><th>[[gcp_review.html.col_active]]</th><th>[[common.name]]</th><th>[[gcp_review.html.col_role]]</th><th>X</th><th>Y</th><th>Z</th><th>[[gcp_review.html.col_error_x]]</th><th>[[gcp_review.html.col_error_y]]</th><th>[[gcp_review.html.col_error_z]]</th><th>[[gcp_review.html.col_error]]</th><th>[[gcp_review.html.col_projections]]</th><th>[[gcp_review.html.col_error_px]]</th><th>[[gcp_review.html.col_tag_mm]]</th><th>[[gcp_review.html.col_deviation]]</th></tr></thead><tbody data-table></tbody></table></div>
@@ -79,7 +84,7 @@ _WORKSPACE_SCRIPT = """
     const table = root.querySelector('[data-table]');
     const photos = root.querySelector('[data-photos]');
     const viewer = root.querySelector('[data-viewer]');
-    const gate = root.querySelector('[data-gate]');
+    const gate = root.closest('.sam-gcp-workspace').querySelector('[data-gate]');
     const info = root.querySelector('[data-info]');
 
     const state = {
@@ -216,7 +221,10 @@ _WORKSPACE_SCRIPT = """
       gate.classList.toggle('failed', !accepted && !value.marks_ready && !proposal);
       gate.classList.toggle('sure', !!proposal && proposal.safe);
       gate.classList.toggle('unsure', !!proposal && !proposal.safe);
-      root.querySelector('[data-proposal-bar]').hidden = !proposal;
+      root.querySelector('[data-proposal-bar]').hidden = !proposal && !value.can_go_back;
+      root.querySelector('[data-accept]').hidden = !proposal;
+      root.querySelector('[data-refuse]').hidden = !proposal;
+      root.querySelector('[data-previous]').hidden = !value.can_go_back;
       root.querySelector('[data-run-bar]').hidden = !!proposal;
       if (value.message) {
         gate.textContent = value.message;
@@ -664,17 +672,17 @@ _WORKSPACE_SCRIPT = """
       }
     };
 
-    const decide = async accept => {
-      const buttons = root.querySelectorAll('[data-accept],[data-refuse]');
+    const decide = async choice => {
+      const buttons = root.querySelectorAll('[data-proposal-bar] button');
       buttons.forEach(button => { button.disabled = true; });
       try {
-        await post('/api/control-points/proposal', {accept});
-        if (!accept) {
+        await post('/api/control-points/proposal', choice);
+        if (!choice.accept) {
           state.selected = '';
           state.lastPhotoKey = '';
         }
         await load();
-        info.textContent = accept ? L.continued : L.refused;
+        if (!choice.previous) info.textContent = choice.accept ? L.continued : L.refused;
       } catch (error) {
         info.textContent = error.message;
         gate.textContent = error.message;
@@ -682,8 +690,9 @@ _WORKSPACE_SCRIPT = """
         buttons.forEach(button => { button.disabled = false; });
       }
     };
-    root.querySelector('[data-accept]').onclick = () => decide(true);
-    root.querySelector('[data-refuse]').onclick = () => decide(false);
+    root.querySelector('[data-accept]').onclick = () => decide({accept: true});
+    root.querySelector('[data-refuse]').onclick = () => decide({accept: false});
+    root.querySelector('[data-previous]').onclick = () => decide({previous: true});
 
     root.querySelector('[data-continue]').onclick = async () => {
       try {

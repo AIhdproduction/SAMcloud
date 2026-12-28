@@ -14,6 +14,7 @@
     "control_points_failed": "The control points did not pass the check. Please review them on the control points page. Your marks are saved.",
     "control_points_not_waiting": "Control points are not waiting for continuation",
     "control_points_insufficient": "At least {points} control points with {observations} observations are required",
+    "matching_failed": "Camera alignment failed at the image matching step. COLMAP could not finish processing the image pairs. See reports/pipeline.log for details.",
     "pipeline_exit": "Pipeline ended with exit code {code}. See reports/pipeline.log.",
     "export_exit": "LAS export ended with exit code {code}. See reports/export.log."
   },
@@ -28,6 +29,8 @@
     "complete": "Complete",
     "failed": "Failed"
   },
+  "adjustment_round": "Adjustment round {done} of {total}",
+  "points_checked": "{done} of {total} points checked",
   "video_analysis": "Analysing the video: frame {done}/{total}",
   "scan": {
     "station": "Station {done}/{total}",

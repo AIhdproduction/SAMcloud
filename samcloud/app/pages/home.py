@@ -787,7 +787,8 @@ def _phase_text(stage: str, statuses: dict, progress: dict) -> str:
     # A remaining time only belongs to a phase of a run that is actually going on.
     eta = _phase_eta(stage, statuses, progress) if statuses.get(stage) in {"running", "queued"} else None
     detail = ""
-    if stage == "acquisition" and statuses.get(stage) == "running" and progress.get("stage_key") in {"prepare_images", "scan_import"}:
+    if (statuses.get(stage) == "running" and progress.get("stage_key") in {"prepare_images", "scan_import", "control_points"}
+            and stage == _phase_of_stage(progress["stage_key"])):
         detail = str(display_progress_text(progress.get("detail") or ""))
     parts = [f"{percent:.0f}%"]
     if detail:
@@ -967,7 +968,7 @@ def _render_processing_progress(project: dict) -> None:
             ))
         else:
             stage_label.set_text(t("home.progress.stage_percent", stage=stage_text, percent=f"{percent:.0f}"))
-        if snapshot.get("detail") and (snapshot.get("stage_key") == "prepare_images" or is_scan(current_project)):
+        if snapshot.get("detail") and (snapshot.get("stage_key") in {"prepare_images", "control_points"} or is_scan(current_project)):
             stage_label.set_text(f"{stage_label.text} · {display_progress_text(snapshot['detail'])}")
         if snapshot.get("photo_total") and not is_scan(current_project):  # a scan counts tiles, see the detail
             photo_label.set_text(t(

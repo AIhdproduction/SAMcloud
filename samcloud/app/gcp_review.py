@@ -151,6 +151,7 @@ def marker_payload(project_directory: Path) -> dict[str, object]:
     payload = {"gate": report.get("gate", {"passed": False, "reasons": []}), "totals": report.get("totals", {}), "markers": markers}
     if marks := _manual_marks(report):
         payload.update(images=marks["images"], message=marks_text(project_directory), marks_ready=marks_ready(project_directory))
+        payload["can_go_back"] = _waits_for_marks(report) and _can_go_back(load_proposals(control_directory))
         if proposal := proposal_state(project_directory):
             payload["proposal"] = proposal
             for marker in markers:
@@ -242,22 +243,29 @@ def proposal_state(project_directory: Path) -> dict[str, Any] | None:
     }
 
 
-def decide_proposal(project_directory: Path, accept: bool) -> None:
-    """Confirm the proposal, or refuse it: then the next one is shown, after the last one the points are marked by hand."""
+def _can_go_back(proposals: dict[str, Any] | None) -> bool:
+    return bool(proposals and not proposals.get("confirmed") and 0 < int(proposals.get("active", 0)) <= len(proposals["solutions"]))
+
+
+def decide_proposal(project_directory: Path, accept: bool, *, previous: bool = False) -> None:
+    """Confirm the current proposal or switch proposals, keeping any manual clicks."""
     project_directory = Path(project_directory)
     directory = project_directory / "control_points"
     with MARKS_LOCK:
-        proposal = proposal_state(project_directory)
-        if proposal is None:
-            raise ValueError(t("gcp_review.marks.no_proposal"))
         proposals = load_proposals(directory)
+        proposal = proposal_state(project_directory)
+        if previous:
+            if accept or not _can_go_back(proposals) or not _marks_state(project_directory)[0]:
+                raise ValueError(t("gcp_review.marks.no_proposal"))
+        elif proposal is None:
+            raise ValueError(t("gcp_review.marks.no_proposal"))
         if accept:
             if proposal["matched"] < MIN_MARKED_POINTS or _marks_state(project_directory)[0].get("reason") not in {None, "unconfirmed"}:
                 raise ValueError(marks_text(project_directory))
             proposals["confirmed"] = True
             save_proposals(directory, proposals)
         else:
-            proposals["active"] = int(proposals.get("active", 0)) + 1
+            proposals["active"] = int(proposals.get("active", 0)) + (-1 if previous else 1)
             detections = load_detections(directory / "detections.json")
             apply_solution(detections, active_solution(proposals))
             save_proposals(directory, proposals)
@@ -301,8 +309,10 @@ def marks_text(project_directory: Path) -> str:
     ready = sum(count >= MIN_MARKED_PHOTOS for count in counts.values())
     if search_open(project_directory):
         return t("gcp_review.marks.search_stopped")
-    lines = [t("gcp_review.marks.intro")]
     proposals = load_proposals(Path(project_directory) / "control_points")
+    if proposals and proposals.get("confirmed") and ready >= MIN_MARKED_POINTS and not marks.get("reason"):
+        return t("gcp_review.marks.confirmed", ready=ready)
+    lines = [t("gcp_review.marks.intro")]
     if proposals is not None and not proposals.get("confirmed") and ready < MIN_MARKED_POINTS:
         lines.insert(0, t("gcp_review.marks.refused" if proposals["solutions"] else "gcp_review.marks.not_found"))
     if ready < MIN_MARKED_POINTS:

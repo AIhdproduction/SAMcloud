@@ -14,6 +14,7 @@
     "control_points_failed": "Die Passpunkte haben die Prüfung nicht bestanden. Bitte auf der Passpunkte-Seite prüfen. Deine Markierungen sind gespeichert.",
     "control_points_not_waiting": "Die Passpunkte warten nicht auf eine Fortsetzung",
     "control_points_insufficient": "Mindestens {points} Passpunkte mit je {observations} Beobachtungen sind erforderlich",
+    "matching_failed": "Die Kameraausrichtung ist beim Schritt „Bilder verknüpfen“ fehlgeschlagen. COLMAP konnte die Bildpaare nicht vollständig verarbeiten. Details stehen in reports/pipeline.log.",
     "pipeline_exit": "Die Pipeline wurde mit Exit-Code {code} beendet. Siehe reports/pipeline.log.",
     "export_exit": "Der LAS-Export wurde mit Exit-Code {code} beendet. Siehe reports/export.log."
   },
@@ -28,6 +29,8 @@
     "complete": "Abgeschlossen",
     "failed": "Fehlgeschlagen"
   },
+  "adjustment_round": "Ausgleichsrunde {done} von {total}",
+  "points_checked": "{done} von {total} Punkten geprüft",
   "video_analysis": "Video wird analysiert: Bild {done}/{total}",
   "scan": {
     "station": "Station {done}/{total}",

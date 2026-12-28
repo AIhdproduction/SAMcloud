@@ -81,9 +81,8 @@ def render() -> None:
         if project_directory is None or project is None:
             ui.label(t("control_points.no_project"))
             return
-        if missing := marks_text(project_directory):
-            ui.label(missing).classes("text-amber-4").mark("marks-needed")
         control_directory = project_directory / "control_points"
+        review_slot = ui.column().classes("w-full") if marks_text(project_directory) else None
         csv_path, observations_path = control_directory / "control_points.csv", control_directory / "observations.json"
         settings = project.setdefault("settings", {}).setdefault("control_points", {})
         settings.setdefault("crs", "EPSG:2056+5728"); settings.setdefault("min_points", 3); settings.setdefault("min_observations_per_point", 2)
@@ -383,7 +382,13 @@ def render() -> None:
                 leave_one_out = point.get("leave_one_out_residual_m")
                 suffix = t("control_points.check.leave_one_out", value=f"{leave_one_out:.3f}") if leave_one_out is not None else ""
                 ui.label(t("control_points.check.point", name=point["name"], residual=f"{point['residual_m']:.3f}") + f"{suffix}{warning}").classes("text-red-4" if warning else "sam-muted")
-        import_table(); table(); workspace(); preview_panel()
+        import_table(); table()
+        if review_slot is not None:
+            with review_slot:
+                workspace()
+        else:
+            workspace()
+        preview_panel()
         render_protocol_panel(project_directory, project)
     render_page(t("control_points.page_title"), content, current_path="/control-points", wide=True)
 

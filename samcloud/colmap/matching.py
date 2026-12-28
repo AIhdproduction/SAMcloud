@@ -188,10 +188,15 @@ def run(colmap: str, command: str, arguments: list[str]) -> int:
         return subprocess.run([colmap, command, *arguments]).returncode
     compared = match_database(command, options)
     print(f"Matched {compared} image pairs on the GPU (PyTorch). Verifying their geometry.", flush=True)
-    return subprocess.run([
+    verifier = [
         colmap, "geometric_verifier", "--database_path", options["database_path"],
         "--rig_verification", options.get("FeatureMatching.rig_verification", "0"),
-    ]).returncode
+    ]
+    code = subprocess.run(verifier).returncode
+    if code:
+        print(f"COLMAP geometric_verifier exited with code {code}. Retrying once with the existing database.", flush=True)
+        code = subprocess.run(verifier).returncode
+    return code
 
 
 if __name__ == "__main__":
