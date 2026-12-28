@@ -203,6 +203,8 @@
   "recording_note_parts": "Die Ausrichtung ist in {parts} getrennte Teile zerfallen. Verwendet wird nur der grösste Teil."
  },
  "cp": {
+  "point_legend": "Bewertung je Punkt: ✓ unter 10 cm, ! ab 10 cm, ✗ ab 25 cm (oder ab dem 4-fachen des mittleren Werts, wenn das grösser ist)",
+  "noticeable": "Bitte prüfen: {name} liegt nach dem Ausgleich daneben (Lage {position} cm, Höhe {height} cm).",
   "without": "Dieses Projekt wurde ohne Passpunkte verarbeitet. Die Georeferenz beruht nicht auf Passpunkten.",
   "points": "Passpunkte und Kontrollpunkte",
   "type": "Typ",

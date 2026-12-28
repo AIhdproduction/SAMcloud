@@ -22,6 +22,7 @@ from samcloud.control_points.apriltags import load_tag_detections
 from samcloud.control_points.manual_marks import (
     MIN_MARKED_PHOTOS, MIN_MARKED_POINTS, MarksNeeded, predict_from_marks, seed_from_marks, settle_corrections, usable_marks,
 )
+from samcloud.control_points.point_check import final_levels, noticeable_points
 from samcloud.control_points.repository import load_detections, read_control_points, save_detections, write_text_at_once
 from samcloud.control_points.target_proposal import active_solution, apply_solution, load_proposals, save_proposals
 from samcloud.core.images import read_stored
@@ -152,11 +153,29 @@ def marker_payload(project_directory: Path) -> dict[str, object]:
         payload.update(images=marks["images"], message=marks_text(project_directory), marks_ready=marks_ready(project_directory))
         if proposal := proposal_state(project_directory):
             payload["proposal"] = proposal
-            limit = max(0.1, 2.0 * proposal["rms_m"])
             for marker in markers:
-                off = marker["errors"].get("total_m") if "errors" in marker else None
-                marker["light"] = "none" if off is None or not marker["enabled"] else "green" if off <= limit else "yellow"
+                entry = detections.get(marker["name"], {})
+                off, limit = entry.get("check_m"), entry.get("check_limit_m")
+                used = entry.get("residual_m") is not None and marker["enabled"]
+                # with three points nothing is left to measure against: look at them
+                marker["light"] = "none" if not used else "green" if off is not None and off <= limit else "yellow"
+    if report.get("points"):
+        levels = final_levels(report["points"])
+        for marker in markers:
+            marker.setdefault("light", levels.get(marker["name"], "none") if marker["enabled"] else "none")
+        payload["notice"] = " ".join(result_notices(project_directory))
     return _json_safe(payload)
+
+
+def result_notices(project_directory: Path) -> list[str]:
+    """What the user should know about the control points of a finished adjustment: points far off."""
+    report = _load_report(Path(project_directory) / "reports" / "control_points_report.json")
+    lines = []
+    if (report.get("gate") or {}).get("passed") and (points := noticeable_points(report.get("points") or [])):
+        lines.append(t("gcp_review.result.noticeable", points="; ".join(
+            t("gcp_review.result.point", name=name, position=f"{position * 100:.1f}", height=f"{height * 100:+.1f}")
+            for name, position, height in points)))
+    return lines
 
 
 def too_few_points_text(project_directory: Path) -> str:
@@ -316,7 +335,8 @@ def refresh_marks(project_directory: Path) -> None:
         model = project_directory / "products" / "sparse" / "pre_gcp"
         for entry in detections.values():
             entry.pop("predictions", None)
-            entry.pop("residual_m", None)
+            for key in ("residual_m", "check_m", "check_limit_m"):
+                entry.pop(key, None)
         if any(entry.get("proposed") for entry in detections.values()):
             settle_corrections(_marking_model(model, (model / "images.bin").stat().st_mtime_ns), detections)
         reason, names = "few", []

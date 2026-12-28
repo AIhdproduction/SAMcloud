@@ -203,6 +203,8 @@
   "recording_note_parts": "The alignment fell apart into {parts} separate parts. Only the largest one is used."
  },
  "cp": {
+  "point_legend": "Rating per point: ✓ below 10 cm, ! from 10 cm, ✗ from 25 cm (or from 4 times the median if that is more)",
+  "noticeable": "Please check: {name} is off after the adjustment (position {position} cm, height {height} cm).",
   "without": "This project was processed without control points. The georeference is not based on control points.",
   "points": "Pass points and control points",
   "type": "Type",

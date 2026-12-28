@@ -1,6 +1,8 @@
 {
   "title": "Control and check point review",
   "result": {
+    "noticeable": "Please check, these points are still off after the adjustment: {points}. Are the coordinate and the target right?",
+    "point": "{name} (position {position} cm, height {height} cm)",
     "too_few": "Points in the control point file: {count}. At least 3 control points are needed. With this file the project is computed without control points."
   },
   "marks": {

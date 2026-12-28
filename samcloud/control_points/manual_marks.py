@@ -15,6 +15,7 @@ from samcloud.control_points.adjustment import robust_helmert
 from samcloud.control_points.apriltags import tags_are_non_collinear
 from samcloud.control_points.auto_detect import project_point, triangulate_observations
 from samcloud.control_points.georeference import coordinates_to_ecef, enu_rotation_at_ecef
+from samcloud.control_points.point_check import check_proposal
 
 MIN_MARKED_POINTS = 3
 MIN_MARKED_PHOTOS = 2
@@ -135,7 +136,21 @@ def seed_from_marks(reconstruction: Any, points: Any, detections: dict[str, dict
         raise MarksNeeded("mismatch", fit["outliers"])
     for name, residual in fit["residuals_m"].items():
         detections[name]["residual_m"] = residual
+    checked = check_proposal(marked, references, _pixel_on_ground(reconstruction, marked) * float(np.cbrt(np.linalg.det(fit["matrix"][:, :3]))))
+    for name, entry in detections.items():
+        entry.pop("check_m", None)
+        entry.pop("check_limit_m", None)
+        if name in checked:
+            entry["check_m"], entry["check_limit_m"] = checked[name]
     return MarkedSeed(fit["matrix"], references, targets, marked)
+
+
+def _pixel_on_ground(reconstruction: Any, marked: dict[str, np.ndarray]) -> float:
+    """Size of a photo pixel at the marked points, in model units."""
+    middle = np.mean(list(marked.values()), axis=0)
+    images = [reconstruction.image(image_id) for image_id in reconstruction.reg_image_ids()]
+    return float(np.median([np.linalg.norm(image.projection_center() - middle) / reconstruction.camera(image.camera_id).mean_focal_length()
+                            for image in images]))
 
 
 def predict_from_marks(reconstruction: Any, seed: MarkedSeed, detections: dict[str, dict[str, Any]]) -> None:

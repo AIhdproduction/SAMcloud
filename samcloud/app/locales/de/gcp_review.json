@@ -1,6 +1,8 @@
 {
   "title": "Passpunkt- und Kontrollpunktprüfung",
   "result": {
+    "noticeable": "Bitte prüfen, diese Punkte liegen auch nach dem Ausgleich daneben: {points}. Stimmen Koordinate und Marke?",
+    "point": "{name} (Lage {position} cm, Höhe {height} cm)",
     "too_few": "Punkte in der Passpunkt-Datei: {count}. Es braucht mindestens 3 Passpunkte. Mit dieser Datei wird das Projekt ohne Passpunkte berechnet."
   },
   "marks": {

@@ -312,6 +312,9 @@ def validate_detections(data: object) -> dict[str, dict[str, object]]:
             normalised["proposed"] = True
         if entry.get("residual_m") is not None:
             normalised["residual_m"] = _finite_number(entry["residual_m"], "residual_m")
+        for key in ("check_m", "check_limit_m"):  # distance when only the other points place the model
+            if entry.get(key) is not None:
+                normalised[key] = _finite_number(entry[key], key)
         images: set[str] = set()
         observations = entry.get("observations", [])
         if not isinstance(observations, list):

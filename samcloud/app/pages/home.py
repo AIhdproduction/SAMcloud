@@ -15,7 +15,7 @@ from samcloud.scan import status as scan_status
 from samcloud.app import splat_jobs
 from samcloud.assistant import limit_wait
 from samcloud.app.continue_run import next_step
-from samcloud.app.gcp_review import marks_text, too_few_points_text
+from samcloud.app.gcp_review import marks_text, result_notices, too_few_points_text
 from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.components.protocol_panel import render_protocol_panel
@@ -305,9 +305,9 @@ def _render_no_position(project_directory: Path) -> None:
 
 
 def _render_control_point_notices(project_directory: Path) -> None:
-    """A file with too few points."""
+    """A file with too few points, and points that lie off after the adjustment."""
     few = too_few_points_text(project_directory)
-    lines = [few] if few else []
+    lines = [few] if few else result_notices(project_directory)
     if not lines:
         return
     with ui.column().classes("items-center gap-1 q-mt-sm").style("max-width: 80%").mark("control-point-notice"):
