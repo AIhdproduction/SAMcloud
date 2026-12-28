@@ -333,7 +333,7 @@ def run_levels(
     """Detect storeys and persist to project state."""
     xyz, cls = _load_points_for_analysis(project_dir, las_path, progress, cancel, logger)
     state = load_state(project_dir)
-    before = state.levels
+    before, meta = [dict(level) for level in state.levels], state.levels_meta
 
     logger.info("Detecting levels...")
     from samcloud.scan_cad.project import is_combined, is_scan_project
@@ -344,11 +344,13 @@ def run_levels(
         state.levels = detect_scan_levels(project_dir, state, xyz, cls, progress=progress, cancel=cancel)
     else:
         state.levels = _detect_state_levels(state, xyz, cls, cameras=_local_cameras(project_dir, state), progress=progress, cancel=cancel)
-    from samcloud.dxf.storey_files import keep_storey_ids, set_storeys_aside
+    from samcloud.dxf.storey_files import keep_replaced_storeys, keep_storey_ids, set_storeys_aside
 
     if not is_scan_project(project_dir):  # a scan run sorts the files of its storeys itself
         state.levels = keep_storey_ids(before, state.levels) or state.levels
     mark_levels_detected(state, las_path)
+    if folder := keep_replaced_storeys(project_dir, before, meta, state.levels):
+        logger.info(f"The storeys so far and their files are kept in {folder.relative_to(project_dir).as_posix()}.")
     from samcloud.assistant.storeys import save_storeys
 
     if aside := save_storeys(project_dir, state, before):
@@ -358,7 +360,7 @@ def run_levels(
         save_state(project_dir, state)
     if not is_scan_project(project_dir):
         try:
-            set_storeys_aside(project_dir, before, state.levels)
+            set_storeys_aside(project_dir, before, state.levels, folder)
         except OSError as error:  # a file is open in another program: it is known to be left over and hidden
             logger.warning(f"Files of a storey that is gone could not be put aside: {error}")
     logger.info(f"Detected {len(state.levels)} levels.")

@@ -356,9 +356,10 @@ class AssistantService:
 
     def plan(self) -> Any:
         """Indoor-compatible alias: the plan on disk (with the accepted edits); see :meth:`model` for any domain."""
+        from samcloud.assistant.history import plan_file
         from samcloud.bim.plan_model import load_plan_model
 
-        return load_plan_model(self.plan_path)
+        return load_plan_model(plan_file(self.project, self.level_id))
 
     # -------------------------------------------------------------------------------------------------- selection
     def hit_test(self, x: float, y: float) -> dict[str, Any]:

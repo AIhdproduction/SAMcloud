@@ -365,6 +365,22 @@ def test_the_page_tells_that_a_detection_put_storeys_aside(tmp_path: Path, monke
         assert page.assistant is None
 
 
+def test_the_page_tells_where_the_replaced_storeys_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: HeldJobs) -> None:
+    from samcloud.dxf.storey_files import keep_replaced_storeys
+
+    project = _project(tmp_path)
+    page, told = _page(project, monkeypatch), []
+    monkeypatch.setattr(dxf_page.ui, "notify", lambda text, **_values: told.append(text))
+    for replaced in (True, False, True):  # twice within one second: two folders
+        page.start("prepare_levels")
+        folder = keep_replaced_storeys(project, load_state(project).levels, {"source": "user"}, []) if replaced else None
+        told.clear()
+        held.end()
+        page.poll()
+        kept = [text for text in told if "outdated_storeys" in text]
+        assert len(kept) == int(replaced) and all(folder.relative_to(project).as_posix() in text for text in kept)
+
+
 # ------------------------------------------------------------------------------------------------- export queue of the app
 
 

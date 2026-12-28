@@ -69,6 +69,20 @@ class HistoryError(EditError):
     """History file problem (outdated proposal, unknown edit, lock timeout)."""
 
 
+class PlanMissing(HistoryError, FileNotFoundError):
+    """The storey has no plan (any more): not computed yet, or put aside because the storey was deleted or detected again."""
+
+
+def plan_file(project: Path | str, level_id: str) -> Path:
+    """``plan_model.json`` of a level; :class:`PlanMissing` with a text for the user when there is none."""
+    path = plan_model_path(project, level_id)
+    if not path.is_file():
+        gone = storey_gone(project, level_id)
+        raise PlanMissing("This storey was deleted or detected again." if gone else "This storey has no plan yet.",
+                          key="assistant.history.level_gone" if gone else "assistant.history.no_plan")
+    return path
+
+
 @dataclass
 class UndoReport:
     edit_id: str

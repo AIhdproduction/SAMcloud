@@ -8,7 +8,8 @@ model and protocol again from the finished plans with their accepted AI edits.  
     python -m samcloud.dxf.storey_files --project <project directory> [--dry-run]
     python -m samcloud.dxf.storey_files --project <project directory> --undo <folder the first call printed>
 
-Nothing is deleted: everything goes to ``products/outdated_storeys/<time>``, with a copy of what is written again."""
+Nothing is deleted: everything goes to ``products/outdated_storeys/<time>``, with a copy of what is written again.  A new
+detection also leaves the storeys it replaced there (``storeys.json``: names, heights and selection of the user)."""
 
 from __future__ import annotations
 
@@ -24,11 +25,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from samcloud.dxf.state import LEVELS_USER, DxfProjectState, load_state, save_state
+from samcloud.dxf.state import LEVELS_DETECTED, LEVELS_USER, DxfProjectState, load_state, save_state
 from samcloud.dxf.writer import sanitize_dxf_name
 
 LOGGER = logging.getLogger("samcloud.dxf.jobs")
 JOURNAL = "journal.json"
+STOREYS = "storeys.json"
 PRODUCTS = ("dxf", "bim", "ortho")
 REPORT_LISTS = ("levels", "ai_review", "failed_levels", "levels_updated", "ai_review_incomplete")
 
@@ -84,9 +86,34 @@ def _report_files(project: Path, level: str) -> list[Path]:
     return [*sorted(reports.glob(f"ai_*_{level}.json")), *(path for path in sorted(reports.glob(f"ai_*/{level}*")) if path.name.split(".")[0] == level)]
 
 
+def _new_folder(project: Path) -> Path:
+    folder = project / "products" / "outdated_storeys" / time.strftime("%Y%m%d_%H%M%S")
+    names = [folder, *(folder.with_name(f"{folder.name}_{number}") for number in range(2, 1000))]
+    return next(path for path in names if not path.exists())  # two detections within one second
+
+
+def latest_folder(project: Path | str) -> str | None:
+    """The newest folder of storeys put aside, relative to the project; the page tells the user when there is a new one."""
+    folders = [path for path in (Path(project) / "products" / "outdated_storeys").glob("*") if path.is_dir()]
+    return max(folders, key=lambda path: path.stat().st_ctime_ns).relative_to(project).as_posix() if folders else None
+
+
+def keep_replaced_storeys(project: Path | str, before: list[dict[str, Any]], levels_meta: dict[str, Any] | None, after: list[dict[str, Any]]) -> Path | None:
+    """Write down the storeys a new detection replaces, before it does: every time, unlike ``state.previous_levels``, which
+    holds only the last ones.  Returns the folder; None when the same detected storeys are found again."""
+    gone, names = _changes(before, after)
+    if not before or not (gone or names or (levels_meta or {}).get("source") != LEVELS_DETECTED):
+        return None
+    folder = _new_folder(Path(project))
+    folder.mkdir(parents=True)
+    _write(folder / STOREYS, json.dumps({"levels": before, "levels_meta": levels_meta}, indent=2, ensure_ascii=False))
+    return folder
+
+
 def set_storeys_aside(project: Path | str, before: list[dict[str, Any]], after: list[dict[str, Any]], target: Path | None = None) -> Path | None:
     """Move the files of the storeys of ``before`` that are gone in ``after`` to ``products/outdated_storeys/<time>`` and take
-    them out of the reports; exports under the old name of a renamed storey go too.  Returns the folder, None without any file.
+    them out of the reports (which are copied to ``records`` there first); exports under the old name of a renamed storey go too.
+    Returns the folder, None without any file.
 
     The edits, requests and chat of such a storey are moved by :func:`samcloud.assistant.storeys.save_storeys`."""
     from samcloud.dxf.jobs import replace_with_retry
@@ -95,17 +122,22 @@ def set_storeys_aside(project: Path | str, before: list[dict[str, Any]], after: 
     gone, names = _changes(before, after)
     exports = _exports(project, names)
     moves = [path for level in sorted(gone) for path in (*(project / "products" / kind / level for kind in PRODUCTS), *_report_files(project, level)) if path.exists()]
-    target = target or project / "products" / "outdated_storeys" / time.strftime("%Y%m%d_%H%M%S")
+    target = target or _new_folder(project)
     for path in [*moves, *exports]:
         place = target / path.relative_to(project)
         place.parent.mkdir(parents=True, exist_ok=True)
         replace_with_retry(path, place)
-    _clean_records(project, gone, {path.name for path in exports})
+    _clean_records(project, gone, {path.name for path in exports}, target / "records")
     return target if moves or exports else None
 
 
-def _clean_records(project: Path, gone: set[str], files: set[str]) -> None:
-    """Take storeys and exported files out of the records that cover several of them."""
+def _clean_records(project: Path, gone: set[str], files: set[str], copies: Path) -> None:
+    """Take storeys and exported files out of the records that cover several of them; ``copies`` gets the records as they were."""
+    def rewrite(path: Path, data: dict[str, Any]) -> None:
+        copies.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, copies / path.name)
+        _write(path, json.dumps(data, indent=2))
+
     def of_gone(item: Any) -> bool:
         return str(item.get("level") if isinstance(item, dict) else item) in gone
 
@@ -119,12 +151,12 @@ def _clean_records(project: Path, gone: set[str], files: set[str]) -> None:
             if key in manifest:
                 cleaned[key] = [item for item in manifest[key] if not of_gone(item)]
         if cleaned != manifest:
-            _write(manifest_path, json.dumps(cleaned, indent=2))
+            rewrite(manifest_path, cleaned)
 
     reports = project / "reports"
     stamps = _read(reports / "ai_review_stamp.json")
     if gone & set(stamps):
-        _write(reports / "ai_review_stamp.json", json.dumps({key: value for key, value in stamps.items() if key not in gone}, indent=2))
+        rewrite(reports / "ai_review_stamp.json", {key: value for key, value in stamps.items() if key not in gone})
     for name in ("auto_dxf.json", "dxf_run_metrics.json"):
         data = _read(reports / name)
         if not data:
@@ -136,7 +168,7 @@ def _clean_records(project: Path, gone: set[str], files: set[str]) -> None:
         if "ai_review_lines" in data:
             cleaned["ai_review_lines"] = [str(item["line"]) for item in cleaned.get("ai_review") or [] if isinstance(item, dict) and item.get("line")]
         if cleaned != data:
-            _write(reports / name, json.dumps(cleaned, indent=2))
+            rewrite(reports / name, cleaned)
             if "ai_review_lines" in data:
                 from samcloud.dxf.ai_review import record_in_run_summary
 

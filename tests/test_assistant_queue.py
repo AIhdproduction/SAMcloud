@@ -949,11 +949,15 @@ def test_detecting_storeys_again_keeps_edits_only_on_the_same_floor(service: Ass
 
     import numpy as np
 
+    from samcloud.assistant.history import HistoryError
+    from samcloud.bim.plan_model import load_plan_model
     from samcloud.dxf import jobs
     from samcloud.dxf.state import load_state
 
     automatic = _applied(service, monkeypatch)
     _storey(service)
+    storeys_before = load_state(service.project).levels
+    edits = (assistant_dir(service.project, LEVEL_ID) / "edits.json").read_bytes()
     old = assistant_dir(service.project, "level_2") / "edits.json"  # left there by a version without "deleted"
     old.parent.mkdir()
     old.write_text("{}", encoding="utf-8")
@@ -968,7 +972,23 @@ def test_detecting_storeys_again_keeps_edits_only_on_the_same_floor(service: Ass
     assert old.exists() == (len(floors) < 2)
     assert (state.levels_meta.get("set_aside") or {}) == {
         **({} if kept else {LEVEL_ID: "EG"}), **({"level_2": "2"} if len(floors) == 2 else {})}  # what the page tells the user
-    assert (service.model().to_dict() == automatic) == (not kept)
+    folder, = (service.project / "products" / "outdated_storeys").iterdir()
+    assert json.loads((folder / "storeys.json").read_text(encoding="utf-8"))["levels"] == storeys_before
+    aside = folder / service.plan_path.relative_to(service.project)
+    if kept:
+        assert service.model().to_dict() != automatic and not aside.exists()
+        return
+    assert load_plan_model(aside).to_dict() == automatic  # without the edits, which are kept beside it
+    assert (_put_aside(service)[0] / "edits.json").read_bytes() == edits
+    # nothing under the id shows the old floor any more, and a page still open on it says why
+    reason = "assistant.history.no_plan" if LEVEL_ID in {level["id"] for level in found} else "assistant.history.level_gone"
+    assert not service.plan_path.exists() and not service.is_available()[0]
+    for read in (service.model, service.plan, service.view_frame, lambda: service.hit_test(1.0, 1.0),
+                 lambda: service.outlines_for([DOOR]), lambda: service.queue.add([DOOR], "wider"), lambda: service.add_marking(1.0, 1.0)):
+        with pytest.raises(HistoryError) as refused:
+            read()
+        assert refused.value.key == reason
+    assert service.markings() == [] and not service.plan_path.exists()
 
 
 def test_a_list_of_an_earlier_build_is_still_read(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:

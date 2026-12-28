@@ -204,14 +204,16 @@ class IndoorDomain(AssistantDomain):
     def load_base(self) -> Any:
         if self._plan is not None:
             return self._plan
+        from samcloud.assistant.history import plan_file
         from samcloud.bim.plan_model import load_plan_model
 
-        return load_plan_model(self.plan_path)
+        return load_plan_model(plan_file(self.project, self.level_id))
 
     def current_model(self) -> Any:
+        from samcloud.assistant.history import plan_file
         from samcloud.bim.plan_model import load_plan_model
 
-        return load_plan_model(self.plan_path)
+        return load_plan_model(plan_file(self.project, self.level_id))
 
     def _model(self, model: Any) -> Any:
         return self.current_model() if model is None else model

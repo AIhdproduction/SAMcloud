@@ -182,6 +182,35 @@ def test_a_new_detection_puts_the_files_of_a_dropped_storey_aside(tmp_path: Path
     assert "[AI review] one" not in (reports / "run_summary.txt").read_text(encoding="utf-8")
     aside, = (products / "outdated_storeys").iterdir()
     assert (aside / "products" / "bim" / "level_1" / "own.json").is_file() and (aside / "products" / "dxf" / "export" / "flat_1_clean.dxf").read_text() == "level_1"
+    assert json.loads((aside / "records" / "ai_review_stamp.json").read_text(encoding="utf-8")) == {"level_1": {}, "level_2": {}}
+
+
+@pytest.mark.parametrize("source", ["user", "detected"])
+def test_detecting_again_keeps_what_the_user_made_of_the_storeys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    from samcloud.dxf import jobs
+    from samcloud.dxf.cancel import CancelToken
+    from samcloud.dxf.state import load_state
+
+    project = _project(tmp_path)
+    state = load_state(project)
+    state.levels_meta["source"] = source
+    if source == "user":
+        state.levels[0].update(ceiling_z=2.2, checked=False)
+        state.levels[1].update(name="Attic")
+        (project / "products/dxf/export/flat_Attic_clean.dxf").write_text("mine", encoding="utf-8")
+    jobs.save_state(project, state)
+    monkeypatch.setattr(jobs, "_load_points_for_analysis", lambda *_args, **_kwargs: (np.zeros((1, 3)), np.zeros(1)))
+    monkeypatch.setattr(jobs, "_detect_state_levels", lambda *_args, **_kwargs: _levels(0.0, 3.0))
+    for _ in range(2):  # the second click must not replace what the first one kept
+        jobs.run_levels(project, project / "products/classified/classified.ply", lambda *_: None, CancelToken(), logging.getLogger("test"))
+    folders = list((project / "products" / "outdated_storeys").glob("*"))
+    if source == "detected":  # the same storeys again: nothing to keep
+        assert folders == []
+        return
+    folder, = folders
+    assert json.loads((folder / "storeys.json").read_text(encoding="utf-8"))["levels"] == state.levels
+    assert (folder / "products/dxf/export/flat_Attic_clean.dxf").read_text(encoding="utf-8") == "mine"
+    assert (project / "products/dxf/level_2/ortho/own.json").is_file()  # the same floor: its plan stays
 
 
 def _finished_project(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
