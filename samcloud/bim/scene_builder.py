@@ -931,6 +931,8 @@ def _band_difference(
 
 
 FOREIGN_THICKNESS_M = 0.05  # pieces whose thickness differs by more keep their own: no merge gives one the other's
+MIN_PIER_M = 0.2  # a shorter rest of a pillar between openings is no body of its own
+STEP_MIN_M = 0.3  # a wall going on this far beside the line of the other one is a step, less is an uneven end
 SAME_BAND_SHARE = 0.8  # ... of the smaller band inside the other one: one piece of wall measured twice
 
 
@@ -942,6 +944,17 @@ def _foreign(a: _Wall, b: _Wall, limit: float = FOREIGN_THICKNESS_M) -> bool:
 def _wall_band(wall: _Wall) -> Polygon:
     normal = np.array([-wall.direction[1], wall.direction[0]]) * wall.thickness / 2.0
     return Polygon([tuple(wall.p0 + normal), tuple(wall.p1 + normal), tuple(wall.p1 - normal), tuple(wall.p0 - normal)])
+
+
+def _offset_goes_on(keep: _Wall, other: _Wall) -> bool:
+    """Whether ``other`` lies on ``keep`` but goes on past its end with its faces more than ``FOREIGN_THICKNESS_M`` away: a wall
+    that steps back.  Merged, that stretch would stand beside its measured faces."""
+    lo, hi = sorted((keep.along(other.p0), keep.along(other.p1)))
+    return (
+        max(-lo, hi - keep.length) >= STEP_MIN_M
+        and _overlap_len(keep, other) > 0.02
+        and _band_difference(keep, other, (other.p0, other.p1)) > FOREIGN_THICKNESS_M
+    )
 
 
 def _thin_piece_between(wall: _Wall, lo: float, hi: float, walls: list[_Wall], skip: set[int]) -> _Wall | None:
@@ -977,15 +990,20 @@ def _same_stub(keep: _Wall, other: _Wall, cfg: dict[str, Any]) -> bool:
 
 def _beside(keep: _Wall, other: _Wall, openings: list[PlanOpening], upm: float) -> list[_Wall] | None:
     """What a thicker short piece ``other`` (a pillar, a chimney) adds to the longer ``keep`` it stands in: its strips beside
-    ``keep`` with the faces as measured.  None when it reaches past an end of ``keep`` (then both stay and the overlap is
-    trimmed) or an opening lies there."""
+    ``keep`` with the faces as measured, on the longest stretch no opening takes.  None when it reaches past an end of ``keep``
+    (then both stay and the overlap is trimmed)."""
     lo, hi = sorted((keep.along(other.p0), keep.along(other.p1)))
     if lo < -MIN_TRIMMED_M or hi > keep.length + MIN_TRIMMED_M:
         return None
+    free = [(lo, hi)]
     for opening in openings:
         at = np.asarray(opening.center, dtype=float)[:2] / upm
-        if abs(keep.offset(at)) <= other.thickness and lo - opening.width_m / 2.0 < keep.along(at) < hi + opening.width_m / 2.0:
-            return []
+        if abs(keep.offset(at)) <= other.thickness:
+            first, last = keep.along(at) - opening.width_m / 2.0, keep.along(at) + opening.width_m / 2.0
+            free = [part for a, b in free for part in ((a, min(b, first)), (max(a, last), b)) if part[1] > part[0]]
+    lo, hi = max(free, key=lambda part: part[1] - part[0], default=(0.0, 0.0))
+    if hi - lo < MIN_PIER_M:
+        return []
     centre = keep.offset((other.p0 + other.p1) / 2.0)
     normal = np.array([-keep.direction[1], keep.direction[0]])
     strips = []
@@ -1043,7 +1061,7 @@ def _dedup(
                     break
                 if not _collinear(
                     keep, other, dcfg["max_angle_deg"], dcfg["offset_factor"]
-                ):
+                ) or _offset_goes_on(keep, other):
                     continue
                 shorter = min(keep.length, other.length)
                 overlap = _overlap_len(keep, other)

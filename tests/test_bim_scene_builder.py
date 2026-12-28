@@ -771,3 +771,36 @@ def test_a_partition_that_reaches_one_piece_only_joins_flush_faces_only(names: t
     built = {wall.id: wall for wall in result}
     assert max(built[names[0]].p0[0], built[names[0]].p1[0]) == pytest.approx(3.4 if joined else 3.0)  # the gap is closed or not
     assert built[names[0]].thickness == pytest.approx(0.33) and built[names[1]].thickness == pytest.approx(0.20)
+
+
+def _dedup_of(*pieces, openings=()):
+    from samcloud.bim import scene_builder as sb
+
+    plan = make_plan()
+    template = plan.walls[0].to_dict()
+    plan.walls = [type(plan.walls[0]).from_dict({**template, "id": name, "centreline": [list(a), list(b)], "thickness_m": thickness, "face_a": None, "face_b": None,
+                                                "body_id": None, "detected_centreline": None, "detected_thickness_m": None}) for name, a, b, thickness in pieces]
+    config = sb.load_scene_config()
+    report = sb.SceneBuildReport()
+    walls = sb._plan_walls(plan, config, report)
+    return {wall.id: wall for wall in sb._dedup(walls, config, report, openings=list(openings), upm=1.0)[0]}
+
+
+def test_a_wall_that_steps_back_keeps_its_measured_faces():
+    walls = _dedup_of(("W115", (0, 0), (1.29, 0), 0.2), ("W119", (0.75, 0.09), (1.85, 0.09), 0.2))
+    assert set(walls) == {"W115", "W119"}
+    # an uneven end and a piece measured twice stay one wall
+    assert len(_dedup_of(("A", (0, 0), (1.29, 0), 0.2), ("B", (0.75, 0.09), (1.40, 0.09), 0.2))) == 1
+    assert len(_dedup_of(("A", (0, 0), (1.29, 0), 0.2), ("B", (0.75, 0.02), (1.85, 0.02), 0.2))) == 1
+
+
+def test_a_pillar_between_two_windows_keeps_the_part_no_window_takes():
+    from types import SimpleNamespace
+
+    def window(at):
+        return SimpleNamespace(center=(at, 0.0), width_m=1.3)
+
+    pieces = (("W1", (0, 0), (6, 0), 0.37), ("P", (2.51, 0.09), (2.95, 0.09), 0.60))
+    pillar = _dedup_of(*pieces, openings=[window(2.035), window(3.585)])["P"]
+    assert (min(pillar.p0[0], pillar.p1[0]), max(pillar.p0[0], pillar.p1[0])) == (pytest.approx(2.685), pytest.approx(2.935))
+    assert set(_dedup_of(*pieces, openings=[window(2.7)])) == {"W1"}
