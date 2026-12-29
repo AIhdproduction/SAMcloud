@@ -170,6 +170,127 @@ def test_visibility_removes_points_the_cameras_look_through(tmp_path: Path) -> N
     assert stats["removed_visibility"] >= 0.95 * len(ghost)
 
 
+def _wall_sample(rng, start, degrees, length, count):
+    angle = math.radians(degrees)
+    tangent = np.array([math.cos(angle), math.sin(angle)])
+    side = np.array([-tangent[1], tangent[0]])
+    xy = start + rng.uniform(0, length, (count, 1)) * tangent + rng.normal(0, 0.002, (count, 1)) * side
+    points = np.column_stack((xy, rng.uniform(0, 2.5, count)))
+    measured = angle + rng.normal(0, math.radians(0.7), count)
+    normals = np.column_stack((-np.sin(measured), np.cos(measured), np.zeros(count)))
+    return points, normals
+
+
+def _fit_walls(*walls, **options):
+    points, normals = (np.vstack(parts) for parts in zip(*walls))
+    settings = {**DEFAULTS, "plane_min_points": 400, "plane_hypotheses": 64, **options}
+    return snap_to_planes(points, np.full(len(points), 2, np.uint8), {"wall": 2}, settings, normals=normals)
+
+
+def test_rectangle_keeps_exact_grid_fit_and_membership() -> None:
+    rng = np.random.default_rng(11)
+    walls = [_wall_sample(rng, start, angle, length, 1600) for start, angle, length in
+             [((0, 0), 0, 5), ((5, 0), 90, 3), ((5, 3), 180, 5), ((0, 3), 270, 3)]]
+    original, reference = _fit_walls(*walls, plane_extra_directions=False, plane_gap_m=0)
+    result, report = _fit_walls(*walls)
+    assert report["wall"]["planes"] == 4
+    assert report["wall"] == reference["wall"]
+    assert np.array_equal(report["_wall_index"], reference["_wall_index"])
+    assert result.tobytes() == original.tobytes()
+
+
+@pytest.mark.parametrize("turn", [10.4, 8.0])
+def test_slanted_facade_is_not_taken_by_the_longer_grid_wall(turn) -> None:
+    rng = np.random.default_rng(25)
+    grid = _wall_sample(rng, (0, 0), 96, 6, 5000)
+    end = _wall_sample(rng, (0, 0), 6, 4, 3000)
+    # The shorter case also lies within the angle and median distance for duplicate removal.
+    facade = _wall_sample(rng, (0, 0), 96 + turn, 2.2 if turn == 8 else 4, 2200)
+    result, report = _fit_walls(grid, end, facade)
+    angle = math.radians(96 + turn)
+    errors = result[-2200:, :2] @ [-math.sin(angle), math.cos(angle)]
+    assert np.max(np.abs(errors)) < 0.01
+    ids = np.unique(report["_wall_index"][-2200:])
+    assert len(ids) == 1 and ids[0] >= 0
+    assert ids[0] != report["_wall_index"][0]
+    assert report["wall"]["planes"] == 3
+
+
+def test_uncertain_normals_at_the_joint_do_not_default_to_the_first_plane() -> None:
+    rng = np.random.default_rng(32)
+    grid = _wall_sample(rng, (0, 0), 0, 6, 4000)
+    facade = _wall_sample(rng, (0, 0), 12, 4, 2000)
+    near = facade[0][:, 0] < 0.16
+    half = math.radians(6)
+    facade[1][near] = [-math.sin(half), math.cos(half), 0]
+    result, report = _fit_walls(grid, facade)
+    assert report["wall"]["planes"] == 2
+    assert np.array_equal(result[-2000:][near], facade[0][near])
+
+
+def test_noisy_facade_on_the_shoulder_of_the_grid_peak() -> None:
+    rng = np.random.default_rng(25)
+    walls = [_wall_sample(rng, (0, 0), angle, length, count) for angle, length, count in
+             [(96, 6, 5000), (6, 4, 3000), (106.4, 4, 2200)]]
+    for (_, normals), direction in zip(walls, [96, 6, 106.4]):
+        measured = np.radians(direction + rng.normal(0, 4, len(normals)))
+        normals[:, 0], normals[:, 1] = -np.sin(measured), np.cos(measured)
+    result, report = _fit_walls(*walls)
+    angle = math.radians(106.4)
+    assert np.max(np.abs(result[-2200:, :2] @ [-math.sin(angle), math.cos(angle)])) < 0.01
+    assert np.count_nonzero(report["_wall_index"][-2200:] >= 0) > 1100
+
+
+def test_wall_gap_does_not_take_points_in_the_snap_band() -> None:
+    rng = np.random.default_rng(14)
+    left = _wall_sample(rng, (-5, 0), 0, 4, 2200)
+    right = _wall_sample(rng, (1, 0), 0, 4, 2200)
+    gap = _wall_sample(rng, (-0.6, 0.03), 0, 1.2, 200)
+    result, report = _fit_walls(left, right, gap)
+    assert np.array_equal(result[-200:], gap[0])
+    assert np.all(report["_wall_index"][-200:] == -1)
+    assert report["wall"]["planes"] == 2
+    assert all(hi - lo < 4.5 for lo, hi in (w["extent"] for w in report["wall"]["walls"]))
+
+
+def test_short_bay_facets_do_not_define_new_axes() -> None:
+    rng = np.random.default_rng(16)
+    grid = _wall_sample(rng, (0, 0), 0, 6, 5000)
+    start = np.array([1.0, 2.0])
+    facets = []
+    for degrees in (50, 30, 10, -10, -30, -50):
+        facets.append(_wall_sample(rng, start, degrees, 0.45, 600))
+        angle = math.radians(degrees)
+        start += 0.45 * np.array([math.cos(angle), math.sin(angle)])
+    result, report = _fit_walls(grid, *facets)
+    assert report["wall"]["planes"] == 1
+    assert np.array_equal(result[5000:], np.vstack([part[0] for part in facets]))
+
+
+def test_curved_wall_and_noisy_normals_do_not_add_directions() -> None:
+    from samcloud.colmap.surface_fusion import _extra_wall_axes
+
+    rng = np.random.default_rng(90)
+    angles = np.linspace(0, np.pi, 12000)
+    xy = np.column_stack((np.cos(angles), np.sin(angles)))
+    points = np.column_stack((3 * xy, rng.uniform(0, 2.5, len(xy))))
+    normals = np.column_stack((xy, np.zeros(len(xy))))
+    rng.shuffle(normals[::4])
+    extra, _ = _extra_wall_axes(points, normals, np.array([1.0, 0, 0]), {**DEFAULTS, "plane_min_points": 400})
+    assert not extra
+
+
+def test_same_side_layers_merge_on_the_measured_slant() -> None:
+    rng = np.random.default_rng(17)
+    grid = _wall_sample(rng, (0, 0), 0, 5, 5000)
+    facade = _wall_sample(rng, (0, 2), 14, 4, 2400)
+    layer = _wall_sample(rng, (0, 2.12), 14, 4, 1400)
+    result, report = _fit_walls(grid, facade, layer)
+    assert report["wall"]["duplicate_points"] == 1400
+    assert len(np.unique(report["_wall_index"][5000:])) == 1
+    assert np.ptp(result[5000:, :2] @ [-math.sin(math.radians(14)), math.cos(math.radians(14))]) < 0.01
+
+
 def test_slanted_wall_planes_are_rejected_and_same_side_copies_merge() -> None:
     rng = np.random.default_rng(6)
     n = 30000

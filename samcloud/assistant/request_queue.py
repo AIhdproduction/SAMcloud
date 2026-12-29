@@ -832,11 +832,13 @@ class RequestQueue:
         self._store(batch, view, uid_of, result, turn.domain)
         report.sent += len(chosen) - len(still_open)
         findings_by_uid = {uid_of[item.number]: list(item.findings) for item in chosen if item.outcome == "proposed" and item.findings}
+        notes_by_uid = {uid_of[item.number]: item.message for item in chosen if item.outcome == "proposed" and item.message}
         self._apply_by_mode(
             turn,
             [uid_of[item.number] for item in chosen if item.outcome == "proposed" and item.reported],
             report,
             findings_by_uid=findings_by_uid,
+            notes_by_uid=notes_by_uid,
         )
         self._log(chosen, result)
         self._follow(batch, view, turn.domain)
@@ -890,8 +892,9 @@ class RequestQueue:
                     continue
                 outcome = rows[uid]
                 message = outcome.message
-                if outcome.outcome == "proposed" and not outcome.reported:
-                    message = t("assistant.queue.not_confirmed")
+                if outcome.outcome == "proposed" and not outcome.reported and outcome.qa_attempts == 0:
+                    not_confirmed = t("assistant.queue.not_confirmed")
+                    message = f"{not_confirmed}\n{message}".strip() if message else not_confirmed
                 if outcome.outcome == "proposed" and outcome.findings:
                     note = findings_message(outcome.findings)
                     message = f"{message}\n{note}".strip() if message else note
@@ -971,6 +974,7 @@ class RequestQueue:
         report: SendReport,
         *,
         findings_by_uid: dict[str, list[dict[str, Any]]] | None = None,
+        notes_by_uid: dict[str, str] | None = None,
     ) -> None:
         """Direct and automatic mode: each finished request is applied on its own.  Removals and large changes, and what
         builds on them, wait for the user."""
@@ -980,7 +984,9 @@ class RequestQueue:
         for uid in uids:
             verdict = None
             remaining = (findings_by_uid or {}).get(uid) or []
-            note_tail = findings_message(remaining)
+            partial = (notes_by_uid or {}).get(uid) or ""
+            findings_note = findings_message(remaining)
+            note_tail = f"{partial}\n{findings_note}".strip() if (partial and findings_note) else (partial or findings_note)
             try:
                 if not direct:
                     from samcloud.assistant import auto_apply

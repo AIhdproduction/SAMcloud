@@ -44,8 +44,8 @@ evidence (textureless ceilings no camera measured) stay.
 Afterwards ``plane_classes`` (ceiling, floor, walls) are fitted with planes
 (horizontal for ceiling/floor, vertical for walls) and points within
 ``plane_snap_m`` are put exactly onto their plane, so a ceiling has one height
-instead of several. Walls follow the building's two main directions
-(``plane_manhattan``), only snap along their measured length, and parallel
+instead of several. Walls follow the building's two main directions and
+additional measured faces, only snap along their continuous spans, and parallel
 copies facing the same way closer than ``plane_duplicate_m`` are merged (the
 two faces of an interior wall face opposite ways and stay apart).
 
@@ -136,6 +136,11 @@ DEFAULTS: dict[str, Any] = {
     "plane_classes": ["ceiling", "floor", "wall"],
     "plane_manhattan": True,
     "plane_manhattan_deg": 4.0,
+    "plane_extra_directions": True,
+    "plane_extra_max": 4,
+    "plane_extra_min_share": 0.002,
+    "plane_extra_min_length_m": 1.5,
+    "plane_gap_m": 0.30,
     "plane_duplicate_m": 0.20,
     "plane_duplicate_deg": 10.0,
     "plane_extent_margin_m": 0.25,
@@ -157,7 +162,7 @@ DEFAULTS: dict[str, Any] = {
     # level and above the highest real ceiling level whatever their number.
     "clip_to_levels_mode": "single",
     "plane_level_min_share": 0.05,
-    "plane_max_planes": 40,
+    "plane_max_planes": 100,
     "plane_hypotheses": 256,
     "plane_angle_deg": 8.0,
     # haze
@@ -1243,6 +1248,113 @@ def dominant_wall_axes(normals: np.ndarray) -> np.ndarray | None:
     return np.array([math.cos(theta), math.sin(theta), 0.0])
 
 
+def _wall_runs(stations: np.ndarray, gap: float) -> list[tuple[float, float]]:
+    """Continuous stretches of inliers. An isolated point in a doorway cannot bridge the gap."""
+    if not len(stations):
+        return []
+    if gap <= 0:
+        return [(float(stations.min()), float(stations.max()))]
+    step = gap / 3
+    cells, counts = np.unique(np.floor(stations / step).astype(np.int64), return_counts=True)
+    occupied = cells[counts >= max(4, 0.05 * np.percentile(counts, 90))]
+    if not len(occupied):
+        return []
+    return [(float(run[0] * step), float((run[-1] + 1) * step))
+            for run in np.split(occupied, np.flatnonzero(np.diff(occupied) > 3) + 1) if len(run) >= 2]
+
+
+def _measured_axis(points: np.ndarray, angle: float, minimum: int,
+                   settings: dict[str, Any]) -> tuple[np.ndarray | None, np.ndarray]:
+    """Verify a normal peak on a long, upright strip and refine its direction from positions."""
+    axis = np.array([math.cos(angle), math.sin(angle)])
+    width = float(settings["plane_inlier_m"])
+    offsets = points[:, :2] @ axis
+    cells, counts = np.unique(np.rint(offsets / width).astype(np.int64), return_counts=True)
+    length = float(settings.get("plane_extra_min_length_m", 1.5))
+    support = np.zeros(len(points), dtype=bool)
+    for index in np.argsort(-counts)[:6]:
+        # Two depth layers may share a direction. Fit each offset separately.
+        strip = np.flatnonzero(np.abs(offsets - cells[index] * width) <= 2 * width)
+        if len(strip) < minimum:
+            continue
+        along = points[strip, :2] @ [-axis[1], axis[0]]
+        for lo, hi in _wall_runs(along, float(settings.get("plane_gap_m", 0.30))):
+            indices = strip[(along >= lo) & (along <= hi)]
+            part = points[indices]
+            if len(part) < minimum or np.ptp(part[:, 2]) < 0.6:
+                continue
+            xy = part[:, :2] - part[:, :2].mean(axis=0)
+            fitted = np.linalg.eigh(xy.T @ xy)[1][:, 0]
+            if abs(fitted @ axis) < math.cos(math.radians(3)):
+                continue
+            residual = xy @ fitted
+            keep = np.abs(residual - np.median(residual)) <= width
+            if keep.sum() < minimum:
+                continue
+            if np.ptp(xy[keep] @ [-fitted[1], fitted[0]]) >= length:
+                support.fill(False)
+                support[indices[keep]] = True
+                return np.r_[fitted, 0.0], support
+            # A measured bay facet is real even when too short to define a building direction.
+            support[indices[keep]] = True
+    return None, support
+
+
+def _extra_wall_axes(points: np.ndarray, normals: np.ndarray, main: np.ndarray,
+                     settings: dict[str, Any]) -> tuple[list[np.ndarray], np.ndarray]:
+    """Peaks modulo 180 degrees. A slanted facade does not imply a perpendicular wall."""
+    valid = (np.hypot(normals[:, 0], normals[:, 1]) > 0.9) & (np.abs(normals[:, 2]) < 0.3)
+    rows = np.flatnonzero(valid)
+    angles = np.degrees(np.arctan2(normals[rows, 1], normals[rows, 0])) % 180
+    hist = np.bincount(np.rint(angles).astype(int) % 180, minlength=180)
+    votes = hist + np.roll(hist, 1) + np.roll(hist, -1)
+    minimum = max(50, int(settings["plane_min_points"]) // 4,
+                  math.ceil(len(rows) * float(settings.get("plane_extra_min_share", 0.002))))
+    def distinct_peaks(counts):
+        peaks = (counts >= minimum) & (counts >= np.roll(counts, 1)) & (counts > np.roll(counts, -1))
+        return peaks & (counts > 1.2 * np.maximum(np.roll(counts, 4), np.roll(counts, -4)))
+
+    # A weaker direction can sit on the shoulder of a noisy grid peak. Estimate that background
+    # from the other side of the same grid axis. Both searches still require a measured straight face.
+    mirror = round(2 * math.degrees(math.atan2(main[1], main[0]))) - np.arange(180)
+    peaks = distinct_peaks(votes) | distinct_peaks(np.maximum(0, votes - votes[mirror % 180]))
+    separation = max(6.0, float(settings.get("plane_manhattan_deg", 4.0)) + 1.0)
+    limit = math.cos(math.radians(separation))
+    extra = []
+    protected = np.zeros(len(points), dtype=bool)
+    candidates = np.flatnonzero(peaks)
+    for peak in candidates[np.argsort(-votes[candidates])[:16]]:
+        if len(extra) >= int(settings.get("plane_extra_max", 4)):
+            break
+        delta = (angles - peak + 90) % 180 - 90
+        near = np.abs(delta) <= 3.0
+        angle = math.radians(peak + float(np.median(delta[near])))
+        axes = [main, np.array([-main[1], main[0], 0.0]), *extra]
+        if any(abs(a[0] * math.cos(angle) + a[1] * math.sin(angle)) > limit for a in axes):
+            continue
+        selected = rows[near]
+        axis, support = _measured_axis(points[selected], angle, minimum, settings)
+        if axis is not None and all(abs(axis @ a) <= limit for a in axes):
+            extra.append(axis)
+            # A noisy corner normal may point at the grid even on the measured slant. When position
+            # and normal disagree, leave the point on the measured face.
+            face = points[selected[support], :2]
+            along = np.array([-axis[1], axis[0]])
+            station = face @ along
+            distance = np.abs(points[:, :2] @ axis[:2] - np.median(face @ axis[:2]))
+            close = np.flatnonzero(valid & (distance <= float(settings["plane_inlier_m"])))
+            s = points[close, :2] @ along
+            flat = normals[close, :2]
+            tolerance = math.cos(math.radians(float(settings.get("plane_manhattan_deg", 4.0))))
+            agrees = np.abs(flat @ axis[:2]) >= np.linalg.norm(flat, axis=1) * tolerance
+            for lo, hi in _wall_runs(s, float(settings.get("plane_gap_m", 0.30))):
+                if lo <= station.max() and hi >= station.min():
+                    protected[close] |= (s >= lo) & (s <= hi) & ~agrees
+        elif axis is None:
+            protected[selected[support]] = True
+    return extra, protected
+
+
 def snap_to_planes(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, int], settings: dict[str, Any],
                    device: str = "cpu", seed: int = 0, normals: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, Any]]:
     """Fit horizontal planes to ceiling/floor and vertical planes to walls; put nearby points onto them.
@@ -1278,18 +1390,38 @@ def snap_to_planes(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, 
         planes, snapped = [], 0
         failures = 0
         axes = None  # main wall directions: from the point normals, else fixed by the first (largest) wall
+        owners = None
         manhattan = (not horizontal) and bool(settings.get("plane_manhattan", False))
+        axis_cos = math.cos(math.radians(float(settings.get("plane_manhattan_deg", 4.0))))
         if manhattan and nrm is not None:
-            main_axis = dominant_wall_axes(normals[member])
+            wall_normals = normals[member]
+            main_axis = dominant_wall_axes(wall_normals)
             if main_axis is not None:
                 axes = _horizontal_axes(torch.as_tensor(main_axis, dtype=torch.float64, device=device))
-        axis_cos = math.cos(math.radians(float(settings.get("plane_manhattan_deg", 4.0))))
+                if settings.get("plane_extra_directions", True):
+                    extra, protected = _extra_wall_axes(out[member], wall_normals, main_axis, settings)
+                    free &= ~torch.as_tensor(protected, device=device)
+                    axes.extend(torch.as_tensor(axis, dtype=torch.float64, device=device) for axis in extra)
+                if len(axes) > 2:
+                    # A nearby peak can bias the grid angle. Only refine it in a mixed-direction scene.
+                    close = np.abs(wall_normals @ main_axis) >= axis_cos
+                    grid, _ = _measured_axis(out[member[close]], math.atan2(main_axis[1], main_axis[0]), minimum, settings)
+                    if grid is not None:
+                        axes[:2] = _horizontal_axes(torch.as_tensor(grid, dtype=torch.float64, device=device))
+                    axis_matrix = torch.stack(axes)
+                    length = nrm[:, :2].norm(dim=1)
+                    score, owners = (nrm[:, :2] @ axis_matrix[:, :2].T).abs().max(dim=1)
+                    measured = (length > 0.9) & (nrm[:, 2].abs() < 0.3)
+                    owners[~measured | (score < axis_cos * length)] = -1
 
         def on_axis(normal_rows):
             if axes is None:
                 return torch.ones(len(normal_rows), dtype=torch.bool, device=device)
             flat = normal_rows[:, :2] / normal_rows[:, :2].norm(dim=1, keepdim=True).clamp(min=1e-12)
-            return ((flat @ axes[0][:2]).abs() >= axis_cos) | ((flat @ axes[1][:2]).abs() >= axis_cos)
+            accepted = (flat @ axes[0][:2]).abs() >= axis_cos
+            for axis in axes[1:]:
+                accepted |= (flat @ axis[:2]).abs() >= axis_cos
+            return accepted
 
         for _ in range(int(settings["plane_max_planes"]) * 3):
             if len(planes) >= int(settings["plane_max_planes"]) or failures >= int(settings.get("plane_max_failures", 15)):
@@ -1322,12 +1454,16 @@ def snap_to_planes(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, 
             counts = (dist <= inlier).sum(dim=0)
             best = int(torch.argmax(counts))
             n, d0 = normal[best], offset[best]
+            eligible = free
+            if owners is not None:
+                direction = int(torch.argmax((axis_matrix @ n).abs()))
+                eligible = free & ((owners < 0) | (owners == direction))
             # refine: a few rounds of (inliers -> constrained least squares -> median offset);
             # the first round uses the wide snap band so a slightly rotated hypothesis recovers
             good = True
             for round_index in range(4):
                 band = snap if round_index == 0 else inlier
-                near = free & ((pts @ n + d0).abs() <= band)
+                near = eligible & ((pts @ n + d0).abs() <= band)
                 if int(near.sum()) < minimum:
                     good = False
                     break
@@ -1340,11 +1476,13 @@ def snap_to_planes(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, 
                     n = torch.zeros(3, dtype=torch.float64, device=device)
                     n[:2] = vh[-1]
                     n = n / n.norm()
-                    if axes is not None:  # exactly along the building's main direction
-                        if bool(on_axis(n[None, :])[0]):
-                            dots = torch.stack([n @ axes[0], n @ axes[1]])
-                            pick = int(torch.argmax(dots.abs()))
-                            n = axes[pick] * torch.sign(dots[pick])
+                    if axes is not None and bool(on_axis(n[None, :])[0]):
+                        dots = torch.stack([n @ axis for axis in axes])
+                        pick = int(torch.argmax(dots.abs()))
+                        if owners is not None and pick != direction:
+                            good = False
+                            break
+                        n = axes[pick] * torch.sign(dots[pick])
                 d0 = -(q @ n).median()  # centre of the band, robust to a second nearby layer
             if good and manhattan and not bool(on_axis(n[None, :])[0]):
                 good = False  # refinement drifted off the building's main directions
@@ -1352,39 +1490,61 @@ def snap_to_planes(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, 
                 failures += 1
                 continue
             distance = pts @ n + d0
-            take = free & (distance.abs() <= snap)
-            extent = None
+            take = eligible & (distance.abs() <= snap)
+            extents = [None]
             if not horizontal:
                 # a wall is a segment, not an infinite line: snap only along its measured length
                 tangent = torch.stack((-n[1], n[0], torch.zeros_like(n[0])))
                 along = pts @ tangent
-                core = along[free & (distance.abs() <= inlier)]
+                core = along[eligible & (distance.abs() <= inlier)]
+                if not len(core):
+                    failures += 1
+                    continue
                 margin = float(settings.get("plane_extent_margin_m", 0.25))
                 lo_s = torch.quantile(core[torch.randperm(len(core), generator=generator)[:100_000].to(device)], 0.01) - margin
                 hi_s = torch.quantile(core[torch.randperm(len(core), generator=generator)[:100_000].to(device)], 0.99) + margin
                 take &= (along >= lo_s) & (along <= hi_s)
-                extent = (float(lo_s), float(hi_s))
+                extents = [(float(lo_s), float(hi_s))]
+                gap = float(settings.get("plane_gap_m", 0.30))
+                if gap > 0:
+                    runs = _wall_runs(core.cpu().numpy(), gap)
+                    if not runs:
+                        failures += 1
+                        continue
+                    if len(runs) > 1 or runs[0][0] > float(lo_s) + margin + gap or runs[-1][1] < float(hi_s) - margin - gap:
+                        # No extent margin inside a gap. Retain separate spans for visibility and duplicate checks too.
+                        slots = int(settings["plane_max_planes"]) - len(planes)
+                        runs = sorted(runs, key=lambda run: run[0] - run[1])[:slots]
+                        extents = [(max(lo, float(lo_s)), min(hi, float(hi_s))) for lo, hi in runs]
+                        supported = torch.zeros_like(take)
+                        for lo, hi in extents:
+                            supported |= (along >= lo) & (along < hi)
+                        take &= supported
             if int(take.sum()) < minimum:
                 failures += 1
                 continue
             pts[take] -= distance[take][:, None] * n[None, :]
             free &= ~take
             snapped += int(take.sum())
-            facing = 0.0
-            if nrm is not None:
-                facing = float(torch.sign((nrm[take] @ n).median()))
             if manhattan and axes is None:
                 axes = _horizontal_axes(n)
-            planes.append({"normal": [round(float(x), 4) for x in n.cpu()], "offset": round(float(d0), 4),
-                           "points": int(take.sum()), "facing": facing, "extent": extent,
-                           "_n": n.clone(), "_d": d0.clone(),
-                           "_take": torch.nonzero(take, as_tuple=False).squeeze(1)})
+            for extent in extents:
+                part = take if len(extents) == 1 else take & (along >= extent[0]) & (along < extent[1])
+                if not bool(part.any()):
+                    continue
+                facing = float(torch.sign((nrm[part] @ n).median())) if nrm is not None else 0.0
+                planes.append({"normal": [round(float(x), 4) for x in n.cpu()], "offset": round(float(d0), 4),
+                               "points": int(part.sum()), "facing": facing, "extent": extent,
+                               "_n": n.clone(), "_d": d0.clone(), "_split": len(extents) > 1,
+                               "_take": torch.nonzero(part, as_tuple=False).squeeze(1)})
         duplicates = 0
         if not horizontal and len(planes) > 1 and float(settings.get("plane_duplicate_m", 0.0)) > 0:
             # parallel copies of one wall seen from the same side (thick depth bands) -> onto the bigger one;
             # the two faces of an interior wall face opposite ways and stay
             dup_m = float(settings["plane_duplicate_m"])
             dup_cos = math.cos(math.radians(float(settings.get("plane_duplicate_deg", 10.0))))
+            if owners is not None:
+                dup_cos = 1.0 - 1e-10  # different accepted directions can be closer than plane_duplicate_deg
             order = sorted(range(len(planes)), key=lambda k: -planes[k]["points"])
             for rank, k in enumerate(order[1:], start=1):
                 small = planes[k]
@@ -1406,6 +1566,8 @@ def snap_to_planes(points: np.ndarray, labels: np.ndarray, class_ids: dict[str, 
                         tangent = torch.stack((-big["_n"][1], big["_n"][0], torch.zeros_like(big["_n"][0])))
                         along = q @ tangent
                         inside = (along >= big["extent"][0]) & (along <= big["extent"][1])
+                        if big["_split"] and not bool(inside.all()):
+                            continue
                         if float(inside.double().mean()) < 0.5:
                             continue
                     pts[rows] -= offset[:, None] * big["_n"][None, :]

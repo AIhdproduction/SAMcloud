@@ -22,14 +22,22 @@ from samcloud.assistant import splat_view
 from samcloud.assistant import tool_budget as tool_budget_module
 from samcloud.assistant.costs import CostLedger
 from samcloud.assistant.providers.base import ChatMessage, ToolCall, Usage
-from samcloud.assistant.request_batch import RULES, BatchItem, RequestBatch, check_request_changes, findings_message
+from samcloud.assistant.qa import QaResult
+from samcloud.assistant.request_batch import (
+    RULES,
+    BatchItem,
+    RequestBatch,
+    check_request_changes,
+    findings_message,
+    qa_findings_message,
+)
 from samcloud.assistant.selection import element_details
 from samcloud.assistant.service import AssistantService
 from samcloud.assistant.settings import AssistantSettings
 from samcloud.assistant.tools import REVIEW_LEAN_DROP, ToolContext, ToolResult
-from samcloud.bim.plan_model import PlanOpening
+from samcloud.bim.plan_model import PlanOpening, load_plan_model, save_plan_model
 from test_assistant_agent import calls, say
-from test_assistant_queue import DOOR, Model, TABLE, WALL, WINDOW, add, answer, by_number, status
+from test_assistant_queue import CHAIR, DOOR, Model, TABLE, WALL, WINDOW, add, answer, by_number, status
 from test_assistant_service import config, project, service, use  # noqa: F401 - fixtures
 
 _INDOOR_EVIDENCE = {"element_photos", "photos_at", "wall_continuation", "wall_behind", "splat_view"}
@@ -747,3 +755,337 @@ def test_chat_turn_without_requests_keeps_looking_limit(
     stopped = service.ask("List everything.", [WALL])
     assert stopped.error_kind == "too_many_tools" and "3" in (stopped.error or "")
     assert len(blind.requests) == 4
+
+
+# ----------------------------------------------------------------------------------- 6. plan QA in RequestBatch & salvage
+
+
+def _add_wall_w006(service: AssistantService) -> dict[str, Any]:
+    plan = load_plan_model(service.plan_path)
+    plan.walls.append(_wall("W006", (2.68, 2.0), (2.68, 0.40), 0.20, "interior"))
+    save_plan_model(plan, service.plan_path.parent)
+    return {"type": "element", "kind": "wall", "id": "W006"}
+
+
+def _window_overlap_m(plan: Any, window_id: str = "O002") -> tuple[str, float] | None:
+    from shapely.geometry import Polygon
+
+    from samcloud.assistant.edits import find_element, wall_band
+
+    found = find_element(plan, window_id)
+    if found is None:
+        return None
+    opening = found[1]
+    upm = float(plan.units_per_metre or 1.0)
+    cx, cy = float(opening.center[0]) / upm, float(opening.center[1]) / upm
+    hw = float(opening.width_m) / 2.0
+    ht = float(opening.wall_thickness_m) / 2.0
+    span = Polygon([(cx - hw, cy - ht), (cx + hw, cy - ht), (cx + hw, cy + ht), (cx - hw, cy + ht)])
+    for wall in plan.walls:
+        if wall.id == opening.host_wall_id:
+            continue
+        band = wall_band(wall, upm)
+        if not band.intersects(span):
+            continue
+        inter = band.intersection(span)
+        if inter.area <= 1e-5:
+            continue
+        x0, _y0, x1, _y1 = inter.bounds
+        depth = min((cx + hw) - x0, x1 - (cx - hw))
+        if depth > 0.005:
+            return wall.id, round(float(depth), 4)
+    return None
+
+
+def _patch_window_qa(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls_count = [0]
+
+    def qa(_domain: Any, proposal: Any, _base: Any, _work_dir: Path) -> QaResult:
+        calls_count[0] += 1
+        hit = _window_overlap_m(proposal.plan)
+        if hit is not None:
+            wall_id, overlap_m = hit
+            finding = {
+                "check": "opening_span",
+                "subject": f"window|O002|{wall_id}",
+                "detail": {"overlap_m": overlap_m},
+            }
+            return QaResult(False, [finding], [finding], None)
+        return QaResult(True, [], [], None)
+
+    monkeypatch.setattr(agent_module, "_domain_qa", qa)
+    return calls_count
+
+
+def test_qa_overshoot_window_sent_back_and_corrected_ends_proposed(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w006 = _add_wall_w006(service)
+    qa_calls = _patch_window_qa(monkeypatch)
+    add(service, w006, "Extend W006 straight to the facade.")
+    seen_errors: list[str] = []
+
+    def fix_overshoot(messages: list[ChatMessage]) -> ChatMessage:
+        err = _tool_error(messages)
+        assert err is not None
+        assert "O002" in err and "W006" in err and "2 cm" in err
+        assert "This would discard the request. Correct it (for example shorten the wall by the overlap) and report again." in err
+        seen_errors.append(err)
+        return answer(
+            (1, "extend_wall", {"target": "W006", "end_m": -0.25}),
+            (1, "done", "shortened wall to clear window O002"),
+        )
+
+    use(
+        monkeypatch,
+        Model(
+            [
+                answer((1, "extend_wall", {"target": "W006", "end_m": 0.40}), (1, "done", "extended to facade")),
+                fix_overshoot,
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    report = service.queue.send()
+    assert report.sent == 1 and report.error is None
+    assert len(seen_errors) == 1
+    assert qa_calls[0] == 3  # 1st check (fail), 2nd check (pass), 3rd in _separate (pass)
+    assert status(service) == {1: "proposed"}
+    assert by_number(service, 1)["message"] == ""
+
+
+@pytest.mark.parametrize("lang", ["de", "en"])
+def test_qa_ignored_proposes_prefix_without_last_op_and_explains(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+    lang: str,
+) -> None:
+    set_language(lang)
+    try:
+        w006 = _add_wall_w006(service)
+        _patch_window_qa(monkeypatch)
+        add(service, w006, "Trim W005 and extend W006.")
+
+        use(
+            monkeypatch,
+            Model(
+                [
+                    answer(
+                        (1, "extend_wall", {"target": "W005", "start_m": -0.1}),
+                        (1, "extend_wall", {"target": "W006", "end_m": 0.40}),
+                        (1, "done", "extended"),
+                    ),
+                    say("done"),
+                ],
+                window=200_000,
+            ),
+        )
+        report = service.queue.send()
+        assert report.sent == 1 and report.error is None
+        item = by_number(service, 1)
+        assert item["status"] == "proposed"
+        assert len(item["change"]["ops"]) == 1
+        assert item["change"]["ops"][0]["target"] == "W005"
+        expected_reason = qa_findings_message(
+            [{"check": "opening_span", "subject": "window|O002|W006", "detail": {"overlap_m": 0.02}}]
+        )
+        assert item["message"] == t("assistant.queue.partial_proposal", reason=expected_reason)
+        assert "opening_span" not in item["message"]
+        assert "{" not in item["message"]
+    finally:
+        set_language("en")
+
+
+def test_qa_prefix_drops_created_element_and_dependents_get_builds_on_failed(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_window_qa(monkeypatch)
+    original_qa = agent_module._domain_qa
+
+    def qa(domain: Any, proposal: Any, base: Any, work_dir: Path) -> QaResult:
+        if any(op.op == "add_furniture" for op in proposal.ops):
+            finding = {"check": "opening_span", "subject": "window|O002|W005", "detail": {"overlap_m": 0.02}}
+            return QaResult(False, [finding], [finding], None)
+        return original_qa(domain, proposal, base, work_dir)
+
+    monkeypatch.setattr(agent_module, "_domain_qa", qa)
+    add(service, WALL, "Trim W005 and add chair.")
+    add(service, {"type": "point", "x": 5.5, "y": 2.3}, "Rotate the added chair.")
+    use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (1, "extend_wall", {"target": "W005", "start_m": -0.1}),
+                    (1, "add_furniture", {"box": CHAIR, "kind": "chair"}),
+                    (1, "done", "edited"),
+                    (2, "rotate_furniture", {"target": "F002", "angle_deg": 45}),
+                    (2, "done", "rotated"),
+                ),
+                say("done"),
+                say("noted"),
+            ],
+            window=200_000,
+        ),
+    )
+    report = service.queue.send()
+    assert report.error is None
+    assert status(service) == {1: "proposed", 2: "failed"}
+    assert len(by_number(service, 1)["change"]["ops"]) == 1
+    assert by_number(service, 2)["message"] == t("assistant.queue.builds_on_failed", number=1)
+
+
+@pytest.mark.parametrize("lang", ["de", "en"])
+def test_qa_no_passing_prefix_fails_with_plain_sentence(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+    lang: str,
+) -> None:
+    set_language(lang)
+    try:
+        w006 = _add_wall_w006(service)
+        _patch_window_qa(monkeypatch)
+        add(service, w006, "Extend W006 to the facade.")
+        use(
+            monkeypatch,
+            Model(
+                [
+                    answer((1, "extend_wall", {"target": "W006", "end_m": 0.40}), (1, "done", "extended")),
+                    say("done"),
+                    say("cannot fix"),
+                ],
+                window=200_000,
+            ),
+        )
+        report = service.queue.send()
+        assert report.sent == 1 and report.error is None
+        item = by_number(service, 1)
+        assert item["status"] == "failed"
+        assert "O002" in item["message"] and "W006" in item["message"] and "2 cm" in item["message"]
+        assert "opening_span" not in item["message"] and "{" not in item["message"]
+        if lang == "de":
+            assert item["message"] == "Fenster O002 würde 2 cm von Wand W006 verdeckt."
+        else:
+            assert item["message"] == "Window O002 would be covered by wall W006 by 2 cm."
+    finally:
+        set_language("en")
+
+
+def test_qa_clean_request_adds_no_extra_round_and_noop_skips_qa_and_state_cached(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Clean request with real run_qa adds no extra model round
+    add(service, WALL, "Trim W005 by 10 cm at start.")
+    provider = use(
+        monkeypatch,
+        Model(
+            [
+                answer((1, "extend_wall", {"target": "W005", "start_m": -0.1}), (1, "done", "trimmed")),
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    report = service.queue.send()
+    assert report.sent == 1 and len(provider.requests) == 2
+    assert status(service) == {1: "proposed"} and by_number(service, 1)["message"] == ""
+
+    # 2. No-op edit does not trigger _domain_qa at request_result "done"
+    qa_calls = _patch_window_qa(monkeypatch)
+    uid_noop = add(service, DOOR, "Keep door width at 0.90 m.")
+    use(
+        monkeypatch,
+        Model(
+            [
+                answer((2, "set_opening", {"target": "O001", "width_m": 0.9}), (2, "done", "already 0.9")),
+                say("done"),
+                say("no change"),
+            ],
+            window=200_000,
+        ),
+    )
+    service.queue.send()
+    assert qa_calls[0] == 0
+    service.queue.remove(uid_noop)
+
+    # 3. Blocking QA finding sent back at most 3 times and QA runs only once per proposal state
+    qa_calls[0] = 0
+    w006 = _add_wall_w006(service)
+    add(service, w006, "Extend W006.")
+    use(
+        monkeypatch,
+        Model(
+            [
+                answer((3, "extend_wall", {"target": "W006", "end_m": 0.40}), (3, "done", "try 1")),
+                answer((3, "done", "try 2")),
+                answer((3, "done", "try 3")),
+                answer((3, "done", "try 4")),
+                say("done"),
+                say("still failing"),
+            ],
+            window=200_000,
+        ),
+    )
+    service.queue.send()
+    # 1 QA call in _check_item for the state + 1 QA call in _separate (the 3 repeats on the same state hit the cache)
+    assert qa_calls[0] == 2
+    assert status(service)[3] == "failed"
+
+
+@pytest.mark.parametrize("lang", ["de", "en"])
+def test_qa_findings_message_covers_all_qa_checks(lang: str) -> None:
+    set_language(lang)
+    try:
+        samples = [
+            {"check": "opening_span", "subject": "window|O007|W003", "detail": {"overlap_m": 0.0239}},
+            {"check": "opening_flush", "subject": "door|O001|jamb_start_left", "detail": {"step_m": 0.03}},
+            {"check": "opening_outside_wall", "subject": "O001", "detail": {"overhang_m": 0.25}},
+            {"check": "opening_off_wall", "subject": "O001", "detail": {"distance_m": 0.12}},
+            {"check": "opening_host_missing", "subject": "O001", "detail": {"host": "W005"}},
+            {"check": "wall_overlap", "subject": "W001|W002", "detail": {"area_m2": 0.15}},
+            {"check": "room_area", "subject": "R001", "detail": {"plan_m2": 17.6, "ifc_m2": 12.0}},
+            {"check": "room_area", "subject": "total", "detail": {"plan_m2": 35.0, "ifc_m2": 20.0}},
+            {"check": "room_outline", "subject": "R001", "detail": "room R001 spike"},
+            {"check": "wall_body_outline", "subject": "0", "detail": "wall body 0 spike"},
+            {"check": "scene_outline", "subject": "space|R001", "detail": "space spike"},
+            {"check": "scene_outline", "subject": "slab|", "detail": "slab spike"},
+            {"check": "door_invariant", "subject": "wall_in_door|O001", "detail": "blocked"},
+            {"check": "door_invariant", "subject": "door_has_host|O001", "detail": "no host"},
+            {"check": "door_invariant", "subject": "door_has_frame_or_lintel|O001", "detail": "no frame"},
+            {"check": "opening_consistency", "subject": "window|O002", "detail": "missing in IFC"},
+            {"check": "export_failed", "subject": "RuntimeError", "detail": "boom"},
+            {"check": "15_count_tree", "subject": "outdoor", "detail": {"value": {"scene": 3, "dxf": 2}}},
+        ]
+        for finding in samples:
+            msg = qa_findings_message([finding])
+            assert msg and finding["check"] not in msg
+            assert "{" not in msg and "|" not in msg and "RuntimeError" not in msg and "boom" not in msg
+        assert qa_findings_message([samples[0]]) == (
+            "Fenster O007 würde 2 cm von Wand W003 verdeckt."
+            if lang == "de"
+            else "Window O007 would be covered by wall W003 by 2 cm."
+        )
+
+        # Fallback general sentence with and without element ids
+        gen_with_ids = qa_findings_message(
+            [{"check": "ids", "subject": "Walls|Type|IfcWall|O007", "detail": "crossing W003"}]
+        )
+        assert gen_with_ids == (
+            "Die Änderung verletzt eine Planprüfung bei O007, W003."
+            if lang == "de"
+            else "The change violates a plan check at O007, W003."
+        )
+        gen_without_ids = qa_findings_message(
+            [{"check": "express", "subject": "Required|ObjectType|IfcWall|Missing", "detail": "Missing attribute"}]
+        )
+        assert gen_without_ids == (
+            "Die Änderung verletzt eine Planprüfung."
+            if lang == "de"
+            else "The change violates a plan check."
+        )
+    finally:
+        set_language("en")

@@ -11,15 +11,17 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from samcloud.app.i18n import t
+from samcloud.app.i18n import has_translation, t
 from samcloud.assistant.domains.base import TIER_FULL
 from samcloud.assistant.history import map_ids
 from samcloud.assistant.markings import MARKING_PARAM
-from samcloud.assistant.prompts import WORKING_ORDER
+from samcloud.assistant.prompts import WORKING_ORDER, format_findings
 from samcloud.assistant.providers.base import ToolCall, ToolSpec
 
 LOGGER = logging.getLogger(__name__)
@@ -29,6 +31,10 @@ RESULT_TOOL = "request_result"
 OWN_TYPE_TOOL = "add_custom_element"
 RESULTS = ("done", "not_done", "question", "answered")
 REASON_CHARS = 400
+MAX_QA_ATTEMPTS = 3
+MAX_PREFIX_ATTEMPTS = 4
+_ELEMENT_ID_RE = re.compile(r"(?<!#)\b(?!(?:IFC|LN|LV)\d)[A-Z]{1,3}\d{1,5}\b")
+_OUTDOOR_ID_RE = re.compile(r"\b(?:tree|manhole|fence|site_wall|curb|pavement|building|shrub|wall|stair|marking)_[A-Za-z0-9_-]+\b")
 RULES = (
     "You get several independent change requests, each under its own number with its own location. Rules:\n"
     "- Work through every request, one after the other. A request applies to its own location only.\n"
@@ -69,6 +75,8 @@ class BatchItem:
     findings: list[dict[str, Any]] = field(default_factory=list)
     before_plan: Any = field(default=None, repr=False, compare=False)
     touched_ids: set[tuple[str, str]] = field(default_factory=set, repr=False, compare=False)
+    changed: bool = False
+    qa_attempts: int = 0
 
     @property
     def marking(self) -> dict[str, Any] | None:
@@ -273,6 +281,189 @@ def findings_message(findings: list[dict[str, Any]]) -> str:
     return t("assistant.queue.check_remaining", details=details)
 
 
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _format_length_m(value: Any) -> str | None:
+    number = _number(value)
+    if number is None:
+        return None
+    magnitude = abs(number)
+    if magnitude >= 1.0:
+        return f"{magnitude:.2f} m"
+    if magnitude >= 0.01:
+        return f"{round(magnitude * 100):.0f} cm"
+    return f"{max(1, round(magnitude * 1000)):.0f} mm" if magnitude > 0 else "0 cm"
+
+
+def _opening_kind_label(kind: str) -> str:
+    clean = str(kind or "").strip().lower()
+    if clean in ("door", "window", "passage"):
+        return t(f"assistant.panel.kind.{clean}")
+    return t("assistant.panel.kind.opening")
+
+
+def _extract_element_ids(finding: dict[str, Any]) -> list[str]:
+    """Collect probable element ids from a QA finding without leaking internal rule names or raw text."""
+    found: list[str] = []
+
+    def add_matches(text: Any) -> None:
+        if not isinstance(text, str):
+            return
+        for match in (*_ELEMENT_ID_RE.findall(text), *_OUTDOOR_ID_RE.findall(text)):
+            if match not in found:
+                found.append(match)
+
+    subject = str(finding.get("subject") or "")
+    for part in subject.split("|"):
+        token = part.strip()
+        if token and token not in ("outdoor", "total", "None"):
+            add_matches(token)
+    detail = finding.get("detail")
+    if isinstance(detail, dict):
+        for key in ("id", "element_id", "opening", "wall", "other", "room", "host", "element"):
+            value = str(detail.get(key) or "").strip()
+            if value and value not in ("outdoor", "total", "None") and value not in found:
+                add_matches(value)
+        for key in ("new_offenders", "offenders", "reason"):
+            items = detail.get(key)
+            if isinstance(items, list):
+                for entry in items:
+                    add_matches(str(entry))
+            elif isinstance(items, str):
+                add_matches(items)
+    elif isinstance(detail, str):
+        add_matches(detail)
+    return found
+
+
+def _qa_finding_sentence(finding: dict[str, Any]) -> str:
+    """Translate one QA finding into a plain user-facing sentence; falls back to a general sentence with element ids."""
+    check = str(finding.get("check") or "").strip()
+    subject = str(finding.get("subject") or "")
+    parts = [part.strip() for part in subject.split("|")]
+    detail = finding.get("detail")
+    info = detail if isinstance(detail, dict) else {}
+
+    if check == "opening_span" and len(parts) >= 3:
+        size = _format_length_m(info.get("overlap_m"))
+        if size is not None and parts[1] and parts[2]:
+            return t("assistant.queue.qa_opening_span", kind=_opening_kind_label(parts[0]), opening=parts[1], wall=parts[2], size=size)
+    elif check == "opening_flush" and len(parts) >= 2:
+        size = _format_length_m(info.get("step_m"))
+        if size is not None and parts[1]:
+            return t("assistant.queue.qa_opening_flush", kind=_opening_kind_label(parts[0]), opening=parts[1], size=size)
+    elif check == "opening_outside_wall" and subject:
+        size = _format_length_m(info.get("overhang_m"))
+        if size is not None:
+            return t("assistant.queue.qa_opening_outside_wall", opening=subject, size=size)
+    elif check == "opening_off_wall" and subject:
+        size = _format_length_m(info.get("distance_m"))
+        if size is not None:
+            return t("assistant.queue.qa_opening_off_wall", opening=subject, size=size)
+    elif check == "opening_host_missing" and subject and info.get("host"):
+        return t("assistant.queue.qa_opening_host_missing", opening=subject, wall=str(info["host"]))
+    elif check == "wall_overlap" and len(parts) >= 2 and parts[0] and parts[1]:
+        area = _number(info.get("area_m2"))
+        if area is not None:
+            return t("assistant.queue.qa_wall_overlap", wall=parts[0], other=parts[1], area_m2=f"{area:.2f}")
+    elif check == "room_area" and subject:
+        plan_m2, ifc_m2 = _number(info.get("plan_m2")), _number(info.get("ifc_m2"))
+        if plan_m2 is not None and ifc_m2 is not None:
+            if subject == "total":
+                return t("assistant.queue.qa_room_area_total", plan_m2=f"{plan_m2:.2f}", ifc_m2=f"{ifc_m2:.2f}")
+            return t("assistant.queue.qa_room_area", room=subject, plan_m2=f"{plan_m2:.2f}", ifc_m2=f"{ifc_m2:.2f}")
+    elif check == "room_outline" and subject:
+        return t("assistant.queue.qa_room_outline", room=subject)
+    elif check == "wall_body_outline":
+        return t("assistant.queue.qa_wall_body_outline")
+    elif check == "scene_outline":
+        element = parts[1] if len(parts) >= 2 else ""
+        if element:
+            return t("assistant.queue.qa_scene_outline", element=element)
+        return t("assistant.queue.qa_scene_outline_generic")
+    elif check == "door_invariant" and len(parts) >= 2 and parts[1]:
+        if parts[0] == "wall_in_door":
+            return t("assistant.queue.qa_door_wall_in_door", opening=parts[1])
+        if parts[0] == "door_has_host":
+            return t("assistant.queue.qa_door_host_missing", opening=parts[1])
+        return t("assistant.queue.qa_door_invariant", opening=parts[1])
+    elif check == "opening_consistency" and len(parts) >= 2 and parts[1]:
+        return t("assistant.queue.qa_opening_consistency", kind=_opening_kind_label(parts[0]), opening=parts[1])
+    elif check == "export_failed":
+        return t("assistant.queue.qa_export_failed")
+    elif check.startswith("15_count_"):
+        category = check.removeprefix("15_count_")
+        for prefix in ("assistant.outdoor.element", "assistant.panel.kind"):
+            key = f"{prefix}.{category}"
+            if has_translation(key):
+                return t("assistant.queue.qa_outdoor_count", kind=t(key))
+
+    ids = _extract_element_ids(finding)
+    if ids:
+        return t("assistant.queue.qa_general_ids", ids=", ".join(ids))
+    return t("assistant.queue.qa_general")
+
+
+def qa_findings_message(findings: list[dict[str, Any]]) -> str:
+    """Format blocking QA findings as plain translated sentences for the user (never raw QA text)."""
+    if not findings:
+        return ""
+    sentences: list[str] = []
+    for item in findings:
+        if not isinstance(item, dict):
+            continue
+        sentence = _qa_finding_sentence(item)
+        if sentence and sentence not in sentences:
+            sentences.append(sentence)
+    return " ".join(sentences) if sentences else t("assistant.queue.qa_general")
+
+
+def _format_qa_finding(finding: dict[str, Any]) -> str:
+    """Format one QA finding for the model: always names element(s) and size/reason."""
+    check = str(finding.get("check") or "").strip()
+    subject = str(finding.get("subject") or "")
+    parts = [part.strip() for part in subject.split("|")]
+    detail = finding.get("detail")
+    info = detail if isinstance(detail, dict) else {}
+
+    if check == "opening_span" and len(parts) >= 3:
+        overlap = _number(info.get("overlap_m"))
+        if overlap is not None:
+            return f"{parts[0]} {parts[1]} overlapped by wall {parts[2]} by {overlap:.3f} m ({round(overlap * 100, 1):g} cm)"
+    elif check == "opening_flush" and len(parts) >= 2:
+        step = _number(info.get("step_m"))
+        if step is not None:
+            where = parts[2] if len(parts) >= 3 and parts[2] else "wall"
+            return f"{parts[0]} {parts[1]} step at {where} ({step:.3f} m / {round(step * 100, 1):g} cm)"
+    elif check == "opening_outside_wall":
+        overhang = _number(info.get("overhang_m"))
+        if overhang is not None:
+            return f"opening {subject} reaches {overhang:.3f} m ({round(overhang * 100, 1):g} cm) beyond its host wall"
+    elif check == "opening_off_wall":
+        distance = _number(info.get("distance_m"))
+        if distance is not None:
+            return f"opening {subject} is {distance:.3f} m ({round(distance * 100, 1):g} cm) off its host wall"
+    elif check == "opening_host_missing" and info.get("host"):
+        return f"opening {subject} is missing host wall {info['host']}"
+    elif check == "wall_overlap" and len(parts) >= 2:
+        area = _number(info.get("area_m2"))
+        if area is not None:
+            return f"walls {parts[0]} and {parts[1]} overlap ({area:.3f} m2)"
+    elif check == "room_area":
+        plan_m2, ifc_m2 = _number(info.get("plan_m2")), _number(info.get("ifc_m2"))
+        if plan_m2 is not None and ifc_m2 is not None:
+            return f"room {subject} area mismatch (plan {plan_m2:.2f} m2 vs IFC {ifc_m2:.2f} m2)"
+    return format_findings([finding]).removeprefix("- ")
+
+
 class RequestBatch:
     """The requests of one turn; :meth:`begin` starts (or restarts) the turn on a fresh proposal."""
 
@@ -280,16 +471,27 @@ class RequestBatch:
         self.items = {item.number: item for item in items}
         self.on_report = on_report
         self.ctx: Any = None
+        self.domain: Any = None
+        self.base: Any = None
+        self.work_dir: Path | None = None
+        self.owners: list[int] = []
+        self._qa_cache: dict[Any, list[dict[str, Any]]] = {}
         self.unsettled = True  # a tool call came after the last settle()
+        self._settled_only_reported: bool | None = None
+        self._settled_feedback: str | None = None
 
     # ------------------------------------------------------------------------------------------------- the running turn
     def begin(self, ctx: Any, domain: Any, base: Any, work_dir: Path) -> None:
         self.ctx, self.domain, self.base, self.work_dir = ctx, domain, base, work_dir
         self.unsettled = True
-        self.owners: list[int] = []  # request number of every op of the turn's proposal
+        self._settled_only_reported = None
+        self._settled_feedback = None
+        self.owners = []  # request number of every op of the turn's proposal
+        self._qa_cache = {}
         for item in self.items.values():
             item.report, item.reason, item.refused, item.wish = None, "", False, None
             item.checked_once, item.findings, item.before_plan, item.touched_ids = False, [], None, set()
+            item.changed, item.qa_attempts = False, 0
             if self.on_report is not None:
                 self.on_report(item.number, None)
 
@@ -383,18 +585,59 @@ class RequestBatch:
         self.owners.extend([item.number] * (len(ctx.proposal.ops) - before))
         for change in ctx.proposal.changes[before_changes:]:
             item.touched_ids.add((str(change.kind), str(change.element_id)))
+            if change.change in ("added", "removed") or change.before != change.after:
+                item.changed = True
         item.refused = bool(result.error) and result.error_key in (NO_EVIDENCE_KEY, MANUAL_NOT_ALLOWED_KEY)
         item.wish = {"tool": short, "names": names} if item.refused and names else None
         return result
 
-    def _check_item(self, item: BatchItem) -> list[dict[str, Any]]:
-        if self.ctx is None or item.before_plan is None:
+    def _proposal_state_key(self) -> tuple[Any, ...]:
+        proposal = self.ctx.proposal
+        ops = tuple(
+            (
+                getattr(op, "op", ""),
+                getattr(op, "target", None),
+                json.dumps(getattr(op, "params", None), sort_keys=True, default=str),
+            )
+            for op in (getattr(proposal, "ops", None) or ())
+        )
+        return (id(getattr(proposal, "plan", None)), len(getattr(proposal, "changes", None) or ()), ops)
+
+    def _has_real_change(self) -> bool:
+        return any(
+            entry["change"] in ("added", "removed") or entry.get("before") != entry.get("after")
+            for entry in (self.ctx.proposal.summary() or ())
+        )
+
+    def _qa_check(self, item: BatchItem) -> list[dict[str, Any]]:
+        if self.ctx is None or self.domain is None or self.work_dir is None:
             return []
+        if not item.changed or not self._has_real_change():
+            return []
+        state_key = self._proposal_state_key()
+        if state_key in self._qa_cache:
+            return list(self._qa_cache[state_key])
+        from samcloud.assistant.agent import _domain_qa
+
         try:
-            return check_request_changes(item.before_plan, self.ctx.proposal.plan, item.touched_ids)
-        except Exception as error:  # noqa: BLE001 - control must never block or crash the batch
-            LOGGER.warning("assistant: control check of request %s failed (%s)", item.number, type(error).__name__)
+            check = _domain_qa(self.domain, self.ctx.proposal, self.base, self.work_dir)
+        except Exception as error:  # noqa: BLE001 - QA check must never block or crash the batch
+            LOGGER.warning("assistant: QA check of request %s failed (%s)", item.number, type(error).__name__)
             return []
+        findings = [] if check.ok else [dict(row, blocking=True) for row in (check.new_findings or [])]
+        self._qa_cache[state_key] = findings
+        return list(findings)
+
+    def _check_item(self, item: BatchItem) -> list[dict[str, Any]]:
+        if self.ctx is None:
+            return []
+        soft: list[dict[str, Any]] = []
+        if item.before_plan is not None:
+            try:
+                soft = check_request_changes(item.before_plan, self.ctx.proposal.plan, item.touched_ids)
+            except Exception as error:  # noqa: BLE001 - control must never block or crash the batch
+                LOGGER.warning("assistant: control check of request %s failed (%s)", item.number, type(error).__name__)
+        return [*soft, *self._qa_check(item)]
 
     def _report(self, item: BatchItem, arguments: dict[str, Any]) -> Any:
         from samcloud.assistant.tools import ToolResult
@@ -413,18 +656,32 @@ class RequestBatch:
         if error:
             return ToolResult(json.dumps({"error": error}), [], True, "assistant.edit.bad_params")
         if status == "done":
-            findings = self._check_item(item)
-            if findings and not item.checked_once:
+            all_findings = self._check_item(item)
+            soft = [row for row in all_findings if not row.get("blocking")]
+            blocking = [row for row in all_findings if row.get("blocking")]
+            send_soft = bool(soft and not item.checked_once)
+            send_blocking = bool(blocking and item.qa_attempts < MAX_QA_ATTEMPTS)
+            if send_soft:
                 item.checked_once = True
-                item.findings = findings
-                detail = "; ".join(row["prompt"] for row in findings)
+            item.findings = soft
+            if send_blocking or send_soft:
+                parts: list[str] = []
+                if send_blocking:
+                    item.qa_attempts += 1
+                    detail = "; ".join(_format_qa_finding(row) for row in blocking)
+                    parts.append(
+                        f"QA: {detail} — This would discard the request. "
+                        "Correct it (for example shorten the wall by the overlap) and report again."
+                    )
+                if send_soft:
+                    detail = "; ".join(row["prompt"] for row in soft)
+                    parts.append(f"check: {detail} — fix it or say why it is right")
                 return ToolResult(
-                    json.dumps({"error": f"check: {detail} — fix it or say why it is right"}, ensure_ascii=False),
+                    json.dumps({"error": "\n".join(parts)}, ensure_ascii=False),
                     [],
                     True,
                     "assistant.queue.check_failed",
                 )
-            item.findings = findings
         item.report, item.reason = status, reason
         if self.on_report is not None:
             self.on_report(item.number, status)
@@ -435,11 +692,15 @@ class RequestBatch:
         """Set the outcome of every request from the edits and reports so far; returns the corrections to ask the model
         for (failed or unanswered requests), None when nothing is open.  ``only_reported``: the turn broke off, only
         requests the model finished itself count, the others stay ``open``."""
-        self.unsettled = False
+        if not self.unsettled and self._settled_only_reported == only_reported:
+            return self._settled_feedback
         for item in self.items.values():
             item.outcome, item.message, item.proposal, item.builds_on, item.reported = "open", "", None, set(), False
             item.position = 0
         if self.ctx is None:  # the turn ended before its first model call
+            self.unsettled = False
+            self._settled_only_reported = only_reported
+            self._settled_feedback = None
             return None
         groups: dict[int, list[Any]] = {}
         for number, op in zip(self.owners, self.ctx.proposal.ops):
@@ -467,26 +728,33 @@ class RequestBatch:
             if findings is None:
                 running = item.proposal.plan
                 touched.update({element: number for element in item.proposal.changed_ids()})
-                if not item.reported:
+                if not item.reported and item.qa_attempts == 0:
                     unreported.append(number)
             else:
                 feedback.append(f"Request {number}: {findings}")
         if only_reported or (not feedback and not unreported):
-            return None
-        if not feedback:
+            result: str | None = None
+        elif not feedback:
             nums = ", ".join(str(number) for number in unreported)
-            return (
+            result = (
                 f"Report request(s) {nums} with {RESULT_TOOL} (status=\"done\" if finished, or not_done/question), "
                 "then end your answer."
             )
-        extra = (
-            f"\nAlso report request(s) {', '.join(str(number) for number in unreported)} with {RESULT_TOOL}."
-            if unreported
-            else ""
-        )
-        return ("These requests are not finished:\n" + "\n".join(feedback) + "\nThe other requests are kept, do not repeat "
+        else:
+            extra = (
+                f"\nAlso report request(s) {', '.join(str(number) for number in unreported)} with {RESULT_TOOL}."
+                if unreported
+                else ""
+            )
+            result = (
+                "These requests are not finished:\n" + "\n".join(feedback) + "\nThe other requests are kept, do not repeat "
                 f"them. Correct each listed request (edit tools with its {REQUEST_PARAM} number) or report it with "
-                f"{RESULT_TOOL} as not_done or question, then end your answer.{extra}")
+                f"{RESULT_TOOL} as not_done or question, then end your answer.{extra}"
+            )
+        self.unsettled = False
+        self._settled_only_reported = only_reported
+        self._settled_feedback = result
+        return result
 
     @staticmethod
     def _without_change(item: BatchItem) -> None:
@@ -499,17 +767,22 @@ class RequestBatch:
         else:
             item.outcome, item.message = "failed", t("assistant.queue.not_answered")
 
-    def _separate(self, item: BatchItem, ops: list[Any], running: Any, made: dict[str, tuple[int, str | None]],
-                  touched: dict[str, int]) -> str | None:
-        """Replay the edits of one request on ``running`` with their own QA; the findings when it does not stand."""
-        from samcloud.assistant.agent import _domain_qa
-        from samcloud.assistant.prompts import format_findings
-
+    def _replay_ops(
+        self,
+        item: BatchItem,
+        ops: list[Any],
+        running: Any,
+        made: dict[str, tuple[int, str | None]],
+        touched: dict[str, int],
+    ) -> tuple[Any, dict[str, tuple[int, str | None]], set[int], dict[str, dict[str, Any]], list[str], str]:
+        """Replay ``ops`` onto a fresh proposal on ``running`` without mutating ``made`` or ``item``."""
         trial = self.domain.new_proposal(running)
         cloud = getattr(self.ctx, "cloud", None)  # stored ops carry their measured values: nothing is loaded for this
         references: dict[str, dict[str, Any]] = {}
-        problem = ""
+        builds_on: set[int] = set()
+        local_made = dict(made)
         created: list[str] = []
+        problem = ""
         for op in ops:
             op = op.copy()
             before = [str(new) for new in op.params.pop("_created_ids", None) or []]
@@ -517,16 +790,16 @@ class RequestBatch:
             if problem:
                 continue
             named = mentioned_ids(op.params) | ({op.target} if op.target else set())
-            missing = sorted({made[name][0] for name in named if name in made and made[name][1] is None})
+            missing = sorted({local_made[name][0] for name in named if name in local_made and local_made[name][1] is None})
             if missing:
                 problem = t("assistant.queue.builds_on_failed", number=missing[0])
                 continue
-            item.builds_on |= {made[name][0] for name in named if name in made and made[name][0] != item.number}
-            ids = {old: new for old, (_number, new) in made.items() if new is not None}
+            builds_on |= {local_made[name][0] for name in named if name in local_made and local_made[name][0] != item.number}
+            ids = {old: new for old, (_number, new) in local_made.items() if new is not None}
             op.target, op.params = ids.get(op.target, op.target), map_ids(op.params, ids)
             for name in mentioned_ids(op.params) | ({op.target} if op.target else set()):
                 if name in touched:
-                    item.builds_on.add(touched[name])
+                    builds_on.add(touched[name])
                 if name not in trial.created and name not in references:
                     signature = signature_of(self.domain, running, name)
                     if signature is not None:
@@ -537,25 +810,72 @@ class RequestBatch:
                 LOGGER.info("assistant: request %s does not apply alone (%s)", item.number, type(error).__name__)
                 problem = str(error)[:REASON_CHARS]
                 continue
-            made.update({old: (item.number, change.element_id)
-                         for old, change in zip(before, [c for c in changes if c.change == "added"])})
+            local_made.update({old: (item.number, change.element_id)
+                               for old, change in zip(before, [c for c in changes if c.change == "added"])})
         if not problem and all(entry["change"] in ("modified", "moved") and entry.get("before") == entry.get("after")
                                for entry in trial.summary()):  # nothing, or set to what it already was
             problem = t("assistant.agent.no_change")
-        if not problem:
-            try:
-                check = _domain_qa(self.domain, trial, running, self.work_dir)
-                problem = "" if check.ok else format_findings(check.new_findings) or "QA"
-            except Exception as error:  # noqa: BLE001 - unchecked is not passed, but the other requests go on
-                LOGGER.warning("assistant: QA of request %s failed (%s)", item.number, type(error).__name__)
-                problem = t("assistant.agent.unexpected", detail=type(error).__name__)
+        return trial, local_made, builds_on, references, created, problem
+
+    def _separate(self, item: BatchItem, ops: list[Any], running: Any, made: dict[str, tuple[int, str | None]],
+                  touched: dict[str, int]) -> str | None:
+        """Replay the edits of one request on ``running`` with their own QA; tries dropping trailing ops when QA fails."""
+        from samcloud.assistant.agent import _domain_qa
+
+        trial, next_made, builds_on, references, created, problem = self._replay_ops(item, ops, running, made, touched)
         if problem:
             item.outcome, item.message, item.builds_on = "failed", problem, set()
             made.update({new: (item.number, None) for new in created})
             return problem
+        try:
+            check = _domain_qa(self.domain, trial, running, self.work_dir)
+        except Exception as error:  # noqa: BLE001 - unchecked is not passed, but the other requests go on
+            LOGGER.warning("assistant: QA of request %s failed (%s)", item.number, type(error).__name__)
+            problem = t("assistant.agent.unexpected", detail=type(error).__name__)
+            item.outcome, item.message, item.builds_on = "failed", problem, set()
+            made.update({new: (item.number, None) for new in created})
+            return problem
+
+        partial_note = ""
+        if check.ok:
+            made.update(next_made)
+        else:
+            raw_findings = list(check.new_findings or [])
+            LOGGER.info("assistant: QA failed for request %s: %s", item.number, format_findings(raw_findings))
+            qa_plain = qa_findings_message(raw_findings)
+            qa_prompt = "; ".join(_format_qa_finding(row) for row in raw_findings) or qa_plain
+            salvaged = False
+            if len(ops) > 1:
+                min_len = max(1, len(ops) - MAX_PREFIX_ATTEMPTS)
+                for prefix_len in range(len(ops) - 1, min_len - 1, -1):
+                    p_trial, p_made, p_builds_on, p_refs, p_created, p_problem = self._replay_ops(
+                        item, ops[:prefix_len], running, made, touched
+                    )
+                    if p_problem:
+                        continue
+                    try:
+                        p_check = _domain_qa(self.domain, p_trial, running, self.work_dir)
+                    except Exception:  # noqa: BLE001 - prefix failed QA, try a shorter one
+                        continue
+                    if p_check.ok:
+                        made.update(p_made)
+                        for new in created:
+                            if new not in p_created:
+                                made[new] = (item.number, None)
+                        trial, builds_on, references = p_trial, p_builds_on, p_refs
+                        partial_note = t("assistant.queue.partial_proposal", reason=qa_plain)
+                        salvaged = True
+                        break
+            if not salvaged:
+                item.outcome, item.message, item.builds_on = "failed", qa_plain, set()
+                made.update({new: (item.number, None) for new in created})
+                return qa_prompt
+
         for name, signature in references.items():  # also the elements an op only names (a host wall)
             trial.signatures.setdefault(name, signature)
         item.outcome, item.proposal, item.reported = "proposed", trial, item.report == "done"
+        item.message = partial_note
+        item.builds_on = builds_on
         try:
             item.findings = check_request_changes(
                 running,
@@ -570,4 +890,4 @@ class RequestBatch:
 
 
 __all__ = ["REQUEST_PARAM", "RESULT_TOOL", "RULES", "BatchItem", "RequestBatch", "check_request_changes",
-           "findings_message", "mentioned_ids", "request_text", "signature_of"]
+           "findings_message", "mentioned_ids", "qa_findings_message", "request_text", "signature_of"]
