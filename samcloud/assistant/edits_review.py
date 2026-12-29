@@ -2,8 +2,6 @@
 """Edit operations of the indoor plan the automatic AI review needs on top of the full-control set.
 
 * ``set_wall_height``: a wall's height (or back to the storey / ceiling height);
-* ``extend_wall``: lengthen / shorten a wall at its start and / or end along its own axis (closing gaps, cutting
-  overshoots); faces and wall bodies follow, hosted openings must stay inside;
 * ``convert_wall_to_furniture``: a "wall" that is really a wardrobe, cabinet, shelf ... becomes a furniture item of that
   kind (footprint = the wall band, height from the point cloud when it is loaded, else the wall height); the wall and the
   openings it hosted are removed.  The furniture kind decides label, IFC class and DXF block like every furniture item;
@@ -29,7 +27,6 @@ import numpy as np
 from shapely.geometry import Polygon
 
 from samcloud.assistant.edits import (
-    MIN_WALL_LENGTH_M,
     Change,
     EditError,
     EditOp,
@@ -49,7 +46,6 @@ from samcloud.assistant.edits import (
     _transform_furniture,
     _update_bodies,
     _wall_axis,
-    opening_overhang_m,
     snapshot,
     wall_band,
 )
@@ -57,12 +53,11 @@ from samcloud.assistant.evidence import FURNITURE_KINDS
 from samcloud.bim.plan_model import PlanFurniture
 
 WALL_HEIGHT_RANGE_M = (0.3, 10.0)
-MAX_WALL_EXTEND_M = 8.0  # also through a span hidden behind furniture (wall_continuation measures it)
 FURNITURE_DIM_RANGE_M = (0.05, 8.0)
 FURNITURE_HEIGHT_RANGE_M = (0.02, 4.0)
 CONVERT_MAX_THICKNESS_M = 1.2  # a converted "wall" deeper than this is no furniture
 CONVERT_TOP_PERCENTILE = 98.0
-REVIEW_OP_NAMES = ("set_wall_height", "extend_wall", "convert_wall_to_furniture", "resize_furniture",
+REVIEW_OP_NAMES = ("set_wall_height", "convert_wall_to_furniture", "resize_furniture",
                    "resize_ceiling_object", "merge_walls", "split_wall")
 MERGE_MAX_ANGLE_DEG = 3.0
 MERGE_MAX_OFFSET_M = 0.05
@@ -97,54 +92,6 @@ def _op_set_wall_height(ctx: _Context, op: EditOp) -> list[Change]:
         note = f"height {height:.2f} m"
     after = snapshot(ctx.plan, "wall", wall)
     return [Change(wall.id, "wall", "modified", before, after, note)]
-
-
-def _op_extend_wall(ctx: _Context, op: EditOp) -> list[Change]:
-    plan, upm = ctx.plan, ctx.upm
-    wall = _require(plan, op.target, "wall")
-    start = _number(op.params, "start_m") or 0.0
-    end = _number(op.params, "end_m") or 0.0
-    if abs(start) < 1e-4 and abs(end) < 1e-4:
-        raise EditError("extend_wall needs start_m and / or end_m (metres, + longer, - shorter).",
-                        key="assistant.edit.bad_params", params={"param": "start_m"})
-    from samcloud.assistant.review_tools_rooms import CONTINUATION_MAX_REACH_M, measure_continuation
-
-    for name, value in (("start", start), ("end", end)):
-        _in_range(name, value, -MAX_WALL_EXTEND_M, CONTINUATION_MAX_REACH_M)
-        if value <= MAX_WALL_EXTEND_M:
-            continue
-        proof = [wall.centreline, upm, float(wall.thickness_m), value]
-        key = f"_measured_{name}"
-        if ctx.cloud is None and op.params.get(key) == proof:
-            continue  # History replay on the same wall. New edits cannot supply internal parameters.
-        if ctx.cloud is None:
-            raise EditError("Long extensions need classified wall points.", key="assistant.edit.cloud_required")
-        evidence = measure_continuation(plan, wall, ctx.cloud, value)[name]
-        obstacle = evidence.get("next_wall", {}).get("gap_m", value)
-        if min(evidence["continues_m"], evidence["continues_above_furniture_m"], obstacle) + 0.005 < value:
-            raise EditError("Wall points must continue above furniture up to the proposed end without crossing a wall.",
-                            key="assistant.edit.no_evidence", params={"kind": "wall"})
-        ctx.resolved[key] = proof
-    side = _face_a_side(wall)
-    p0, p1, u, length = _wall_axis(wall)
-    if length / upm + start + end < MIN_WALL_LENGTH_M:
-        raise EditError(f"The edit would shrink wall {wall.id} below {MIN_WALL_LENGTH_M} m.",
-                        key="assistant.edit.wall_too_short", params={"id": wall.id})
-    overhang_before = {o.id: opening_overhang_m(plan, o) or 0.0 for o in plan.openings if o.host_wall_id == wall.id}
-    before = snapshot(plan, "wall", wall)
-    old_band = wall_band(wall, upm)
-    points = np.asarray(wall.centreline, dtype=float)
-    points[0] = p0 - u * start * upm
-    points[-1] = p1 + u * end * upm
-    wall.centreline = [[float(x), float(y)] for x, y in points]
-    _rebuild_faces(wall, upm, side)
-    for opening in plan.openings:
-        if opening.host_wall_id == wall.id:
-            _check_in_host(plan, opening, overhang_before.get(opening.id, 0.0))
-    _update_bodies(ctx, old_band, wall_band(wall, upm), wall.id)
-    ctx.notes.append(f"wall {wall.id}: start {start:+.2f} m, end {end:+.2f} m")
-    return [Change(wall.id, "wall", "modified", before, snapshot(plan, "wall", wall),
-                   f"extended start {start:+.2f} m, end {end:+.2f} m")]
 
 
 def _converted_item(ctx: _Context, wall: Any, kind_key: str) -> PlanFurniture:
@@ -456,11 +403,6 @@ REVIEW_OPS: dict[str, OpSpec] = {
         "height_m": {"type": "number", "description": "New wall height above the floor (metres)."},
         "to_ceiling": {"type": "boolean", "description": "True = the wall reaches the ceiling (storey height)."},
     }, ["target"]), "Set a wall's height (or let it reach the ceiling).", "wall"),
-    "extend_wall": OpSpec(_op_extend_wall, _schema({
-        "target": _TARGET,
-        "start_m": {"type": "number", "description": "Metres added at the start (negative = shorter)."},
-        "end_m": {"type": "number", "description": "Metres added at the end (negative = shorter)."},
-    }, ["target"]), "Lengthen or shorten a wall along its own axis (close a gap, cut an overshoot).", "wall"),
     "convert_wall_to_furniture": OpSpec(_op_convert_wall_to_furniture, _schema({
         "target": _TARGET, "kind": _KIND,
     }, ["target", "kind"]), "Turn a 'wall' that is really a wardrobe / cabinet / shelf ... into a furniture item.", "wall"),
@@ -490,8 +432,6 @@ REVIEW_OPS: dict[str, OpSpec] = {
 
 REVIEW_NOTES: dict[str, str] = {
     "set_wall_height": "Use to_ceiling=true for walls that reach the ceiling in the point cloud.",
-    "extend_wall": "start / end follow the wall's centreline direction (see element_details). Hosted openings must stay "
-                   "inside the wall. Beyond 8 m (up to 16 m), wall_continuation must confirm the full span above furniture.",
     "convert_wall_to_furniture": "Only when the points show furniture (e.g. a front with doors, a top below the ceiling, "
                                  "SAM classes furniture / cabinet) instead of a wall. The wall's openings are removed.",
     "resize_furniture": "Measure first (points_in_box / element_fit); keep the item where the points are.",

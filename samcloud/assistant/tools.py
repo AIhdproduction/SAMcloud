@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from samcloud.assistant.domains.base import TIER_ELEMENTS, ToolDef, normalize_tier
-from samcloud.assistant.edits import EditError, EditOp, Proposal, op_schemas
+from samcloud.assistant.edits import MAX_WALL_EXTEND_M, EditError, EditOp, Proposal, _number, op_schemas
 from samcloud.assistant.pointcloud import CloudUnavailable
 from samcloud.assistant.providers.base import ToolCall, ToolSpec
 from samcloud.bim.plan_model import BuildingPlan
@@ -52,7 +52,6 @@ NO_EVIDENCE_KEY = "assistant.edit.no_evidence"
 REASON_REQUIRED_KEY = "assistant.review.reason_required"
 REASON_MIN_CHARS = 5
 CLOUD_EDIT_OPS = (
-    "extend_wall",
     "add_furniture",
     "add_room",
     "set_room_heights",
@@ -251,10 +250,14 @@ _READ_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
 
 # extra usage notes appended to the edit tool descriptions of package B (units, sign conventions, defaults)
 _EDIT_NOTES: dict[str, str] = {
+    "extend_wall": "Use element_details to identify the start (p0) and end (p1). Positive metres extend that end. "
+    "For a requested cut to a door or junction, use the distance along the wall to the crossing axis. "
+    "Keep hosted openings inside. Extensions beyond 8 m require continuous wall points above furniture.",
     "move_wall": "Units: metres. offset_m > 0 moves the wall towards its face_a side (element_details tells which side "
     "that is), offset_m < 0 towards face_b; or give dx_m / dy_m in plan axes instead. chain (default true) also "
     "moves the collinear pieces of the same straight wall. Hosted openings, joining walls and room edges are "
-    "recomputed by SAMcloud.",
+    "recomputed by SAMcloud. Understand what the finished plan should look like: when another wall already runs there, "
+    "prefer delete_wall, merge_walls or extend_wall (shorter) over shifting, and check the result before reporting.",
     "set_wall_thickness": "Units: metres (0.03-1.0). anchor: centre (default), face_a or face_b stays in place. chain "
     "(default true) changes the collinear pieces too. Rooms and joins follow automatically.",
     "delete_wall": "Deletes the wall and the openings it hosts. Needs the user's confirmation before it is accepted.",
@@ -588,6 +591,9 @@ def recovery_hint(result: ToolResult, tool: Any) -> None:
         hint = hints[name]
     elif result.error_key in {"assistant.edit.opening_outside_wall", "assistant.edit.blocks_opening"}:
         hint = "Read the host wall and opening with element_details. Keep the whole opening clear and inside its host."
+    elif result.error_key == "assistant.edit.wall_overlap":
+        hint = ("Walls must not overlap beyond a corner or T junction: use delete_wall, merge_walls, "
+                "extend_wall with negative start_m/end_m to shorten, or move_wall with another distance.")
     elif result.error_key == "assistant.edit.not_found":
         hint = "Refresh list_elements after edits and use a current id of the requested kind."
     else:
@@ -781,9 +787,12 @@ def _edit(ctx: ToolContext, call: ToolCall, arguments: dict[str, Any]) -> ToolRe
             {"kind": arguments.get("kind")},
             "Do not retry. Ask the user whether to place it anyway without evidence.",
         )
-    if call.name in CLOUD_EDIT_OPS:
+    if call.name in CLOUD_EDIT_OPS or (call.name == "extend_wall" and any(
+        (_number(arguments, key) or 0) > MAX_WALL_EXTEND_M for key in ("start_m", "end_m")
+    )):
         cloud = ctx.cloud_or_none()
     op = EditOp.from_tool_call(call.name, arguments)
+    notes_before = len(ctx.proposal.notes)
     changes = ctx.proposal.apply(op, cloud=cloud)
     applied = {change.element_id for change in changes}
     entries = [
@@ -801,6 +810,9 @@ def _edit(ctx: ToolContext, call: ToolCall, arguments: dict[str, Any]) -> ToolRe
     notes = ctx.proposal.notes[-5:]
     if notes:
         payload["notes"] = notes
+    warnings = [note for note in ctx.proposal.notes[notes_before:] if str(note).startswith("warning: ")]
+    if warnings:
+        payload["warnings"] = warnings
     return ToolResult(to_json(payload))
 
 

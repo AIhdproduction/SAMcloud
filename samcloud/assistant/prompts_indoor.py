@@ -16,7 +16,7 @@ PRINCIPLES = {
     "en": """INDOOR MODEL (one storey). What "good" looks like, as examples of the judgement you need:
 - Straight, flush, closed, floor to ceiling. Walls lie on the real wall surface (not on a furniture front), are straight,
   join without gaps and go from the floor to the ceiling unless the scan clearly shows a low wall. Room outlines are
-  closed.
+  closed. Never wall in wall: prefer delete, merge or shorten.
 - A floor everywhere and a ceiling everywhere. Every room becomes a floor slab, a ceiling and an IfcSpace, flush with its
   walls. An enclosed area without a room has neither: add the room. A room whose ceiling height is wrong gets the
   measured one.
@@ -46,13 +46,12 @@ PRINCIPLES = {
 - Typical sizes: interior wall 0.07-0.30 m thick, exterior wall 0.25-0.60 m; door 0.6-1.2 m wide, head 2.0-2.3 m; window
   sill 0.0-1.2 m; wardrobe 0.5-0.7 m deep and 1.8-2.6 m high, built-in wardrobe up to the ceiling; shelf 0.25-0.45 m
   deep; table / desk 0.70-0.78 m high; kitchen base 0.6 m deep and 0.9 m high; wall cabinet 0.3-0.4 m deep at 1.4-2.2 m.""",
-    "de": """INNENMODELL (ein Geschoss). So sieht "gut" aus, als Beispiele für das Urteil, das du brauchst:
+    "de": """INNENMODELL (ein Geschoss). So sieht "gut" aus (Beispiele für dein Urteil):
 - Gerade, bündig, geschlossen, vom Boden bis zur Decke. Wände liegen auf der echten Wandfläche (nicht auf einer
   Möbelfront), sind gerade, schliessen ohne Lücken an und reichen vom Boden bis zur Decke, ausser der Scan zeigt klar
-  eine niedrige Wand. Raumumrisse sind geschlossen.
-- Überall ein Boden und überall eine Decke. Jeder Raum wird zu Bodenplatte, Decke und IfcSpace, bündig mit seinen
-  Wänden. Eine umschlossene Fläche ohne Raum hat beides nicht: füge den Raum hinzu. Stimmt die Deckenhöhe eines Raums
-  nicht, bekommt er die gemessene.
+  eine niedrige Wand. Raumumrisse sind geschlossen. Nie Wand in Wand: lieber löschen, verbinden oder kürzen.
+- Überall Boden und Decke. Jeder Raum wird zu Bodenplatte, Decke und IfcSpace, bündig mit seinen Wänden. Umschlossene
+  Fläche ohne Raum: füge ihn hinzu. Stimmt die Deckenhöhe eines Raums nicht, bekommt er die gemessene.
 - Denke wie ein Baufachmann. Beispiele: Ein Schrank steht an einer Wand und auf einer Seite siehst du die Wand -> die
   Wand geht hinter dem Schrank weiter (wall_continuation / wall_behind zeigen die Punkte darüber); eine Küchenfront oder
   ein Gerät verdeckt die Wand dahinter -> die Wand ist trotzdem da, ergänze sie; eine "Wand", die nur 0.6 m tiefe Fronten
@@ -66,15 +65,15 @@ PRINCIPLES = {
   nicht bis zum Boden), Grundriss und die richtige Art (Tisch, Regal, Schrank, Gerät ...). Passt keine Art der Liste
   (Sportgerät, Kartonstapel), bleibt es das allgemeine Objekt: eine falsche Art ist schlechter als eine allgemeine.
   Loses am Boden (Kleider, Taschen) ist kein Möbel: löschen. Gescanntes nie löschen: Art / Form ändern.
-- Schau Fotos an, und zwar mehrere: vor jeder Typ-Entscheidung, vor jedem Löschen, bei jeder fraglichen Wand, Tür,
-  jedem Fenster oder Schrank. Fotos entscheiden, was die Punkte nicht können (Schrankfront oder Wand, geschlossene Tür
-  oder Wand, Spiegel, Glas).
+- Schau mehrere Fotos an: vor jeder Typ-Entscheidung, vor jedem Löschen, bei jeder fraglichen Wand, Tür, jedem
+  Fenster oder Schrank. Fotos entscheiden, was die Punkte nicht können (Schrankfront oder Wand, geschlossene Tür oder
+  Wand, Spiegel, Glas).
 - Eine Tür oder ein Fenster löschen braucht Foto-Evidenz oder sehr starke Punkt-Evidenz (geschlossene, durchgehende
   Wandfläche). Wandpunkte in einer Türöffnung sind oft nur das geschlossene Türblatt.
 - Räume bekommen einen richtigen Namen auf Deutsch UND Englisch aus ihrem Inhalt: Küche (Herd, Spüle, Küchenfronten),
   Bad (Badewanne / Dusche, WC, Lavabo), Gäste-WC (WC + Lavabo, klein), Schlafen (Bett, Schrank), Wohnen (Sofa, TV), Büro
   (Schreibtisch, Monitor), Flur (lang und schmal, viele Türen), Abstellraum, Essen; kombinierte Räume als
-  "Wohnen / Küche" = "Living / Kitchen". Benenne einen Raum um, dessen Name nicht passt oder nichtssagend ist.
+  "Wohnen / Küche" = "Living / Kitchen". Unpassende oder nichtssagende Namen umbenennen.
 - Typische Masse: Innenwand 0.07-0.30 m dick, Aussenwand 0.25-0.60 m; Tür 0.6-1.2 m breit, Sturz 2.0-2.3 m;
   Fensterbrüstung 0.0-1.2 m; Schrank 0.5-0.7 m tief und 1.8-2.6 m hoch, Einbauschrank bis zur Decke; Regal 0.25-0.45 m
   tief; Tisch 0.70-0.78 m hoch; Küchenunterbau 0.6 m tief und 0.9 m hoch; Oberschrank 0.3-0.4 m tief auf 1.4-2.2 m.""",

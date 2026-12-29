@@ -156,6 +156,7 @@
     "geometry": "Die Geometrie von {id} lässt diese Änderung nicht zu.",
     "manual_not_allowed": "Ohne Evidenz in der Punktwolke wird ein Objekt nur nach deiner Bestätigung gesetzt.",
     "overlap": "{id} würde {other} überlappen.",
+    "wall_overlap": "Wand {id} würde Wand {other} um {area_m2} m2 überlappen ({share_pct} %; Winkel {angle_deg} Grad). {suggestion}",
     "blocks_opening": "Die neue Wand {id} würde die Öffnung {opening} versperren.",
     "split_failed": "Die Linie teilt Raum {id} nicht in zwei Teile.",
     "not_adjacent": "Die Räume {id} und {other} berühren sich nicht (zuerst die Wand dazwischen löschen).",

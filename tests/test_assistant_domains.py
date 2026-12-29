@@ -29,13 +29,13 @@ from test_assistant_agent import FakeProvider, call, say, settings_for
 DUMMY_KEY = "sk-test-DUMMY-0000"
 SITE = "site"
 
-# indoor tool list of phase 1 (names, and a hash of names + JSON schemas): must not change through the domain layer
+# indoor element tools (names, and a hash of names + JSON schemas): must not change through the domain layer
 INDOOR_TOOL_NAMES = ["list_elements", "element_details", "points_in_box", "section", "fit_surface", "move_wall",
-                     "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture", "move_furniture",
+                     "extend_wall", "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture", "move_furniture",
                      "rotate_furniture", "delete_furniture", "set_furniture_class", "rename_room"]
 # (2026-11-28: furniture kinds extended by built-in / kitchen units, monitor and TV for the automatic review)
 # (2026-12-26: names in both languages for set_furniture_class, "because" of a removal, stairs in list_elements)
-INDOOR_SCHEMA_SHA256 = "a457c24093e229fd705a4f59d3e6d7ccd08a1be961ccd769022baa62c002887e"
+INDOOR_SCHEMA_SHA256 = "3445b5da0deede9058097a484b609cd1612bd4d463ce0f4263d0a59fcbedc76d"
 # SHA-256 of the phase 1 system prompts (elements tier, proposal wording)
 PROMPT_SHA256 = {"de": "4d4139f41878e6e2df0c6b48c62c9d7291a12e5d5a06f0d2a00e82e7edfe54d3",
                  "en": "f47721d698c9bcddc9b56af97c66abaa39d4595b15413be8d95adbe522c8c2e7"}
@@ -165,7 +165,7 @@ def test_register_domain_replaces_the_outdoor_domain(tmp_path: Path, clean_regis
 
 # ------------------------------------------------------------------------------------------------------- indoor tools
 
-def test_indoor_tool_list_identical_to_phase_one(tmp_path: Path) -> None:
+def test_indoor_tool_schemas_match_across_tiers(tmp_path: Path) -> None:
     domain = IndoorDomain(make_project(tmp_path, with_cloud=False), LEVEL_ID)
     legacy = tool_specs()
     for images in (False, True):
@@ -174,7 +174,7 @@ def test_indoor_tool_list_identical_to_phase_one(tmp_path: Path) -> None:
         assert _schema_hash(specs) == INDOOR_SCHEMA_SHA256
         plain = tool_specs(images_allowed=images)
         assert [(s.name, s.description, s.parameters) for s in specs] == [(s.name, s.description, s.parameters) for s in plain]
-        # full control (package K): the phase 1 tools unchanged first, then the full-tier operations
+        # full control (package K): the element tools unchanged first, then the full-tier operations
         full = tool_specs(domain, TIER_FULL, images_allowed=images)
         assert _schema_hash([spec for spec in full if spec.name in INDOOR_TOOL_NAMES]) == INDOOR_SCHEMA_SHA256
         assert len(full) > len(INDOOR_TOOL_NAMES)

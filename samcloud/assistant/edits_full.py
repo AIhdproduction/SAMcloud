@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
 """Full-control edits of the indoor plan model (tool tier ``"full"``): new walls, room outlines, bulk operations.
 
-These operations extend :data:`samcloud.assistant.edits.OPS` for the full-control tier only (the "elements" tier keeps
-exactly the phase 1 tools).  They run through the same :class:`~samcloud.assistant.edits.Proposal` (all or nothing, the
+These operations extend :data:`samcloud.assistant.edits.OPS` for the full-control tier only.
+They run through the same :class:`~samcloud.assistant.edits.Proposal` (all or nothing, the
 base plan is never mutated), are stored in ``edits.json`` like every other op and replay after a pipeline recompute:
 :func:`samcloud.assistant.edits.op_spec` finds them here.  Dependencies are computed deterministically, never by the AI:
 
@@ -890,7 +890,7 @@ FULL_OPS: dict[str, OpSpec] = {
     }, ["names"]), "Rename several rooms at once.", None),
 }
 
-# the review ops (wall height / length, wall -> furniture, furniture size) belong to the full-control tier too
+# The review ops (wall height, wall conversion, furniture size) belong to the full-control tier too.
 from samcloud.assistant.edits_review import REVIEW_NOTES, REVIEW_OPS  # noqa: E402 - needs the helpers above
 
 FULL_OPS.update(REVIEW_OPS)

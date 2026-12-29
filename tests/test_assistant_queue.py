@@ -561,6 +561,35 @@ def test_the_agentic_provider_works_through_a_packet(service: AssistantService, 
     assert status(service) == {1: "proposed", 2: "proposed", 3: "proposed"}
 
 
+@pytest.mark.parametrize("queued", [False, True])
+def test_shorten_wall_preview_accept_and_undo(service: AssistantService, monkeypatch: pytest.MonkeyPatch, queued: bool) -> None:
+    text = "Shorten the start of this wall by 10 cm."
+    params = {"target": WALL["id"], "start_m": -0.1}
+    response = answer((1, "extend_wall", params), (1, "done", "")) if queued else call("extend_wall", **params)
+    provider = use(monkeypatch, Model([response, say("Done.")]))
+    before = service.model()
+    if queued:
+        uid = add(service, WALL, text)
+        service.queue.send()
+        assert status(service) == {1: "proposed"}
+        preview = service.queue.view().model
+    else:
+        result = service.ask(text, [WALL])
+        assert result.proposal is not None
+        preview = result.proposal.plan
+    assert provider.tools_seen[0].count("extend_wall") == 1
+    assert preview.walls[-1].centreline[0] == pytest.approx([4.0, 0.1])
+    assert preview.openings[0].center == before.openings[0].center
+    assert service.model().walls[-1].centreline == before.walls[-1].centreline
+    edit = service.queue.accept(uid) if queued else service.accept()
+    assert service.model().walls[-1].centreline == preview.walls[-1].centreline
+    if queued:
+        service.queue.undo(uid)
+    else:
+        service.undo(edit)
+    assert service.model().walls[-1].centreline == before.walls[-1].centreline
+
+
 def test_the_single_question_is_unchanged(service: AssistantService, monkeypatch: pytest.MonkeyPatch) -> None:
     three(service)
     provider = use(monkeypatch, Model([call("set_opening", target="O001", width_m=0.8), say("done")]))

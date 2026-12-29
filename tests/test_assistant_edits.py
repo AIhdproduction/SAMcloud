@@ -288,7 +288,7 @@ def test_delete_opening_and_diff() -> None:
 def test_op_schemas_are_json_and_cover_every_op() -> None:
     schemas = op_schemas()
     assert set(schemas) == set(OPS) == {
-        "move_wall", "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture", "move_furniture",
+        "move_wall", "extend_wall", "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture", "move_furniture",
         "rotate_furniture", "delete_furniture", "set_furniture_class", "rename_room",
     }
     json.dumps(schemas)
