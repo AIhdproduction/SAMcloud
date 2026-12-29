@@ -32,7 +32,7 @@ from samcloud.colmap.capture_sources import messages
 from samcloud.report.charts import CHART_FILES, OVERVIEW_HEIGHT_CM
 from samcloud.report.config import load_protocol_config
 from samcloud.report.i18n_text import Translator, fmt_duration, fmt_int, fmt_num
-from samcloud.report.textutil import norm, scrub, short_name, summarize_value
+from samcloud.report.textutil import is_runtime_group_step, norm, scrub, short_name, summarize_value
 
 LOGGER = logging.getLogger(__name__)
 
@@ -717,18 +717,22 @@ def sec_classification(ctx: _Ctx, sec: Any) -> list[Any]:
         rows.append((tr("cls.mean_conf"), ctx.n(_num(histogram.get("mean_conf")), 3), None))
     story: list[Any] = [ctx.kv(rows)]
     classes = [_d(c) for c in _l(data.get("classes"))]
+    before_ref = data.get("counts_stage") == "before_refinement"
     if ctx.class_details and classes:
         table_rows = [[ctx.tr.cls(c.get("name")), ctx.i(_num(c.get("points"))), ctx.n(_num(c.get("share_pct")), 1),
                        ctx.i(_num(c.get("instances"))) if c.get("instances") is not None else "–"] for c in classes[:MAX_TABLE_ROWS]]
-        story += [ctx.h2(tr("cls.classes")), ctx.table([tr("cls.class"), tr("cls.points"), tr("cls.share"), tr("cls.instances")],
-                                                        table_rows, [4, 2.2, 1.6, 2], "lrrr")]
+        story += [ctx.h2(tr("cls.classes_before" if before_ref else "cls.classes")),
+                  ctx.table([tr("cls.class"), tr("cls.points"), tr("cls.share"), tr("cls.instances")],
+                            table_rows, [4, 2.2, 1.6, 2], "lrrr")]
+        if before_ref:
+            story.append(ctx.small(tr("cls.before_note")))
         percentiles = _d(data.get("per_class_percentiles"))
         if percentiles:
             prow = [[ctx.tr.cls(name), ctx.n(_num(_d(v).get("p10")), 2), ctx.n(_num(_d(v).get("p50")), 2), ctx.n(_num(_d(v).get("p90")), 2),
                      ctx.i(_num(_d(v).get("points")))] for name, v in list(percentiles.items())[:MAX_TABLE_ROWS]]
             story += [ctx.h2(tr("cls.percentiles")), ctx.table([tr("cls.class"), tr("cls.p10"), tr("cls.p50"), tr("cls.p90"), tr("cls.points")],
                                                                prow, [4, 1.5, 1.5, 1.5, 2.2], "lrrrr")]
-    story += ctx.titled_chart(tr("cls.chart"), "classes", 150)
+    story += ctx.titled_chart(tr("cls.chart_before" if before_ref else "cls.chart"), "classes", 150)
     story += ctx.titled_chart(tr("cls.hist"), "confidence", 90)
     if histogram and _num(histogram.get("without_own_score")) is not None:
         story.append(ctx.small(tr("cls.hist_note")))
@@ -759,7 +763,14 @@ def sec_refinement(ctx: _Ctx, sec: Any) -> list[Any]:
         name = str(stage.get("stage"))
         removed, added, note = stage.get("removed"), stage.get("added"), ""
         if stage.get("skipped"):
-            note = f"{tr('ref.skipped')}: {tr.reason(stage.get('reason'))}" if stage.get("reason") else tr("ref.skipped")
+            if stage.get("reason") == "switched_off":
+                note = tr("reason.switched_off")
+            else:
+                note = f"{tr('ref.skipped')}: {tr.reason(stage.get('reason'))}" if stage.get("reason") else tr("ref.skipped")
+        elif stage.get("reason") == "done_in_surface_fusion":
+            note = tr("ref.done_in_surface_fusion")
+        elif name == "depth_fill" and stage.get("max_points_reached"):
+            note = tr("ref.max_points_reached")
         elif name == "mirror_detection":
             removed = added = None
             note = tr("ref.mirrors", n=ctx.i(_num(stage.get("detected")))) if _num(stage.get("detected")) is not None else ""
@@ -816,9 +827,22 @@ def sec_runtimes(ctx: _Ctx, sec: Any) -> list[Any]:
     story: list[Any] = []
     steps = [_d(s) for s in _l(data.get("steps"))]
     if steps:
-        rows = [[tr.step(s.get("name", "")), ctx.n(_num(s.get("seconds")), 1), fmt_duration(s.get("seconds"))] for s in steps[:MAX_TABLE_ROWS]]
+        rows = []
+        for s in steps[:MAX_TABLE_ROWS]:
+            name = s.get("name", "")
+            seconds = _num(s.get("seconds"))
+            has_time = (seconds or 0.0) > 0.0
+            if is_runtime_group_step(name):
+                if not has_time:
+                    continue
+                rows.append([tr.step(name), ctx.n(seconds, 1), fmt_duration(seconds)])
+            elif s.get("reused") and not has_time:
+                rows.append([tr.step(name), "–", tr("run.reused_no_time")])
+            else:
+                rows.append([tr.step(name), ctx.n(seconds, 1), fmt_duration(seconds)])
         rows += [[tr.step(name), "–", tr("run.running")] for name in _l(data.get("running"))]
-        story.append(ctx.table([tr("run.step"), tr("run.seconds"), tr("run.duration")], rows, [6, 1.8, 1.8], "lrr"))
+        if rows:
+            story.append(ctx.table([tr("run.step"), tr("run.seconds"), tr("run.duration")], rows, [5.4, 1.6, 2.6], "lrr"))
     story += [Spacer(1, 4), ctx.kv([(tr("run.total"), ctx.value(data, "total_seconds", ctx.duration), None)])]
     hardware = _d(data.get("hardware"))
     if hardware:

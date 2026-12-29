@@ -371,7 +371,111 @@ def _sum_counts(counts: Any) -> int | None:
         return None
 
 
-def refinement_stages(run_metrics: Mapping[str, Any], warnings: Iterable[str] | None = None) -> list[dict[str, Any]]:
+def _fusion_ran_with_visibility(fusion: Mapping[str, Any] | None) -> bool:
+    """True when surface fusion ran and its visibility check did the free-space point cleaning."""
+    if not fusion or fusion.get("error") or fusion.get("enabled") is False or fusion.get("skipped"):
+        return False
+    if all(_num(fusion.get(k)) is None for k in ("original_points", "final_points", "removed_visibility", "removed_visibility_after_planes")):
+        return False
+    f_settings = fusion.get("settings") if isinstance(fusion.get("settings"), Mapping) else {}
+    if "visibility_check" in f_settings:
+        return bool(f_settings["visibility_check"])
+    if "visibility_check" in fusion:
+        return bool(fusion["visibility_check"])
+    return _num(fusion.get("removed_visibility")) is not None or _num(fusion.get("removed_visibility_after_planes")) is not None
+
+
+def plane_fill_disabled_by_config(project_dir: Path | None = None, run_metrics: Mapping[str, Any] | None = None) -> bool:
+    """True when plane_fill was switched off in colmap.yml (or recorded as disabled in run_metrics)."""
+    settings = (run_metrics or {}).get("settings")
+    settings = settings if isinstance(settings, Mapping) else {}
+    plane = settings.get("plane_fill")
+    if isinstance(plane, Mapping):
+        if plane.get("enabled") is False:
+            return True
+        if plane.get("added_points") is not None or plane.get("error") or plane.get("enabled") is True:
+            return False
+    try:
+        from samcloud.colmap.alignment import dense_profile
+        from samcloud.core.configuration import deep_merge, load_global_config, load_yaml
+
+        colmap_cfg: dict[str, Any] = {}
+        if project_dir is not None:
+            overlay_file = Path(project_dir) / "reports" / "config_overlay_colmap.yml"
+            if overlay_file.is_file():
+                colmap_cfg = load_yaml(overlay_file)
+            else:
+                colmap_cfg = load_global_config("colmap.yml")
+                applied_file = Path(project_dir) / "reports" / "config_overlay_applied.json"
+                if applied_file.is_file():
+                    applied = json.loads(applied_file.read_text(encoding="utf-8"))
+                    if isinstance(applied, dict) and isinstance(applied.get("colmap"), dict):
+                        colmap_cfg = deep_merge(colmap_cfg, applied["colmap"])
+        else:
+            colmap_cfg = load_global_config("colmap.yml")
+        capture_type = settings.get("capture_type")
+        if not capture_type and project_dir is not None:
+            proj_file = Path(project_dir) / "project.samcloud.yml"
+            if proj_file.is_file():
+                capture_type = (load_yaml(proj_file).get("acquisition") or {}).get("type")
+        profile = dense_profile(colmap_cfg.get("dense_reconstruction", {}), capture_type)
+        return not bool(profile.get("plane_fill", {}).get("enabled", False))
+    except Exception:  # noqa: BLE001 - conservative fallback when config cannot be read
+        return False
+
+
+def normalize_refinement_stages(
+    stages: list[dict[str, Any]],
+    run_metrics: Mapping[str, Any] | None = None,
+    *,
+    plane_fill_disabled: bool | None = None,
+) -> list[dict[str, Any]]:
+    """Apply visibility-cleaning attribution, depth_fill max-point limit hints, and plane_fill config state."""
+    settings = (run_metrics or {}).get("settings")
+    settings = settings if isinstance(settings, Mapping) else {}
+    cleaning = settings.get("point_cleaning") if isinstance(settings.get("point_cleaning"), Mapping) else None
+    fusion = settings.get("surface_fusion") if isinstance(settings.get("surface_fusion"), Mapping) else None
+    fill = settings.get("depth_fill") if isinstance(settings.get("depth_fill"), Mapping) else None
+    rows = [dict(item) for item in stages if isinstance(item, Mapping)]
+    fusion_row = next((item for item in rows if item.get("stage") == "surface_fusion"), None)
+    fusion_skipped = bool(fusion_row.get("skipped")) if fusion_row is not None else False
+    level_fill_ran = any(item.get("stage") == "level_fill" and not item.get("skipped") for item in rows)
+
+    fill_settings = fill.get("settings") if fill and isinstance(fill.get("settings"), Mapping) else {}
+    max_points = _num(fill_settings.get("max_points") if "max_points" in fill_settings else (fill.get("max_points") if fill else None))
+
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        name = item.get("stage")
+        if (name == "point_cleaning" and cleaning is None and item.get("skipped")
+                and item.get("reason") in (None, "not run") and not fusion_skipped
+                and _fusion_ran_with_visibility(fusion)):
+            vis_counts = [_num(fusion.get(k)) for k in ("removed_visibility", "removed_visibility_after_planes")
+                          if _num(fusion.get(k)) is not None]
+            item["removed"] = sum(vis_counts) if vis_counts else None
+            item["skipped"] = False
+            item["reason"] = "done_in_surface_fusion"
+        elif name == "depth_fill" and not item.get("skipped"):
+            added = _num(item.get("added"))
+            reached = (added is not None and max_points is not None and added == max_points) or (
+                max_points is None and bool(fill and fill.get("limited_to_max_points")))
+            if reached:
+                item["max_points_reached"] = True
+        elif name == "plane_fill" and item.get("skipped") and item.get("reason") in (None, "not run", "disabled", "switched_off"):
+            if plane_fill_disabled:
+                if level_fill_ran:
+                    continue
+                item["reason"] = "switched_off"
+        out.append(item)
+    return out
+
+
+def refinement_stages(
+    run_metrics: Mapping[str, Any],
+    warnings: Iterable[str] | None = None,
+    *,
+    plane_fill_disabled: bool | None = None,
+) -> list[dict[str, Any]]:
     """Unified step-6 table in pipeline order.
 
     Each row: ``stage, before, after, removed, added, skipped, reason, seconds``. Values that the run did not
@@ -476,7 +580,7 @@ def refinement_stages(run_metrics: Mapping[str, Any], warnings: Iterable[str] | 
             text = marker.get(item["stage"])
             if text and text in str(line) and not item["skipped"]:
                 item.update(skipped=True, reason=str(line).split(":", 2)[-1].strip() or "skipped (warning)")
-    return rows
+    return normalize_refinement_stages(rows, run_metrics, plane_fill_disabled=plane_fill_disabled)
 
 
 # ------------------------------------------------------------------------------------ environment

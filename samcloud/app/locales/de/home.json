@@ -133,6 +133,7 @@
     "open_dxf": "DXF/IFC öffnen",
     "total": "Total",
     "not_created": "noch nicht erstellt",
+    "reused_no_time": "übernommen, Zeit nicht erfasst",
     "total_time": "Rechenzeit gesamt: {time}",
     "storage": "Speicher: {size} GB"
   },

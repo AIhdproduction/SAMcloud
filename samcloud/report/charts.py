@@ -437,7 +437,7 @@ def refinement_chart(refinement: dict[str, Any], out_dir: Path, tr: Translator) 
         if "." in name or stage.get("skipped"):
             continue  # sub-removals are part of their parent stage
         removed, added = _f(stage.get("removed")), _f(stage.get("added"))
-        if name == "mirror_detection":
+        if name == "mirror_detection" or stage.get("reason") == "done_in_surface_fusion":
             removed = None  # counted once, inside surface fusion
         if name == "depth_evidence":
             added = None  # evidence points are not part of the cloud

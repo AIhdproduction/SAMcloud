@@ -213,3 +213,37 @@ def test_software_and_hardware_info_have_documented_keys() -> None:
     assert hardware["cpu_count"] and hardware["os"]
     json.dumps(software)
     json.dumps(hardware)
+
+
+def test_refinement_stages_visibility_cleaning_plane_fill_and_max_points() -> None:
+    run_metrics = {
+        "settings": {
+            "depth_fill": {"enabled": True, "original_points": 5_000_000, "added_points": 20_000_000,
+                           "settings": {"max_points": 20_000_000}},
+            "surface_fusion": {"enabled": True, "original_points": 25_000_000, "final_points": 22_000_000,
+                               "settings": {"visibility_check": True},
+                               "removed_visibility": 1_350_000, "removed_visibility_after_planes": 550_000},
+            "level_fill": {"mode": "apply", "points": 22_000_000, "added_points": 100_000, "final_points": 22_100_000},
+        },
+    }
+    stages = metrics.refinement_stages(run_metrics, plane_fill_disabled=True)
+    by_name = {row["stage"]: row for row in stages}
+    cleaning = by_name["point_cleaning"]
+    assert cleaning["skipped"] is False
+    assert cleaning["reason"] == "done_in_surface_fusion"
+    assert cleaning["removed"] == 1_900_000
+    assert by_name["depth_fill"]["max_points_reached"] is True
+    assert "plane_fill" not in by_name  # disabled by config and replaced by level_fill
+
+    # Without level_fill, disabled plane_fill reports switched_off rather than not run.
+    no_level = {"settings": {"surface_fusion": {"enabled": True, "original_points": 100, "final_points": 90,
+                                                "settings": {"visibility_check": False}}}}
+    by_no_level = {row["stage"]: row for row in metrics.refinement_stages(no_level, plane_fill_disabled=True)}
+    assert by_no_level["plane_fill"]["skipped"] is True and by_no_level["plane_fill"]["reason"] == "switched_off"
+    # Visibility check was off, so point_cleaning was genuinely not run.
+    assert by_no_level["point_cleaning"]["skipped"] is True and by_no_level["point_cleaning"]["reason"] == "not run"
+    # Below max_points does not trigger the upper-limit hint.
+    under_limit = {"settings": {"depth_fill": {"enabled": True, "original_points": 100, "added_points": 50,
+                                               "settings": {"max_points": 20_000_000}}}}
+    by_under = {row["stage"]: row for row in metrics.refinement_stages(under_limit)}
+    assert not by_under["depth_fill"].get("max_points_reached")

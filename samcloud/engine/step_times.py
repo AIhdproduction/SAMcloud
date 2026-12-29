@@ -97,6 +97,7 @@ class StepTimes:
         self.stages: dict[str, dict[str, Any]] = data.get("stages") or {}
         self.new: dict[str, dict[str, Any]] = data.get("new") or {}  # of an alignment that is not valid yet
         self.open: dict[str, float] = data.get("open") or {}  # finished parts of steps that did not end
+        self.dxf_steps: dict[str, dict[str, float]] = data.get("dxf_steps") or {}
         self.aligning = False
         self._running: dict[str, Any] | None = None
         self._timed, self._aligned = 0.0, False
@@ -124,8 +125,13 @@ class StepTimes:
         elif stage not in ELSEWHERE | NOT_IN_TOTAL:
             seconds += self.open.pop(stage, 0.0)
             stages = self.new if self.aligning else self.stages
-            if (entry := stages.get(stage)) and entry.get("run") == self.run:
+            entry = stages.get(stage)
+            if entry and entry.get("run") == self.run:
                 seconds += entry["seconds"]
+            elif entry and seconds <= 0 and _number(entry.get("seconds")) > 0:
+                self._running = None
+                self._store()
+                return
             stages[stage] = {"seconds": round(seconds, 1), "run": self.run, "evidence": evidence or "measured by the run"}
         self._store()
 
@@ -192,10 +198,18 @@ class StepTimes:
     def seconds(self, stage: str) -> float:
         return _number((self.new.get(stage) or self.stages.get(stage) or {}).get("seconds"))
 
+    @classmethod
+    def load(cls, project: Path, run: str = "") -> StepTimes:
+        """Load the project's step-time record for a new run."""
+        return load(project, run)
+
     # ---- file ----
 
     def data(self) -> dict[str, Any]:
-        return {"schema": SCHEMA, "stages": self.stages, "new": self.new, "open": self.open, "running": self._running}
+        payload: dict[str, Any] = {"schema": SCHEMA, "stages": self.stages, "new": self.new, "open": self.open, "running": self._running}
+        if self.dxf_steps:
+            payload["dxf_steps"] = self.dxf_steps
+        return payload
 
     def _store(self) -> None:
         if not self.save:
@@ -336,6 +350,77 @@ def summary(project: Path | str | None) -> dict[str, Any] | None:
     groups = {name: seconds for name, seconds in values.items() if seconds >= 1.0}
     return {"total_seconds": sum(groups.values()), "groups": groups, "running": [name for name in order if name in running],
             "stages": {name: stages[name] for name in groups}, "runs": len({entry.get("run") for entry in data["stages"].values()})}
+
+
+def _dxf_level_key(metrics: dict[str, Any]) -> str:
+    if metrics.get("levels"):
+        return "__combined__"
+    level = metrics.get("level")
+    return "__site__" if level is None else str(level)
+
+
+def merge_dxf_metrics(project: Path | str, metrics: dict[str, Any], prev_metrics: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Keep the last real duration of reused DXF/IFC steps and store per-level real times in step_times.json."""
+    merged = dict(metrics)
+    step_seconds = dict(merged.get("step_seconds") or {})
+    if not step_seconds and not (prev_metrics or {}).get("level_step_seconds"):
+        return merged
+    project_path = Path(project)
+    times_path = project_path / "reports" / FILE
+    times_data = _read(times_path)
+    stored_dxf = times_data.get("dxf_steps") if isinstance(times_data.get("dxf_steps"), dict) else {}
+    dxf_steps: dict[str, dict[str, float]] = {
+        str(lvl): {str(k): _number(v) for k, v in vals.items() if _number(v) > 0}
+        for lvl, vals in stored_dxf.items()
+        if isinstance(vals, dict)
+    }
+    prev_levels = (prev_metrics or {}).get("level_step_seconds")
+    if isinstance(prev_levels, dict):
+        for lvl, vals in prev_levels.items():
+            if isinstance(vals, dict):
+                bucket = dxf_steps.setdefault(str(lvl), {})
+                for k, v in vals.items():
+                    if (secs := _number(v)) > 0 and str(k) not in bucket:
+                        bucket[str(k)] = secs
+    if merged.get("levels"):
+        if dxf_steps:
+            merged["level_step_seconds"] = {lvl: vals for lvl, vals in dxf_steps.items() if vals}
+        return merged
+    level_key = _dxf_level_key(merged)
+    prev_for_level = dict(dxf_steps.get(level_key, {}))
+    if prev_metrics and prev_metrics.get("level") == merged.get("level") and not prev_metrics.get("levels"):
+        for k, v in (prev_metrics.get("step_seconds") or {}).items():
+            if (secs := _number(v)) > 0:
+                prev_for_level[str(k)] = secs
+    reused = {str(name) for name in (merged.get("reused_steps") or ())}
+    fresh_sum = 0.0
+    level_bucket = dxf_steps.setdefault(level_key, {})
+    for name, value in list(step_seconds.items()):
+        secs = _number(value)
+        if secs > 0:
+            fresh_sum += secs
+            level_bucket[str(name)] = round(secs, 3)
+        elif (str(name) in reused or str(name) in prev_for_level) and (kept := _number(prev_for_level.get(str(name)))) > 0:
+            step_seconds[name] = round(kept, 3)
+    merged["step_seconds"] = step_seconds
+    kept_sum = sum(_number(v) for v in step_seconds.values())
+    wall = _number(merged.get("total_seconds"))
+    if reused or kept_sum > wall:
+        effective = round(kept_sum + max(0.0, wall - fresh_sum), 3)
+        if (kept_sum <= 0 and prev_metrics and prev_metrics.get("status") == "completed"
+                and prev_metrics.get("level") == merged.get("level") and not prev_metrics.get("levels")):
+            effective = max(effective, _number(prev_metrics.get("total_seconds")))
+        if effective > wall:
+            merged["total_seconds"] = effective
+    non_empty = {lvl: vals for lvl, vals in dxf_steps.items() if vals}
+    if non_empty:
+        merged["level_step_seconds"] = non_empty
+    if non_empty and times_data.get("schema") == SCHEMA:
+        try:
+            _write(times_path, {**times_data, "dxf_steps": non_empty})
+        except OSError:
+            pass
+    return merged
 
 
 # ---- projects from before the record ----

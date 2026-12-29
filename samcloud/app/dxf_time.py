@@ -42,8 +42,10 @@ def dxf_ifc_seconds(project_dir: Path | str | None) -> float | None:
     metrics = _read_json(root / "reports" / "dxf_run_metrics.json")
     if metrics is not None and metrics.get("status") == "completed":
         seconds = _number(metrics.get("total_seconds"))
-        if seconds is not None:
-            return seconds
+        step_sum = sum(_number(v) or 0.0 for v in (metrics.get("step_seconds") or {}).values()) if isinstance(metrics.get("step_seconds"), dict) else 0.0
+        best = max(seconds or 0.0, step_sum)
+        if best > 0:
+            return best
     if not dxf_ifc_exists(root):
         return None
     state = _read_json(root / "products" / "environment" / "state.json")

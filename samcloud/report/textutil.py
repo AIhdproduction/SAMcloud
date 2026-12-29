@@ -86,3 +86,20 @@ def summarize_value(value: Any, fmt_number: Any, entries_text: Any, limit: int =
 
 def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+_RUNTIME_GROUP_NORM = frozenset({
+    "dxf_ifc",
+    "dxf_ifc_export",
+    "ifc_dxf",
+    "other_steps",
+    "other_steps_alignment",
+    "other_steps_processing",
+})
+_RUNTIME_GROUP_EXACT = frozenset({"übrige schritte", "uebrige schritte"})
+
+
+def is_runtime_group_step(name: Any) -> bool:
+    """True for runtime group/sum rows such as DXF/IFC and Other steps (never individual reused steps)."""
+    text = str(name or "").strip()
+    return text.casefold() in _RUNTIME_GROUP_EXACT or norm(text) in _RUNTIME_GROUP_NORM

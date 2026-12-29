@@ -192,3 +192,124 @@ def test_collector_writes_only_protocol_data(tmp_path: Path) -> None:
     write_protocol_data(project, collect_protocol_data(project))
     after = {p for p in project.rglob("*") if p.is_file()}
     assert after - before == {project / "reports" / "protocol_data.json"}
+
+
+def test_collector_handles_indoor_protocol_accuracy_fixes(tmp_path: Path) -> None:
+    project = tmp_path / "indoor_flat"
+    put(project, "project.samcloud.yml",
+        "project:\n  name: indoor_flat\n  created_at: '2030-01-01T00:00:00+00:00'\n"
+        "acquisition:\n  type: panorama_360\nsettings:\n  classification:\n    class_set: indoor\n")
+    put(project, "reports/run_metrics.json", {
+        "run_id": "20300101_120000Z", "total_seconds": 600.0,
+        "stage_seconds": {"Sparse reconstruction": 100.0, "Depth fill": 50.0, "Surface fusion": 80.0},
+        "settings": {
+            "capture_type": "panorama_360", "class_set": "indoor",
+            "depth_fill": {"enabled": True, "original_points": 1_000_000, "added_points": 20_000_000,
+                           "settings": {"max_points": 20_000_000}},
+            "surface_fusion": {"enabled": True, "original_points": 21_000_000, "final_points": 18_500_000,
+                               "settings": {"visibility_check": True},
+                               "removed_visibility": 1_350_000, "removed_visibility_after_planes": 550_000},
+        },
+        "classified_points": 18_600_000,
+    })
+    put(project, "reports/level_fill.json", {
+        "mode": "apply", "points": 18_500_000, "added_points": 100_000, "final_points": 18_600_000,
+    })
+    put(project, "reports/classification_summary.json", {
+        "point_count": 7_900_000, "unknown_points": 400_000, "mode": "segearth_ov3", "engine": "sam3",
+        "class_counts": {"wall": 4_500_000, "floor": 3_000_000},
+    })
+    put(project, "reports/run_summary.txt",
+        "WARNING: The splat was not created; the point cloud is not affected (see products/splat/splat_status.json).\n"
+        "WARNING: Keep this warning.\n")
+    put(project, "products/splat/splat_status.json", {"state": "done", "progress": 1.0})
+    put(project, "reports/ai_review_EG.json", {"runs": [
+        {"scope": "EG", "status": "incomplete", "reason": "timeout", "provider": "anthropic", "model": "claude"},
+        {"scope": "EG", "status": "ok", "provider": "anthropic", "model": "claude"},
+    ]})
+    put(project, "reports/ai_review_OG.json", {"runs": [
+        {"scope": "OG", "status": "incomplete", "reason": "max turns", "provider": "anthropic", "model": "claude"},
+    ]})
+    put(project, "reports/dxf_run_metrics.json", {
+        "status": "completed", "total_seconds": 0.2,
+        "step_seconds": {"Build orthophoto": 0.0, "Segment orthophoto": 0.0, "Generate clean plan": 0.0,
+                         "Refine openings": 0.0, "Export DXF": 0.0},
+    })
+
+    data = collect_protocol_data(project, language="de")
+    ref = {s["stage"]: s for s in data.sections["refinement"].data["stages"]}
+    assert ref["point_cleaning"]["skipped"] is False
+    assert ref["point_cleaning"]["reason"] == "done_in_surface_fusion"
+    assert ref["point_cleaning"]["removed"] == 1_900_000
+    assert "plane_fill" not in ref
+    assert ref["depth_fill"]["max_points_reached"] is True
+
+    cls = data.sections["classification"].data
+    assert cls["counts_stage"] == "before_refinement"
+    assert cls["total_points"] == 7_900_000
+
+    warnings = data.sections["appendix"].data["warnings"]
+    assert not any("splat" in w.lower() for w in warnings)
+    assert any("Keep this warning" in w for w in warnings)
+    assert any("OG" in w and "unvollständig" in w for w in warnings)
+    assert not any("EG" in w for w in warnings)
+
+    dxf_steps = {s["name"]: s for s in data.sections["runtimes"].data["steps"]}
+    assert dxf_steps["Build orthophoto"]["reused"] is True
+    assert dxf_steps["Export DXF"]["reused"] is True
+
+
+def test_collector_uses_final_class_counts_when_stored(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    run_metrics = json.loads((project / "reports" / "run_metrics.json").read_text(encoding="utf-8"))
+    run_metrics["classified_points"] = 1200
+    run_metrics["settings"]["point_counts"] = [
+        {"step": "class_refine", "points": 1200, "per_class": {"0": 100, "1": 700, "2": 400}},
+    ]
+    put(project, "reports/run_metrics.json", run_metrics)
+    data = collect_protocol_data(project, language="en")
+    cls = data.sections["classification"].data
+    assert cls["counts_stage"] == "final"
+    assert cls["total_points"] == 1200 and cls["unknown_points"] == 100
+    assert sum(c["points"] for c in cls["classes"]) == 1100
+
+
+def test_collector_drops_stale_ai_incomplete_warning_when_later_finished(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    put(project, "reports/processing_metrics.json", {
+        "report_version": 1, "run_id": "20300101_000000Z",
+        "warnings": [
+            "AI review incomplete (EG): timeout",
+            "KI-Prüfung unvollständig (OG): Abbruch",
+            "WARNING: unrelated warning",
+        ],
+    })
+    put(project, "reports/ai_review_EG.json", {"runs": [{"scope": "EG", "status": "ok", "model": "claude"}]})
+    put(project, "reports/ai_review_OG.json", {"runs": [{"scope": "OG", "status": "incomplete", "reason": "Abbruch", "model": "claude"}]})
+    warnings = collect_protocol_data(project, language="de").sections["appendix"].data["warnings"]
+    assert not any("(EG)" in w for w in warnings)
+    assert any("OG" in w for w in warnings)
+    assert "WARNING: unrelated warning" in warnings
+
+
+def test_collector_omits_unknown_runtime_group_rows(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    put(project, "reports/run_metrics.json", {
+        "run_id": "20300101_000000Z", "status": "Completed", "total_seconds": 100.0,
+        "stage_seconds": {"Sparse reconstruction": 100.0, "DXF/IFC": 0.0, "Other steps": 0.0},
+    })
+    put(project, "reports/dxf_run_metrics.json", {
+        "status": "completed", "total_seconds": 0.2,
+        "step_seconds": {
+            "Generate clean plan": 0.0, "Refine openings": 0.0,
+            "AI review": 0.0, "Export DXF": 0.0,
+            "DXF/IFC": 0.0, "Other steps": 0.0,
+        },
+        "reused_steps": ["Generate clean plan", "Refine openings", "AI review", "Export DXF"],
+    })
+    steps = collect_protocol_data(project, language="de").sections["runtimes"].data["steps"]
+    by_name = {s["name"]: s for s in steps}
+    for name in ("Generate clean plan", "Refine openings", "AI review", "Export DXF"):
+        assert by_name[name]["reused"] is True
+    assert "DXF/IFC" not in by_name
+    assert "Other steps" not in by_name

@@ -229,3 +229,74 @@ def test_charts_with_synthetic_data_write_pngs(tmp_path: Path) -> None:
         charts.runtime_chart({"steps": [{"name": "x", "seconds": 61.0}, {"name": "y", "seconds": 5.0}]}, tmp_path, tr),
     ]
     assert all(path is not None and path.is_file() and path.read_bytes().startswith(b"\x89PNG") for path in results)
+
+
+def test_home_locales_have_complete_parity_without_sharp_s() -> None:
+    def flat(prefix: str, value: object, out: dict[str, str]) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                flat(f"{prefix}.{key}" if prefix else key, item, out)
+        else:
+            out[prefix] = str(value)
+
+    catalogues: dict[str, dict[str, str]] = {}
+    for language in ("de", "en"):
+        catalogues[language] = {}
+        flat("", json.loads((LOCALES / language / "home.json").read_text(encoding="utf-8")), catalogues[language])
+    assert set(catalogues["de"]) == set(catalogues["en"])
+    assert "ß" not in "".join(catalogues["de"].values())
+
+
+@pytest.mark.parametrize("language", ("de", "en"))
+def test_pdf_renders_accuracy_notes_for_refinement_classes_and_reused_times(tmp_path: Path, language: str) -> None:
+    data = collect_protocol_data(make_project(tmp_path / f"p_{language}"), language=language)
+    data.sections["classification"].data["counts_stage"] = "before_refinement"
+    data.sections["refinement"].data["stages"] = [
+        {"stage": "depth_fill", "before": 100, "after": 20_000_100, "added": 20_000_000,
+         "skipped": False, "seconds": 45.0, "max_points_reached": True},
+        {"stage": "point_cleaning", "removed": 1_900_000, "skipped": False, "reason": "done_in_surface_fusion"},
+        {"stage": "plane_fill", "skipped": True, "reason": "switched_off"},
+    ]
+    data.sections["runtimes"].data["steps"] = [
+        {"name": "Sparse reconstruction", "seconds": 120.0},
+        {"name": "Build orthophoto", "seconds": 0.0, "reused": True},
+    ]
+    out = build_protocol_pdf(data, tmp_path / f"report_{language}.pdf", language=language, options={}, chart_dir=tmp_path / "charts")
+    assert read(out).startswith(b"%PDF") and len(read(out)) > 4000
+
+
+@pytest.mark.parametrize("language", ("de", "en"))
+def test_pdf_runtimes_omits_unknown_group_rows_and_keeps_reused_steps(tmp_path: Path, language: str) -> None:
+    from samcloud.report.pdf import _Ctx, sec_runtimes
+
+    data = collect_protocol_data(make_project(tmp_path / f"grp_{language}"), language=language)
+    data.sections["runtimes"].data["steps"] = [
+        {"name": "Sparse reconstruction", "seconds": 120.0},
+        {"name": "Generate clean plan", "seconds": 0.0, "reused": True},
+        {"name": "Refine openings", "seconds": 0.0, "reused": True},
+        {"name": "AI review", "seconds": 0.0, "reused": True},
+        {"name": "Export DXF", "seconds": 0.0, "reused": True},
+        {"name": "DXF/IFC", "seconds": 0.0, "reused": True},
+        {"name": "Other steps", "seconds": 0.0, "reused": True},
+    ]
+    ctx = _Ctx(data, language, {}, None)
+    flowables = sec_runtimes(ctx, data.sections["runtimes"])
+    table = flowables[0]
+    rendered_rows = [[cell.getPlainText() for cell in row] for row in table._cellvalues[1:]]
+    step_map = {row[0]: row for row in rendered_rows}
+    expected_reused = "übernommen, Zeit nicht erfasst" if language == "de" else "reused, time not recorded"
+    assert step_map[ctx.tr.step("Generate clean plan")][2] == expected_reused
+    assert step_map[ctx.tr.step("Refine openings")][2] == expected_reused
+    assert step_map[ctx.tr.step("AI review")][2] == expected_reused
+    assert step_map[ctx.tr.step("Export DXF")][2] == expected_reused
+    assert ctx.tr.step("DXF/IFC") not in step_map
+    assert ctx.tr.step("Other steps") not in step_map
+
+    data.sections["runtimes"].data["steps"].extend([
+        {"name": "DXF/IFC", "seconds": 35.0, "reused": True},
+        {"name": "Other steps", "seconds": 15.0, "reused": True},
+    ])
+    flowables_with_pos = sec_runtimes(ctx, data.sections["runtimes"])
+    rendered_pos = {row[0].getPlainText(): row[2].getPlainText() for row in flowables_with_pos[0]._cellvalues[1:]}
+    assert rendered_pos[ctx.tr.step("DXF/IFC")] == "35.0 s"
+    assert rendered_pos[ctx.tr.step("Other steps")] == "15.0 s"
