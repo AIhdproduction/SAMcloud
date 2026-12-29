@@ -2,7 +2,7 @@
 
 SAMcloud can use a language model to check and improve the DXF / IFC model of a project. There are two ways:
 
-- the **chat** beside the DXF page, where you ask for a change (for example "make this door 80 cm wide");
+- the **chat** beside the DXF page, where you ask for a change (for example "make this door 80 cm wide"; see [Correcting plans with the AI assistant](assistant.md));
 - the **automatic AI review**, which runs by itself while DXF and IFC are generated.
 
 Both are on by default and use your Claude subscription unless you choose another provider. A cloud provider only gets
@@ -50,6 +50,8 @@ things no tool can do.
 ### Two separate contexts: indoor and outdoor
 
 The review has two self-contained agent contexts. The review kind selects one, and the model never sees the other:
+
+- **Default provider and model:** `provider: claude_code` (Claude subscription) and `model: auto-opus` (the newest Opus, currently `claude-opus-5-6`, or `opus` alias). A stored provider choice never switches on its own: installations that still store the former Ollama default are asked once in the project dialog and in Settings whether to switch to the Claude subscription or stay with Ollama (`smtek/Qwen3.8-27B:Q3_K_XL` local default).
 
 | | Indoor (`samcloud/assistant/prompts_indoor.py`) | Outdoor / drone (`samcloud/assistant/prompts_outdoor.py`) |
 |---|---|---|
@@ -254,8 +256,8 @@ A local model rarely picks the photo edit tools by itself. The review therefore 
   AI's one replaces it only if the points back it at least as well.
 - **Bent and leaning bodies.** `add_custom_element` also takes `arc` (curved wall, counter, railing), `loft` (leaning wall,
   slope) and rising `sweep` parts; they are written as closed bodies.
-- **Splat pictures.** With a current Gaussian splat the AI may look at an element from any position (`splat_view`). The picture
-  passes the same privacy blur and photo consent as a photo; only the blurred picture is stored in the project. When the graphics card is busy, the review goes on without it.
+- **Visible things stay, free shapes, splat pictures**:
+  - **Splat pictures (`splat_view`).** With a current Gaussian splat and `gsplat` ready to draw on the GPU (at least 8 GB free memory and at most 40 % GPU load), the AI may look at an element or target point from a chosen position (both in the automatic review — except lean windows below 28k tokens — and in the chat / collected requests). Up to 6 views per turn (1024×768, 65° FOV by default): indoors the camera must stand inside the building below the ceiling (at a default eye height in the nearest room when no position is given), and positions more than 9 m (indoor) or 90 m (outdoor) from every photo are refused (above 3 m / 30 m a blur warning is returned). The unmasked image is rendered into a temporary folder outside the project, run through fail-closed privacy blur and photo consent, and only the blurred PNG is stored under `processing_cache/splat_views/`. A blurred or empty splat picture is never evidence to delete or move an element, and when the graphics card is busy or `gsplat` cannot draw, the review goes on without it. For review batches, SAMcloud can also pre-render combined splat views of opening and doubtful objects and attach them directly to the batch.
 - **Measured shell findings first.** Findings such as a wall through a stair, a hole in a facade or a floating part come
   first in the work order when the check exists.
 
@@ -652,7 +654,7 @@ their own switch (`scripts_enabled`). To start from scratch, switch learning off
 
 ## Chat changes and the shared review session
 
-The DXF / IFC chat uses the same provider choice as the automatic review and can apply a proposal itself.
+The DXF / IFC chat uses the same provider choice as the automatic review and can apply a proposal itself (see [Correcting plans with the AI assistant](assistant.md)).
 
 ### Apply mode Auto
 
@@ -669,11 +671,21 @@ With `auto`, SAMcloud measures on a copy: nothing may regress beyond tolerance, 
 point-cloud realism must be better, or the wish is an explicit cosmetic rename / type / delete / text change.
 Otherwise the proposal stays pending with the reason (`not better`, `regression`, `unmeasured`) and the numbers.
 
-### "Better" / "not better"
+### "Better" / "not better" and undo
 
 After a change was applied the user can say "better" or "not better". "Not better" undoes the change and stores a
 negative lesson (or switches off the wish's positive lesson); "better" counts the wish's lesson as helped. Both
 verdicts are stored on the edit record.
+
+Every accepted chat change, queue request, automatic AI review edit, auto-stage edit (`source: auto_tool`), and the
+post-review `wall_guard` shift is saved in `edits.json` and listed under **Changes** on the DXF / IFC page. Clicking
+**Undo** takes that edit back, restores deleted elements, and replays the remaining active edits cleanly on the base
+plan (keeping user-moved furniture in its target position and user-drawn room outlines intact), then re-exports DXF
+and IFC. After a pipeline recompute or an undo, automatic review edits are re-measured against the scan: if an edit
+would now hide visible points or its replacement was taken back, it (or only the invalid parts of a multi-part edit
+that does not create elements) is left out, marked **No longer applies** with the reason, and can be cleared with
+**Remove**. Edits from the chat, the queue, or marked **Better** keep applying unless an element no longer exists or
+changed incompatibly.
 
 ### Persistent review session
 
@@ -683,6 +695,53 @@ session when the provider can resume it (`claude_code`), the provider and model 
 is compatible; otherwise the chat starts a new session seeded with the same summary. The record is stored without
 keys, tokens or images in `products/assistant/<level>/review_session.json` (fields include `version`, `kind`,
 `level`, `provider`, `model`, session ids, `tools`, `summary`, `updated` and `source`).
+
+### What the assistant looks at and checks itself (chat and requests)
+
+In the chat and in collected requests, the assistant follows a fixed inspection and check order:
+
+- **Inspect first:** before editing from point-cloud numbers alone (which can carry filled or snapped points), it inspects
+  `element_details`, source photos (`element_photos` and `photos_at`), and — when a current Gaussian splat and GPU are
+  available — `splat_view` pictures, plus `wall_continuation` and `wall_behind` indoors. While it works, the panel
+  shows elapsed time, step count, and the current activity (`waiting for reply`, `reads the plan`, `looks at photos`,
+  `looks at the point cloud or splat`, `prepares a change`, `checks the change`).
+- **Keep surrounding geometry consistent:** when a wall is moved or added into an existing wall (>= 70 % area cover
+  within 20°), it is absorbed into that wall (hosted openings move if they fit, connected ends snap to its face, rooms
+  remain closed) instead of leaving overlapping parallel walls.
+- **Self-check on collected requests:** for each request marked `done` with `request_result`, SAMcloud runs an isolated
+  blocking domain QA check (up to 3 repair rounds naming the affected element ids and measurements) and a geometric
+  control check (`check_request_changes`, including on a room-closed copy indoors): new wall overlaps, gaps larger than
+  0.05 m between previously joined walls, room boundaries detached from walls or newly opened room gaps, and openings
+  extending outside their host wall. If issues remain, the assistant is asked to fix them or explain why they belong
+  that way, and any unresolved soft findings are listed on the proposal (`Please check: ...`).
+
+### Collected requests (request queue)
+
+Instead of sending one chat wish after another and waiting after each one, you can collect requests on the DXF / IFC
+assistant card (`queue.json` beside `edits.json`; drafting in the queue never marks DXF or IFC exports outdated):
+
+1. **Draft requests:** click an element, a point, or a missing-object marking (one location per request), type the
+   instruction, and click **Add to queue**. Attached photos stay in the direct-question box and belong only to direct
+   questions. You can tick which requests to send, reorder them with up/down, edit text or location, jump to the
+   location, or delete entries.
+2. **Send in packets:** click **Send N requests**. SAMcloud packs the selected requests into as few packets as fit the
+   model's context window, tool-call limit (`max_tool_calls`, scaled with the packet size), and request cost limit, shows
+   the packet count, and runs them one packet after another with live progress (**Cancel** stops after the current packet
+   and leaves unsent requests as drafts).
+3. **Request states and confirmations:** each request ends as `Proposed`, `Question`, `Not done`, `Answered`, `Failed`,
+   or `Location no longer found`. If a creation request had no point-cloud evidence or needs a custom object type, the
+   request moves to `Question` with a **Place "…" anyway** confirmation button that queues it again with your approval.
+4. **Partial proposals:** each request in a packet is separated and checked with QA on top of the preceding kept
+   requests, so one failing request never blocks the rest of the packet. If QA rejects a multi-operation request,
+   SAMcloud tries dropping trailing operations (up to 4 trailing steps, keeping at least 1 op); if a prefix passes QA, it
+   becomes a `Proposed` partial change with the note `"Part of the change was left out: ..."` naming what failed QA.
+5. **Inspect, accept, reject, remove:** use the eye button (**Show the change of request N**) to temporarily hide or
+   show a proposal or an already-applied change together with any later changes that depend on it (without touching disk;
+   outdoor DXF/3D views show the hidden difference as light outlines or volumes). Click **Accept** or **Reject** per
+   request (rejecting also marks dependent later proposals to be sent again), **Accept all** to turn all open proposals
+   into separate entries in **Changes** (asking for confirmation on deletions or changes touching more than 5 elements),
+   **Remove finished** to clear finished rows (`Applied`, `Answered`, `Rejected`, `Undone`) from the list while keeping
+   applied edits in **Changes**, or **Undo** on an individual applied request.
 
 ## Providers
 
@@ -699,8 +758,9 @@ Photos are only sent to models that can see images. SAMcloud checks this per pro
 Recommended models are listed first and marked "(recommended)". For Claude this is the newest Opus
 (currently Opus 5.6); Opus 5.5, Sonnet 5.6, Sonnet 5.5 and Haiku 5.5 can be chosen.
 
-Before a local Ollama review starts, SAMcloud checks the free GPU memory. If the model does not fit (for example while
-another GPU job runs), it uses a smaller installed vision model or reviews without photos, and logs it.
+Before a local Ollama review starts, SAMcloud checks the free GPU memory. It never switches to another model on its own:
+if less free VRAM is available, it lowers the context window (down to `ollama_num_ctx_min`, default 16,384 tokens) and
+shrinks the batch size; if not even the smallest context fits, the review stops with a clear error message.
 
 ### Small context windows (local models)
 
@@ -792,6 +852,8 @@ Marked places, photos and focus are data for the model: they never extend what i
 | `provider` | `claude_code` | `claude_code` (subscription), `ollama` (local), `anthropic` (API key), `openai`, `openrouter`, `other` |
 | `model` | `auto-opus` | model of the provider; empty = the recommended one; `auto-opus` = the newest Opus: the API model list, or for the subscription the newest `opus` alias of the bundled and the installed Claude CLI, never older than the newest model SAMcloud ships with. A stored provider never changes on its own: whoever still has the former default (Ollama) is asked once, in the project form and in the settings, whether to switch |
 | `text_only` | `auto` | `auto` = photos for every model that sees images (chat and review), none for a text model; `true` with `text_only_set_by_user: true` = never send images (photos are always blurred) |
+| `chat_photos` | `true` | allow photos in the chat for models that see images (`false` = text only in chat) |
+| `max_tool_calls` | `20` | tool calls per user request (single chat message; collected-request packets scale with open requests up to `240`) |
 | `auto_review` | `true` | automatic review during DXF / IFC generation |
 | `apply_mode` | `""` | project-level apply mode of a QA-passed chat proposal: `""` = legacy tier, `yes` = apply directly, `no` = keep pending, `auto` = only when measurably better |
 | `review_batch_size` | `6` | elements per review turn |
