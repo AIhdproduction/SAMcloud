@@ -105,12 +105,22 @@ in the image. This matters most at white doors, appliances and empty walls.
 1. Copy the original files by cable or cloud drive. Messengers shrink them.
 2. In SAMcloud open **Projects** and go to **Create project**. Enter a
    **Project name**.
-3. Set **Capture type** to **Standard camera without GPS** and **Surroundings**
-   to **Indoor**. Leave **Detect AprilTags (scale)** on.
-4. Photos: select the folder in **Image directory**.
-   Video: select the file in **Video or folder of videos (instead of photos)** and set
-   **Video frame interval in seconds** to 0.5. Use either photos or a video, not both.
-5. Read **Images and storage**, click **Create project**, then **Start automatic
+3. Set **Capture type** to **Standard camera without GPS**. Keep
+   **Surroundings** at **Automatic** (or choose **Indoor** to customise SAM3
+   classes). Leave **Detect AprilTags (scale)** on (the default for standard
+   camera captures, both indoor and outdoor); optionally upload **Tag
+   coordinates (optional)**.
+4. Under **Recordings**, click **Photos** to add a photo folder and/or **Video**
+   to add a video file or folder of videos (videos and photos can be combined in
+   one project as long as they overlap in the same light and nothing moved).
+   When at least one video is added, set **Video frame interval in seconds**
+   (default 1.0; use 0.5 for phone walk-around video).
+5. Optionally upload control points under **Upload ground control points
+   (optional)**. Leave **Depth model** (**MoGe-2 (recommended, commercial use
+   allowed)**), **Compute a Gaussian splat** (on by default for SAM3 projects),
+   and **Create DXF/IFC automatically after processing** at their choices, and
+   optionally add project focus or tips under **AI model**.
+6. Read **Images and storage**, click **Create project**, then **Start automatic
    processing** on the overview page.
 
 All options, also for outdoor use:

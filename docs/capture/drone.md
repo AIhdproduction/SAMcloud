@@ -128,14 +128,23 @@ RTK. Video uses standard GPS only. If you can only record video:
    `DJI_0001.SRT`).
 3. In SAMcloud open **Projects** and go to **Create project**. Enter a
    **Project name**.
-4. Set **Capture type** to **Drone with GPS / RTK** and **Surroundings** to
-   **Outdoor**.
-5. Photos: choose **Photos**, select the folder in **Image directory** and leave
+4. Set **Capture type** to **Drone with GPS / RTK**. Keep **Surroundings** at
+   **Automatic** (or choose **Outdoor** to customise SAM3 classes or pick
+   **FlurSeg**). **Detect AprilTags (scale)** is off by default.
+5. Under **Ground control points** (**Automatic when control points with
+   coordinates exist** is the default), you can upload a CSV, TXT or DAT file in
+   **Upload ground control points (optional)** and choose its **Control-point
+   CRS**. For SAM3 projects, **Create DXF/IFC automatically after processing**
+   and **Compute a Gaussian splat** (with **Quality** and **Splat trainer**) are
+   on by default; under **AI model** you can add focus and project tips.
+6. Photos: choose **Photos**, select the folder in **Image directory** and leave
    **Images use RTK GPS** on if you flew with RTK.
-   Video: choose **Video (DJI with .SRT)** and select the MP4 or its folder in
-   **Video or folder of videos (instead of photos)**.
-6. Read **Images and storage**, click **Create project**, then **Start automatic
-   processing** on the overview page.
+   Video: choose **Video (DJI with .SRT)**, select the MP4 or its folder in
+   **Video or folder of videos (instead of photos)** and set **Video frame
+   interval in seconds** (default 1.0).
+7. Read **Images and storage**, click **Create project**, then **Start automatic
+   processing** (or **Start alignment and wait for control points** when pausing
+   for manual marks) on the overview page.
 
 All options, also for control points:
 [photos](../examples/drone.md#capturing-and-preparing-the-photos),

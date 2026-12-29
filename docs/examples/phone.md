@@ -305,8 +305,11 @@ and 6 cm, the chest by 4 cm. Where the two differ clearly:
 
 <img src="../../assets/phone_overview.png" alt="Project overview in the English user interface" width="800">
 
-The workflow panel tracks all steps and their computing times on one GPU.
-Step 3 shows the AprilTag found ("1 AprilTag Found - Scale Set"):
+The workflow panel tracks the steps (**Acquire imagery**, **Align cameras**,
+**Add control points**, **Build dense cloud**, **Classify**, **Improve & filter**,
+optional **Gaussian splat**, **Export LAS / PLY**, and **DXF/IFC export**) and
+their computing times on one GPU.
+Step 3 (**Add control points**) shows the AprilTag found ("1 AprilTag Found - Scale Set"):
 
 | Step | Time |
 |---|---|
@@ -329,22 +332,26 @@ path is a placeholder. See [User interface](../../README.md#user-interface).
 Camera settings, heights, step width and speed on site:
 [capture guide for the phone](../capture/phone.md).
 
-**What this capture type is for.** Photos or a video from a phone, a compact
+**What this capture type is for.** Photos or videos from a phone, a compact
 camera or a DSLR, indoors or outdoors, for rooms, objects or small sites where
 no drone or 360 degree camera is used. SAMcloud treats them as the capture
-type **Standard camera** (`camera`).
+type **Standard camera without GPS** (`camera`).
 
-**Input: photos or a video.**
+**Input: photos and videos (`Recordings`).**
 
-- **Photos:** `.jpg`, `.jpeg`, `.tif`, `.tiff` and `.png` in the image folder
-  (subfolders included). Source images stay at their original location.
-- **Video:** one video file or a folder of videos (`.mp4`, `.mov`, `.m4v`,
-  `.avi`, `.mkv`). For each interval point (default every 1 s, 0.5 s in this
-  example) the sharpest frame within ±0.5 s, at most half the interval, is
-  kept; frames of several videos are
-  numbered continuously and written to `inputs/video_frames` with a manifest.
-  The video itself stays where it is. Give either photos or a video, not both.
-  The capture settings are locked once the frames exist.
+- **Photos:** click **Photos** under **Recordings** to add one or more folders
+  (`.jpg`, `.jpeg`, `.tif`, `.tiff` and `.png`, subfolders included). Source
+  images stay at their original location.
+- **Videos:** click **Video** under **Recordings** to add a video file or a
+  folder of videos (`.mp4`, `.mov`, `.m4v`, `.avi`, `.mkv`). For each interval
+  point (**Video frame interval in seconds**, default `1.0`; `0.5` in this
+  example) the sharpest frame within ±0.5 s, at most half the interval, is kept;
+  frames of several videos are numbered continuously and written to
+  `inputs/video_frames` with a manifest. The video itself stays where it is.
+- **Combining sources:** multiple videos and photo folders can be combined in
+  **Recordings** (and added later via **Add recordings** on **Projects**); for
+  a good match, recordings should overlap in the same lighting without anything
+  moved. The capture settings are locked once derived frames exist.
 - **Overlap.** Every image pair is matched (exhaustive matching). The run stops
   with "Check image overlap/quality" when COLMAP builds no reconstruction, and
   when the largest model registers fewer than 30 % of the images or fewer than
@@ -375,30 +382,51 @@ type **Standard camera** (`camera`).
 
 **Project settings.**
 
-- **Class set:** **Indoor** or **Outdoor**. Indoor always uses SAM3; Outdoor
-  can use SAM3 or **FlurSeg**
-  ([FlurSeg](../../README.md#flurseg-outdoor-alternative-to-sam3)). DXF and IFC
-  need the SAM3 classes.
-- **AprilTags:** on by default for Indoor and off for Outdoor; can be set
-  either way. A single tag gives a scale; three or more non-collinear tags
-  with surveyed centres give a full georeference.
-- **Control points:** in `after_alignment` mode, three or more points marked in
-  at least two undistorted images each georeference the model. Automatic
-  control points need image GPS and are only available for drone projects.
+- **Surroundings:** **Automatic** (default; detects indoor, outdoor, or
+  combined spaces), **Indoor**, **Outdoor**, or **Indoor and outdoor**.
+  Indoor always uses SAM3; **Outdoor** can use **SAM3 – customisable and
+  extensible classes (default)** or **FlurSeg – approx. 15× faster, 11 fixed
+  classes** ([FlurSeg](../../README.md#flurseg-outdoor-alternative-to-sam3)).
+  DXF and IFC need the SAM3 classes.
+- **Detect AprilTags (scale):** **on by default** for **Standard camera without
+  GPS** (both indoor and outdoor; can be switched off). A single tag gives a
+  scale; three or more non-collinear tags with surveyed centres (**Tag
+  coordinates (optional)** and **Tag coordinate system**, including **Local (own
+  system, metres)**) give a full georeference.
+- **Ground control points:** **Automatic when control points with coordinates
+  exist** (default in the project dialog), **Use control points after alignment**,
+  or **No control points - continue automatically**. When control points are not
+  switched off, **Upload ground control points (optional)** (CSV, TXT or DAT)
+  and **Control-point CRS** (including **Local (own system, metres)**) appear in
+  the form. Even without image GPS, a file with at least three surveyed points
+  triggers automatic cross-target search across the aligned photos
+  (`target_proposals.json`) and pauses in **Add control points** for
+  confirmation (**Accept** / **Refuse** / **Previous proposal** or manual
+  marking); files with fewer than three points count as skipped.
   See [Targets, scale, and control points](../../README.md#targets-scale-and-control-points).
+- **Depth model, Gaussian splat, and DXF/IFC / AI model:** **Depth model**
+  defaults to **MoGe-2 (recommended, commercial use allowed)** (`moge2`).
+  **Compute a Gaussian splat** is on by default for SAM3 photo projects (off for
+  FlurSeg), with **Quality** (**Fine (default, adapts to the size)**,
+  **Compact**, **By rooms or areas**) and **Splat trainer** (**gsplat (default,
+  commercial use allowed)**, **PERF-GS (non-commercial)**); skipped if the
+  trainer or an NVIDIA GPU is missing ([splat.md](../splat.md)). **Create
+  DXF/IFC automatically after processing** is on by default for SAM3 and opens
+  the **AI model** card (provider, model, effort, project focus and tips).
 
 **Which pipeline steps apply.**
 
-| Step | Indoor | Outdoor |
+| Workflow step | Indoor | Outdoor |
 |---|---|---|
-| Alignment | Exhaustive matching, incremental mapper, largest model, `LOCAL` frame | same |
-| Level | Camera up vectors plus floor plane, automatic | control points |
-| Scale / georeference | AprilTags or control points | control points (or AprilTags when switched on) |
-| Classification | SAM3, multi-view voting | SAM3 or FlurSeg, multi-view voting |
-| Improve & filter (step 6) | Depth prior (`depth_prior.usage` in `config/colmap.yml`: MoGe-2 by default, V2 Small, or V2 Large for non-commercial use), mirror filter, surface fusion, superpoint vote | floating-point removal; an optional depth model (`outdoor_depth`) is off by default and can be switched on per project |
-| Geometric refinement | not applied | only when georeferenced |
-| LAS export | `LOCAL`, or the georeferenced CRS | `LOCAL`, or the georeferenced CRS |
-| DXF / IFC export | one plan and one IFC model per storey | one site plan (SAM3 only); the site IFC of drone projects comes from the outdoor environment chain, see [IFC export](../ifc_export.md) |
+| 1. **Acquire imagery** | Extracts video frames and collects photos from **Recordings** | same |
+| 2. **Align cameras** | Exhaustive matching, incremental mapper, largest model, `LOCAL` frame; automatic levelling (`camera_up_plane` / up vectors) | same; control points or `straighten_outdoor` (`reports/gravity_alignment.json`) |
+| 3. **Add control points** | AprilTags or target proposals / manual control points (or skipped) | Control points (target proposals or manual marks) or AprilTags |
+| 4. **Build dense cloud** | COLMAP dense stereo and fusion | same |
+| 5. **Classify** | SAM3, multi-view voting | SAM3 or FlurSeg, multi-view voting |
+| 6. **Improve & filter** | Depth prior (`depth_prior.usage` in `config/colmap.yml`: MoGe-2 by default, V2 Small, or V2 Large for non-commercial use), mirror filter, surface fusion, superpoint vote, indoor cleanup, `level_fill`, `window_filter`, `class_refine.yml` | Floating-point removal, `layer_cleanup`, geometric and class refinement (when georeferenced or scaled and gravity-levelled); optional depth model (`outdoor_depth`) off by default |
+| 7. **Gaussian splat** | Optional step after filtering (on by default for SAM3); skipped if trainer or GPU is unavailable | same (SAM3 only) |
+| 8. **Export LAS / PLY** | `LOCAL`, or the georeferenced CRS | `LOCAL`, or the georeferenced CRS |
+| 9. **DXF/IFC export** | Clean plan, **Refine openings**, optional AI review, DXF and IFC per storey | Outdoor environment chain (`outdoor.dxf` and `outdoor.ifc`) + optional AI review (SAM3 only); see [IFC export](../ifc_export.md) |
 
 Details: [Processing pipeline](../../README.md#processing-pipeline),
 [Improve & filter (step 6)](../../README.md#improve--filter-step-6),

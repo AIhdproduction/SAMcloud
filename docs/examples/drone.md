@@ -9,19 +9,23 @@
 ## What this capture type is for
 
 Drone photos cover sites, buildings and terrain from above. The capture type
-**Drone GPS/RTK** is the only one that SAMcloud georeferences automatically:
-the GPS position stored in every photo aligns the reconstruction, so the
-classified cloud and the LAS export are in real-world coordinates without
-control points.
+**Drone with GPS / RTK** (`drone_gps`) is the only one that SAMcloud
+georeferences directly from image GPS: the GPS position stored in every photo
+aligns the reconstruction, so the classified cloud and the LAS export are in
+real-world coordinates without control points.
 
 ## Capturing and preparing the photos
 
 Camera settings, flight heights, overlap and speed:
 [capture guide for the drone](../capture/drone.md).
 
-- **Every photo needs GPS EXIF.** The run reads the GPS tags of all photos and
-  stops before the metric alignment when any supported image has no readable
-  GPS position.
+- **Image GPS or photos without usable GPS.** When image GPS EXIF tags are
+  present, SAMcloud aligns with GPS pose priors. When photos have no usable GPS,
+  COLMAP aligns in a local frame without GPS and the overview warns that the
+  model has no position or reliable scale (`The photos have no usable GPS...`);
+  if at least three surveyed control points are supplied, automatic target
+  search finds 180 mm cross targets in the photos and pauses for confirmation
+  before georeferencing and scaling the model.
 - **Image formats:** `.jpg`, `.jpeg`, `.tif`, `.tiff` and `.png` in the image
   folder (subfolders included). Source images stay at their original location.
 - **RTK or standard GPS.** The project dialog has an RTK switch (on by default
@@ -40,9 +44,9 @@ Camera settings, flight heights, overlap and speed:
 
 ## Drone video with DJI SRT
 
-Select **Drone GPS/RTK** and **Video (DJI with .SRT)**, then choose an MP4 or
-a folder of flights. Keep each SRT beside its MP4 with the same base name.
-Only `.mp4` files are read, so LRF proxy files are ignored. The RTK switch does not apply to video. The default frame interval is one second.
+Select **Drone with GPS / RTK** and **Video (DJI with .SRT)**, then choose an MP4 or
+a folder of flights in **Video or folder of videos (instead of photos)**. Keep each SRT beside its MP4 with the same base name.
+Only `.mp4` files are read, so LRF proxy files are ignored. The RTK switch does not apply to video. The default **Video frame interval in seconds** is `1.0`.
 
 For each interval point SAMcloud selects the sharpest frame within ±0.5 s (at
 most half the interval) and embeds the GPS fix nearest its video timestamp. Frames without a fix or absolute altitude are
@@ -54,54 +58,78 @@ number skipped and each video's altitude range.
 
 ## Project settings
 
-- **Class set:** **Outdoor**.
-- **Classification engine:** SAM3 or **FlurSeg**. FlurSeg is about 15x faster
-  but has 11 fixed classes; see
+- **Surroundings:** defaults to **Automatic** (detects outdoor sites, indoor
+  rooms, or both if captured together). Choose **Outdoor** if you want to
+  customise SAM3 outdoor classes or select **FlurSeg**.
+- **Classification model (outdoor):** **SAM3 – customisable and extensible
+  classes (default)** or **FlurSeg – approx. 15× faster, 11 fixed classes**.
+  FlurSeg appears only when **Surroundings** is set to **Outdoor**; see
   [FlurSeg](../../README.md#flurseg-outdoor-alternative-to-sam3) for the
   comparison on a drone dataset and how to install the model. Large drone
   photos are split into SAM3 tiles (`tile_size` 1008 px, overlap at least
   0.2), which takes longer per photo than a cubemap face.
-- **Control points mode** (`workflow.control_points_mode`):
-  - `auto` (default in the project dialog, "Automatic when control points
-    with coordinates exist"): becomes `automatic` when the control point list
-    has at least three points with coordinates, otherwise `none`.
-  - `none` (default in `config/defaults.yml`): GPS/RTK alone georeferences the
-    model.
-  - `after_alignment`: the run pauses after undistortion so three or more
-    ground control points can be marked by hand; GCPs then take precedence
-    over GPS.
-  - `automatic` (needs a control point list): cross targets are detected, a
-    GCP bundle adjustment runs, and the run pauses for review only when the
-    quality gate fails. Before the adjustment the detected targets are
-    compared with the surveyed coordinates. A constant height offset (other
-    height system, drone without RTK) is reported as `height_datum` in
-    `reports/control_points_report.json`. The adjustment starts at it only
-    when at least four matching control points agree on it and the offset is
-    clearly larger than their spread. A single point that deviates from the
-    shared offset is excluded as an outlier and marked for review. If RTK was requested but the GPS camera fit
-    deviates more than 0.5 m on average, the control points use standard-GPS
-    accuracy.
-  See [Targets, scale, and control points](../../README.md#targets-scale-and-control-points).
+- **Detect AprilTags (scale):** off by default for **Drone with GPS / RTK**.
+- **Ground control points** (`workflow.control_points_mode`):
+  - **Automatic when control points with coordinates exist** (`auto`, default in
+    the project dialog): upload a CSV, TXT or DAT file right in **Upload ground
+    control points (optional)** and select its **Control-point CRS** (including
+    **Local (own system, metres)**). Runs automatically without pausing if no
+    valid file is provided; files with fewer than three points are explained on
+    the overview and count as skipped.
+  - **No control points - continue automatically** (`none`, default in
+    `config/defaults.yml`): GPS/RTK alone georeferences the model.
+  - **Use control points after alignment** (`after_alignment`): starts with
+    **Start alignment and wait for control points**, pausing after undistortion
+    so three or more ground control points can be marked by hand; GCPs then
+    take precedence over GPS.
+  - With a control point list of at least three points in automatic mode: cross
+    targets are detected (around predicted positions when GPS exists, or across
+    all aligned photos into `target_proposals.json` when photos have no usable
+    GPS — pausing in **Control points** for **Accept** / **Refuse** /
+    **Previous proposal** confirmation before adjustment). Before the adjustment
+    the detected targets are compared with the surveyed coordinates: a constant
+    height offset (other height system, drone without RTK) is reported as
+    `height_datum` in `reports/control_points_report.json` and the summary; the
+    adjustment starts at it only when at least four matching control points agree
+    on it and the offset is clearly larger than their spread, while single
+    outliers are excluded for review. If RTK was requested but the GPS camera
+    fit deviates more than 0.5 m on average, the control points use standard-GPS
+    accuracy. Check `georeferencing.input_height` in `config/colmap.yml` if
+    image EXIF altitudes are `ln02` (swipos) or `egm96` instead of `ellipsoidal`.
+  See [Control points and targets](../control_points.md) and [Targets, scale, and control points](../../README.md#targets-scale-and-control-points).
+- **Depth model** and **Compute a Gaussian splat**: **Depth model** defaults to
+  **MoGe-2 (recommended, commercial use allowed)**. **Compute a Gaussian splat**
+  is on by default for SAM3 photo projects (off for FlurSeg), with **Quality**
+  (**Fine (default, adapts to the size)**, **Compact**, **By rooms or areas**)
+  and **Splat trainer** (**gsplat (default, commercial use allowed)**,
+  **PERF-GS (non-commercial)**); if the trainer or a compatible NVIDIA GPU is
+  missing, SAMcloud skips the splat step. See [splat.md](../splat.md).
+- **Create DXF/IFC automatically after processing** and **AI model**: default
+  on for SAM3 (hidden for FlurSeg). When on, the **AI model** card lets you
+  pick provider, model and effort and enter project focus and tips for the AI.
 
 ## Which pipeline steps apply
 
-| Step | Drone GPS/RTK |
+| Workflow step | Drone with GPS / RTK |
 |---|---|
-| Alignment | GPS pose priors and the pose-prior mapper; matching `auto` (exhaustive up to 300 photos, spatial GPS neighbours above) |
-| GPS alignment | COLMAP `model_aligner` into a local ENU frame (metres, z up) |
-| Dense stereo | Shared dense settings (`capture_profiles.drone_gps` in `config/colmap.yml` for overrides) |
-| Classification | SAM3 or FlurSeg, then multi-view voting |
-| Improve & filter (step 6) | Floating-point removal; the indoor-only stages are skipped. An optional outdoor depth model (depth fill and surface fusion, `dense_reconstruction.outdoor_depth` in `config/colmap.yml`) is off by default |
-| Geometric refinement | Runs automatically, because the model is georeferenced |
-| LAS export | `LOCAL`, `EPSG:4326` (WGS84) or `EPSG:2056` (LV95 + LN02, needs the swisstopo CHGeo2004 grid) |
-| DXF export | One site plan; the clean orthophoto variant adds contours and spot heights |
-| Outdoor model (DXF + IFC) | After a processing run the environment chain (`samcloud/drone/run_environment.py`) builds terrain, pavement, curbs, buildings, trees, stairs and markings from the classified cloud and writes `outdoor.dxf`, `outdoor.ifc`, `classified.laz` and `environment.glb` to `products/environment/`. FlurSeg projects get no DXF or IFC |
+| 1. **Acquire imagery** | Reads image GPS/RTK EXIF or extracts frames from DJI `.MP4` + `.SRT` videos |
+| 2. **Align cameras** | GPS pose priors and the pose-prior mapper (or local alignment if GPS is missing); matching `auto` (exhaustive up to 300 photos, spatial GPS neighbours above), tiepoint filtering, and COLMAP `model_aligner` into local ENU (metres, z up) |
+| 3. **Add control points** | Automatic cross-target detection and GCP bundle adjustment (or target proposals / manual marking without GPS) when control points apply; skipped otherwise |
+| 4. **Build dense cloud** | Shared dense settings (`capture_profiles.drone_gps` in `config/colmap.yml` for overrides) |
+| 5. **Classify** | SAM3 or FlurSeg, then multi-view voting |
+| 6. **Improve & filter** | Floating-point removal, outdoor layer cleanup (`layer_cleanup`), optional outdoor depth model (`dense_reconstruction.outdoor_depth` in `config/colmap.yml`, off by default), geometric refinement (when georeferenced) and class refinement (`class_refine.yml`) |
+| 7. **Gaussian splat** | Optional step after filtering (on by default for SAM3); skipped if trainer or GPU is unavailable |
+| 8. **Export LAS / PLY** | `LOCAL`, `EPSG:4326` (WGS84) or `EPSG:2056` (LV95 + LN02, needs the swisstopo CHGeo2004 grid) |
+| 9. **DXF/IFC export** | After a processing run the environment chain (`samcloud/drone/run_environment.py`) builds terrain, pavement, curbs, buildings, trees, stairs and markings from the classified cloud, runs optional AI review, and writes `outdoor.dxf`, `outdoor.ifc`, `classified.laz` and `environment.glb` to `products/environment/`. FlurSeg projects get no DXF or IFC |
 
 Outdoor model details: [buildings](../outdoor_buildings.md), [roof forms](../roof_forms.md),
 [green roofs](../green_roof.md), [facade orthophotos, windows and road markings](../facade_ortho.md),
 [stairs](../outdoor_stairs.md), [attributes, terrain and labels](../outdoor_attributes.md).
 
 Details: [Processing pipeline](../../README.md#processing-pipeline),
+[Control points and targets](../control_points.md),
+[AI assistant](../assistant.md),
+[Sharing by QR code](../sharing.md),
 [Geometric refinement](../../README.md#step-3-geometric-refinement),
 [LAS export and coordinate systems](../../README.md#las-export-and-coordinate-systems),
 [DXF export](../../README.md#dxf-export).

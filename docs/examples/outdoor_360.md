@@ -11,7 +11,8 @@
 A 360 degree camera (Insta360) carried through an outdoor area records the
 surroundings in every direction at once, for example along a street, through a
 courtyard or around a building. SAMcloud treats it as the capture type
-**360 degree camera / Insta360** with the **Outdoor** class set.
+**360 degree camera / Insta360** (`panorama_360`) with **Surroundings** set to
+**Automatic** (or explicitly **Outdoor**).
 
 ## Capturing and preparing the footage
 
@@ -19,9 +20,13 @@ Camera settings, speed and spacing: [capture guide for the 360 degree
 camera](../capture/360_camera.md) (its heights are for rooms).
 
 - **Export from Insta360 Studio first.** SAMcloud accepts stitched 2:1
-  equirectangular `.mp4` videos and `.jpg`/`.jpeg` panoramas, or both together.
-  Raw `.insv` files are not supported, and a panorama whose aspect ratio is not
-  2:1 is rejected.
+  equirectangular `.mp4` videos and `.jpg`/`.jpeg` panoramas in **Recordings**.
+  Multiple videos, panorama photo folders, and normal camera recordings (**Image
+  type**: **Automatic**, **360 degree (2:1)**, or **Normal camera**) can be
+  combined in one project as long as overlapping areas share lighting and
+  geometry, and existing projects can be extended via **Add recordings** on
+  **Projects**. Raw `.insv` files are not supported, and a 360 degree recording
+  whose aspect ratio is not 2:1 is rejected.
 - **Export horizon-levelled panoramas.** For such inputs SAMcloud derives
   gravity from the cubemap rig and rotates the sparse model so that up is `+Z`
   (`alignment.gravity_align_panorama: true` in `config/colmap.yml`).
@@ -46,25 +51,37 @@ camera](../capture/360_camera.md) (its heights are for rooms).
 
 ## Project settings
 
-- **Class set:** choosing the 360 capture type preselects **Indoor**; switch
-  it to **Outdoor** in the project dialog. This also switches the AprilTag
-  option off by default (it can be switched on again).
-- **Classification engine:** SAM3 or **FlurSeg**, the project's own outdoor
-  model (about 15x faster on the drone test, fixed 11 classes). The published
-  SAM3/FlurSeg comparison was made on drone photos, see
+- **Surroundings:** defaults to **Automatic** in the project dialog (SAMcloud
+  detects indoor, outdoor, or combined spaces automatically); choose
+  **Outdoor** if you want to customise SAM3 outdoor classes or select **FlurSeg**.
+- **Classification model (outdoor):** **SAM3 – customisable and extensible
+  classes (default)** or **FlurSeg – approx. 15× faster, 11 fixed classes**
+  (available when **Surroundings** is **Outdoor**, fixed 11 classes). The
+  published SAM3/FlurSeg comparison was made on drone photos, see
   [FlurSeg](../../README.md#flurseg-outdoor-alternative-to-sam3). With SAM3,
   the outdoor classes can be adjusted when the project is created.
-- **Scale and georeference:**
-  - *Manual control points* (`after_alignment` mode): three or more points,
-    each marked in at least two undistorted images, georeference the model.
-    The printable 180 mm cross targets from the **Targets** page give clearly
-    defined points to mark.
-  - *AprilTags* (when switched on, non-GPS projects): 150 mm `tag36h11` tags
-    give the metric scale; three or more non-collinear tags with surveyed
-    centres give a full georeference. See
-    [AprilTag scale and georeferencing](../apriltag_scale.md).
-  - *Automatic control points* need image GPS and are therefore only available
-    for drone projects.
+- **Detect AprilTags (scale):** **on by default** for **360 degree camera /
+  Insta360** (both indoor and outdoor; can be switched off). 150 mm `tag36h11`
+  tags give the metric scale; three or more non-collinear tags with surveyed
+  centres (**Tag coordinates (optional)**, **Tag coordinate system** including
+  **Local (own system, metres)**) give a full georeference. See
+  [AprilTag scale and georeferencing](../apriltag_scale.md).
+- **Scale and georeference (Ground control points):**
+  - **Automatic when control points with coordinates exist** (default in the
+    project dialog): upload a surveyed CSV/TXT/DAT in **Upload ground control
+    points (optional)** (**Control-point CRS** including **Local (own system,
+    metres)**). When at least three points with coordinates are present and the
+    photos have no GPS, SAMcloud searches aligned photos for 180 mm cross
+    targets (`target_proposals.json`) and pauses in **Add control points** for
+    confirmation (**Accept** / **Refuse** / **Previous proposal** or manual
+    marking) before bundle adjustment. Files with fewer than three points count
+    as skipped.
+  - **Use control points after alignment** (`after_alignment`): pauses after
+    undistortion so three or more ground control points (e.g. 180 mm cross
+    targets from the **Targets** page) can be marked by hand in at least two
+    images each.
+  - **No control points - continue automatically** (`none`): runs without
+    control points.
   - *Estimated scale* (no control points, no AprilTags, no project scale): the
     run estimates metres from the camera height above the ground (about
     1.75 m) and from the size of the largest car, and uses the estimate only
@@ -72,19 +89,28 @@ camera](../capture/360_camera.md) (its heights are for rooms).
     "ESTIMATED" in the reports, IFC and DXF. See
     [Scale estimate](../scale_estimate.md).
   See [Targets, scale, and control points](../../README.md#targets-scale-and-control-points).
+- **Depth model, Gaussian splat, and DXF/IFC / AI model:** **Depth model**
+  defaults to **MoGe-2 (recommended, commercial use allowed)** (used if
+  optional `outdoor_depth` is enabled). **Compute a Gaussian splat** is on by
+  default for SAM3 photo projects (**Quality**: **Fine (default, adapts to the
+  size)**, **Compact**, **By rooms or areas**; **Splat trainer**: **gsplat
+  (default, commercial use allowed)**, **PERF-GS (non-commercial)**). **Create
+  DXF/IFC automatically after processing** is on by default for SAM3 and shows
+  the **AI model** card (provider, model, effort, focus and project tips).
 
 ## Which pipeline steps apply
 
-| Step | 360 outdoor |
+| Workflow step | 360 outdoor |
 |---|---|
-| Alignment | Rig-aware matching of the cubemap faces (exhaustive for small sets, sequential otherwise), fixed cubemap intrinsics, gravity alignment |
-| Dense stereo | 360 profile with `window_step: 2` (about 2x faster PatchMatch) |
-| Classification | SAM3 or FlurSeg, then multi-view voting |
-| Improve & filter (step 6) | Floating-point removal only; Depth-Anything prior, mirror filter, surface fusion and superpoint vote are indoor-only (an optional outdoor depth model, `dense_reconstruction.outdoor_depth` in `config/colmap.yml`, is off by default) |
-| Geometric refinement | When the project is georeferenced (control points or surveyed AprilTags) or its scale is known or estimated and the model is levelled to gravity; otherwise skipped |
-| LAS export | `LOCAL` always; after a control point georeference also WGS84 and LV95 (with surveyed AprilTags the tag CRS becomes the export CRS). The LAS, the shared cloud and the viewer cloud are clipped to the 10 m capture boundary (below) |
-| DXF export | One site plan; the clean orthophoto variant adds contours and spot heights |
-| Outdoor model (DXF + IFC) | The environment chain (`samcloud/drone/run_environment.py`) runs on georeferenced projects in LV95 coordinates and on projects without georeference in a local frame (metres, origin 0, no EPSG code; `environment_report.json` `coordinate_system`). With an unknown scale one cloud unit is taken as one metre and the report says so; see [outdoor buildings](../outdoor_buildings.md) and [outdoor attributes](../outdoor_attributes.md) for what it models |
+| 1. **Acquire imagery** | Extracts video frames and cubemap views (and prepares any combined normal camera recordings) |
+| 2. **Align cameras** | Rig-aware matching of the cubemap faces (exhaustive for small sets, loop-aware sequential otherwise), fixed cubemap intrinsics, gravity alignment (`reports/gravity_alignment.json`) |
+| 3. **Add control points** | Automatic target proposals or manual marks when control points apply, or AprilTag scale/georeferencing; otherwise skipped |
+| 4. **Build dense cloud** | Dense stereo and fusion (360 profile with `window_step: 2`, about 2x faster PatchMatch) |
+| 5. **Classify** | SAM3 or FlurSeg, then multi-view voting |
+| 6. **Improve & filter** | Floating-point removal and outdoor `layer_cleanup` (optional outdoor depth model `dense_reconstruction.outdoor_depth` in `config/colmap.yml` is off by default); geometric refinement and `class_refine.yml` when georeferenced or scaled and levelled to gravity |
+| 7. **Gaussian splat** | Optional step after filtering (on by default for SAM3); skipped if trainer or GPU is unavailable |
+| 8. **Export LAS / PLY** | `LOCAL` always; after a control point georeference also WGS84 and LV95 (with surveyed AprilTags the tag CRS becomes the export CRS). The LAS, the shared cloud and the viewer cloud are clipped to the 10 m capture boundary (below) |
+| 9. **DXF/IFC export** | Runs the environment chain (`samcloud/drone/run_environment.py`) on georeferenced projects in LV95 and on local projects in metres (origin 0; `environment_report.json` `coordinate_system`), plus optional AI review and clean DXF/IFC outputs; with an unknown scale one cloud unit is taken as one metre and the report says so (hidden for FlurSeg) |
 
 ## Capture boundary
 

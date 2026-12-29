@@ -137,13 +137,26 @@ In low light walk at 0.3 m/s everywhere.
    or the photos as 2:1 JPG. SAMcloud does not read `.insv` files.
 3. In SAMcloud open **Projects** and go to **Create project**. Enter a
    **Project name**.
-4. Set **Capture type** to **360 degree camera / Insta360** and **Surroundings** to **Indoor**. Leave **Detect AprilTags (scale)** on.
-5. Select the MP4 in **360 degree MP4 video or folder of videos (optional)**, or the
-   photo folder in **360 degree JPG panorama directory (optional)**. Use one
-   project for video and another one for photos.
-6. Leave **Video frame interval in seconds** at 1.
-7. Read **Images and storage**: 8K video and 72 MP photos need a lot of space.
-8. Click **Create project**, then **Start automatic processing** on the overview
+4. Set **Capture type** to **360 degree camera / Insta360**. Leave **Surroundings**
+   at **Automatic** (or choose **Indoor** to customise SAM3 classes). Leave
+   **Detect AprilTags (scale)** on (the default for 360 degree captures, indoor
+   and outdoor); optionally upload **Tag coordinates (optional)**.
+5. Under **Recordings**, click **Video** to add a 360 degree MP4 (or folder of
+   videos) and/or **Photos** to add a folder of 2:1 JPG panoramas. You can
+   combine multiple videos, panorama photo folders, and normal camera
+   recordings in one project (overlap in the same lighting, nothing moved).
+   Keep **Image type** on **Automatic** unless you need to force **360 degree
+   (2:1)** or **Normal camera** on a row.
+6. When at least one video is added, leave **Video frame interval in seconds**
+   at 1. Optionally upload **Upload ground control points (optional)** (CSV,
+   TXT or DAT) under **Ground control points** (**Automatic when control points
+   with coordinates exist** is the default).
+7. Leave **Create DXF/IFC automatically after processing**, **Depth model**
+   (**MoGe-2 (recommended, commercial use allowed)**), and **Compute a Gaussian
+   splat** (with **Quality** and **Splat trainer**) at their defaults, and
+   optionally add project focus or tips under **AI model**.
+8. Read **Images and storage**: 8K video and 72 MP photos need a lot of space.
+9. Click **Create project**, then **Start automatic processing** on the overview
    page.
 
 All options: [indoor example](../examples/indoor_360.md#1-input),
@@ -195,11 +208,13 @@ per second) SAMcloud compares only panoramas that follow each other in the
 recording. The recorded moves between the heights are then the only link between
 the passes, and photos must be taken in walking order.
 
-**Photos and video in one project.** They differ in resolution and calibration, but
-a project uses one image size, taken from the first panorama. SAMcloud splits each
-panorama into six square views of a quarter of its width: 1920 px for 8K video,
-2976 px for 72 MP photos. To compare the two projects, convert the reprojection
-error to degrees (pixels x 360 / panorama width).
+**Photos and video in one project.** You can combine 360 degree videos,
+panorama photos, and normal camera recordings in **Recordings** (and add more
+later via **Add recordings** on **Projects**). SAMcloud splits each 2:1
+panorama into six square views of a quarter of its width: 1920 px for 8K
+video, 2976 px for 72 MP photos, while different cameras keep separate camera
+models in COLMAP. To compare different panorama resolutions, convert the
+reprojection error to degrees (pixels x 360 / panorama width).
 
 **Codec.** Generated 8K test clips in H.265 (8 and 10 bit) were read correctly; a
 real X5 export is not tested yet.

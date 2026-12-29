@@ -52,7 +52,16 @@ wider.
 ## 1. Input
 
 Camera settings, heights, speed and spacing for your own recording:
-[capture guide for the 360 degree camera](../capture/360_camera.md).
+[capture guide for the 360 degree camera](../capture/360_camera.md). In
+**Create project**, 360 degree videos and photo folders are added under
+**Recordings** (and can be combined with normal camera sources or extended later
+via **Add recordings** on **Projects**); **Surroundings** defaults to
+**Automatic**, **Detect AprilTags (scale)** is on by default, **Ground control
+points** accepts an optional file via **Upload ground control points (optional)**,
+**Depth model** defaults to **MoGe-2 (recommended, commercial use allowed)**,
+and **Compute a Gaussian splat** plus **Create DXF/IFC automatically after
+processing** (revealing the **AI model** card with focus and tips) are on by
+default.
 
 <img src="../../assets/workflow_input_frame.jpg" alt="Crop of one equirectangular frame" width="800">
 
@@ -267,8 +276,11 @@ See [IFC export](../ifc_export.md).
 
 <img src="../../assets/Overview.png" alt="Project overview in the English user interface" width="800">
 
-The workflow panel tracks all steps and their computing times on one GPU.
-Step 3 shows the number of AprilTags found, and step 1 shows the extracted
+The workflow panel tracks the steps (**Acquire imagery**, **Align cameras**,
+**Add control points**, **Build dense cloud**, **Classify**, **Improve & filter**,
+optional **Gaussian splat**, **Export LAS / PLY**, and **DXF/IFC export**) and
+their computing times on one GPU. Step 3 (**Add control points**) shows the
+number of AprilTags found, and step 1 (**Acquire imagery**) shows the extracted
 frames while the video is processed:
 
 | Step | Time |
