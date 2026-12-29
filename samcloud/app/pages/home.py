@@ -28,6 +28,7 @@ from samcloud.app.components.workflow_display import (
     camera_step_display,
 )
 from samcloud.app.dxf_time import dxf_ifc_created, dxf_ifc_seconds
+from samcloud.app.explorer import exported_las_path, is_local_client, show_in_explorer
 from samcloud.app.layout import render_page
 from samcloud.app.processing import (
     auto_dxf_requested,
@@ -354,6 +355,50 @@ def _render_continue(project: dict, directory: Path, note: dict) -> None:
                 "outline").classes("sam-button-secondary").tooltip(t("home.workspace.continue_without_splat_tooltip")).mark("continue-without-splat")
 
 
+def _show_exported_las_in_explorer(expected_directory: Path) -> None:
+    """Open the local file manager with the exported LAS/LAZ resolved strictly from the active project."""
+    if not is_local_client():
+        return
+    current = state.active_project()
+    if current is None or state.active_project_directory is None:
+        return
+    active_directory = state.active_project_directory.resolve()
+    if active_directory != expected_directory.resolve():
+        return
+    workflow = _live_workflow(current)
+    target = exported_las_path(active_directory, {**current, "workflow": workflow})
+    if target is None:
+        ui.notify(t("home.workspace.las_missing"), type="warning")
+        return
+    try:
+        opened = show_in_explorer(target)
+    except OSError as error:
+        ui.notify(t("home.workspace.open_explorer_failed", error=error), type="negative")
+        return
+    if not opened:
+        ui.notify(t("home.workspace.las_missing"), type="warning")
+
+
+def _render_las_saved_row(
+    text: str,
+    *,
+    project_directory: Path,
+    label_marker: str,
+    button_marker: str,
+    target_exists: bool,
+) -> None:
+    """Show the saved LAS/LAZ path and, for local clients while the file exists, a button to reveal it."""
+    with ui.row().classes("items-center justify-center gap-2 flex-wrap q-mt-md").style("max-width: 80%"):
+        ui.label(text).classes("sam-muted text-sm").style("overflow-wrap: anywhere").mark(label_marker)
+        if target_exists and is_local_client():
+            expected = project_directory.resolve()
+            ui.button(
+                t("home.workspace.show_in_explorer"),
+                icon="folder_open",
+                on_click=lambda directory=expected: _show_exported_las_in_explorer(directory),
+            ).props("outline dense no-caps").classes("sam-show-explorer text-cyan-4 text-xs q-px-sm").mark(button_marker)
+
+
 def _render_project_workspace(project: dict | None) -> None:
     """Render the useful entry action for either an empty or active workspace."""
     with ui.element("div").classes("sam-dropzone column items-center justify-center text-center"):
@@ -450,23 +495,34 @@ def _render_project_workspace(project: dict | None) -> None:
         elif is_scan(project):
             folder, full = scan_status.full_cloud(state.active_project_directory)
             if full.get("state") == "complete":
-                ui.label(t("home.scan.full_ready", folder=folder)).classes("sam-muted text-sm q-mt-md").style(
-                    "max-width: 80%; overflow-wrap: anywhere").mark("scan-full-ready")
+                _render_las_saved_row(
+                    t("home.scan.full_ready", folder=folder),
+                    project_directory=state.active_project_directory,
+                    label_marker="scan-full-ready",
+                    button_marker="show-scan-full-in-explorer",
+                    target_exists=exported_las_path(state.active_project_directory, project) is not None,
+                )
             elif folder is not None:
                 ui.button(t("home.scan.export_full"), icon="file_download", on_click=lambda: _export_las()).classes(
                     "sam-button-primary q-mt-md").tooltip(t("home.scan.export_full_tooltip")).mark("scan-export-full")
         elif workflow.get("export") != "completed":
             ui.button(t("home.workspace.export_las"), icon="file_download", on_click=lambda: _export_las()).classes("sam-button-primary q-mt-md")
-        elif state.active_project_directory and project["workflow"].get("export") == "completed":
-            output = state.active_project_directory / "products" / "classified" / "classified.las"
-            try:
-                byte_count = output.stat().st_size
-            except OSError:
-                pass
-            else:
-                size = format_size_mb(byte_count / 1_000_000) if byte_count >= 1_000_000 else f"{byte_count} B"
-                ui.label(t("home.workspace.las_saved", path=output, size=size)).classes("sam-muted text-sm q-mt-md").style(
-                    "max-width: 80%; overflow-wrap: anywhere")
+        elif state.active_project_directory and workflow.get("export") == "completed":
+            output = exported_las_path(state.active_project_directory, {**project, "workflow": workflow})
+            if output is not None:
+                try:
+                    byte_count = output.stat().st_size
+                except OSError:
+                    byte_count = None
+                if byte_count is not None:
+                    size = format_size_mb(byte_count / 1_000_000) if byte_count >= 1_000_000 else f"{byte_count} B"
+                    _render_las_saved_row(
+                        t("home.workspace.las_saved", path=output, size=size),
+                        project_directory=state.active_project_directory,
+                        label_marker="las-saved-path",
+                        button_marker="show-las-in-explorer",
+                        target_exists=True,
+                    )
         if not processing_active and not _workflow_is_active(workflow) and _cache_available():
             ui.button(
                 t("home.workspace.refine_from_cache"),
@@ -1387,7 +1443,7 @@ def _export_las() -> None:
     if state.active_project_directory is None:
         return
     try:
-        state.processing.export_las(state.active_project_directory)
+        state.processing.export_las(state.active_project_directory, open_on_finish=is_local_client())
         scan = is_scan(state.projects.load(state.active_project_directory))
         ui.notify(t("home.notify.full_export_started" if scan else "home.notify.las_export_started"))
         ui.navigate.to("/")

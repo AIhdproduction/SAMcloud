@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,8 +22,10 @@ from nicegui import ui
 from nicegui.testing.user_simulation import user_simulation
 
 from conftest import use_language
+from samcloud.app import explorer, processing as app_processing
 from samcloud.app.components import workflow_display
 from samcloud.app.pages import home
+from samcloud.app.processing import ProcessingManager
 from samcloud.app.state import state as app_state
 
 _CALLBACKS: list[Any] = []
@@ -273,6 +277,341 @@ async def test_export_refreshes_workspace_on_finish(panel: Path, monkeypatch, re
             await user.should_see(processing["last_error"])
             await user.should_not_see("Saved LAS file")
         await user.should_not_see(running)
+
+
+def _mock_explorer_popen(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, dict[str, Any]]]:
+    calls: list[tuple[Any, dict[str, Any]]] = []
+    monkeypatch.setattr(explorer.sys, "platform", "win32")
+
+    def fake_popen(command: Any, **kwargs: Any) -> SimpleNamespace:
+        calls.append((command, kwargs))
+        return SimpleNamespace(pid=12345, poll=lambda: 0)
+
+    monkeypatch.setattr(explorer.subprocess, "Popen", fake_popen)
+    return calls
+
+
+def _capture_watcher_threads(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
+    threads: list[threading.Thread] = []
+    real_thread = app_processing.Thread
+
+    def tracked_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+        thread = real_thread(*args, **kwargs)
+        threads.append(thread)
+        return thread
+
+    monkeypatch.setattr(app_processing, "Thread", tracked_thread)
+    return threads
+
+
+def _join_threads(threads: list[threading.Thread]) -> None:
+    for thread in threads:
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+
+
+def test_explorer_command_and_loopback_helpers(panel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = panel / "Project With Spaces, Comma" / "classified.las"
+    expected_win_cmd = f'explorer.exe /select,"{target.resolve()}"'
+    assert explorer.explorer_command(target, platform="win32") == expected_win_cmd
+    assert explorer.explorer_command(target, platform="darwin") == ["open", str(target.resolve().parent)]
+    assert explorer.explorer_command(target, platform="linux") == ["xdg-open", str(target.resolve().parent)]
+    assert explorer.explorer_command(target, platform="freebsd") is None
+
+    calls = _mock_explorer_popen(monkeypatch)
+    assert explorer.show_in_explorer(target) is False
+    assert calls == []
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"LASF")
+    assert explorer.show_in_explorer(target) is True
+    assert calls == [(expected_win_cmd, {})]
+
+    for host in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"):
+        assert explorer.is_loopback_host(host) is True
+    for host in ("192.168.1.42", "10.0.0.5", "", None, "not-an-ip"):
+        assert explorer.is_loopback_host(host) is False
+
+    local = SimpleNamespace(ip="127.0.0.1", request=SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={}))
+    remote = SimpleNamespace(ip="192.168.1.42", request=SimpleNamespace(client=SimpleNamespace(host="192.168.1.42"), headers={}))
+    proxied = SimpleNamespace(
+        ip="127.0.0.1",
+        request=SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={"x-forwarded-for": "203.0.113.10"}),
+    )
+    assert explorer.is_local_client(local) is True
+    assert explorer.is_local_client(remote) is False
+    assert explorer.is_local_client(proxied) is False
+    assert explorer.is_local_client(None) is False
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "folder_name, language",
+    [("Synthetic", "en"), ("Project With Spaces", "de")],
+)
+async def test_manual_las_export_opens_explorer_once_and_button_works_later(
+    panel: Path, monkeypatch: pytest.MonkeyPatch, folder_name: str, language: str
+) -> None:
+    use_language(monkeypatch, language)
+    calls = _mock_explorer_popen(monkeypatch)
+    threads = _capture_watcher_threads(monkeypatch)
+
+    directory, _ = _project(panel / folder_name, _FINISHED)
+    classified_ply = directory / "products" / "classified" / "classified.ply"
+    classified_ply.parent.mkdir(parents=True, exist_ok=True)
+    classified_ply.write_bytes(b"ply\n")
+    output = directory / "products" / "classified" / "classified.las"
+
+    manager = ProcessingManager(app_state)
+
+    def fake_launch(command: list[str], log_path: Path, *, append: bool = False) -> Any:
+        output.write_bytes(b"LASF")
+        return SimpleNamespace(pid=None, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(manager, "_launch", fake_launch)
+    manager.export_las(directory, open_on_finish=True)
+    _join_threads(threads)
+
+    expected_cmd = f'explorer.exe /select,"{output.resolve()}"'
+    assert calls == [(expected_cmd, {})]
+
+    monkeypatch.setattr(app_state, "active_project_directory", directory)
+    monkeypatch.setattr(app_state, "processing", manager)
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/workspace")(_workspace)
+        await user.open("/workspace")
+        await user.open("/workspace")  # reload never triggers auto-open
+        assert len(calls) == 1
+
+        button_text = "Im Explorer zeigen" if language == "de" else "Show in Explorer"
+        await user.should_see(button_text, marker="show-las-in-explorer")
+        user.find(marker="show-las-in-explorer").click()
+        assert calls == [(expected_cmd, {}), (expected_cmd, {})]
+
+        output.unlink()
+        user.find(marker="show-las-in-explorer").click()
+        assert len(calls) == 2
+
+        await user.open("/workspace")
+        await user.should_not_see(marker="show-las-in-explorer")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("language", ["en", "de"])
+async def test_scan_full_export_opens_explorer_once_and_shows_button(
+    panel: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    use_language(monkeypatch, language)
+    calls = _mock_explorer_popen(monkeypatch)
+    threads = _capture_watcher_threads(monkeypatch)
+    monkeypatch.setattr(app_processing, "pye57_missing", lambda: False)
+
+    directory, project = _project(panel / "Scan With Spaces", {**_FINISHED, "alignment": "skipped", "export": "completed"})
+    project["acquisition"] = {"type": "scan", "scan": {"files": ["scan.e57"]}}
+    _save(directory, project)
+    (directory / "products" / "classified").mkdir(parents=True, exist_ok=True)
+    (directory / "products" / "classified" / "classified.ply").write_bytes(b"ply\n")
+    _write_json(directory / "products" / "scan_run.json", {"tiling": "native+coarse"})
+    _write_json(directory / "products" / "scan_classes" / "native+coarse" / "report.json", {"tiling": "native+coarse"})
+    scan_full_dir = directory / "products" / "scan_classes" / "native+coarse" / "scan_full"
+    laz_file = scan_full_dir / "station_00000.laz"
+
+    manager = ProcessingManager(app_state)
+
+    def fake_launch(command: list[str], log_path: Path, *, append: bool = False) -> Any:
+        laz_file.parent.mkdir(parents=True, exist_ok=True)
+        laz_file.write_bytes(b"LAZ")
+        _write_json(scan_full_dir / "scan_full.json", {"state": "complete", "files": {"station_00000.laz": {"points": 5}}})
+        return SimpleNamespace(pid=None, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(manager, "_launch", fake_launch)
+    manager.export_las(directory, open_on_finish=True)
+    _join_threads(threads)
+
+    expected_cmd = f'explorer.exe /select,"{laz_file.resolve()}"'
+    assert calls == [(expected_cmd, {})]
+
+    monkeypatch.setattr(app_state, "active_project_directory", directory)
+    monkeypatch.setattr(app_state, "processing", manager)
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/workspace")(_workspace)
+        await user.open("/workspace")
+        await user.open("/workspace")
+        assert len(calls) == 1
+
+        button_text = "Im Explorer zeigen" if language == "de" else "Show in Explorer"
+        await user.should_see(marker="scan-full-ready")
+        await user.should_see(button_text, marker="show-scan-full-in-explorer")
+        user.find(marker="show-scan-full-in-explorer").click()
+        assert calls == [(expected_cmd, {}), (expected_cmd, {})]
+
+
+def test_export_never_auto_opens_on_failure_stop_or_pipeline_run(
+    panel: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _mock_explorer_popen(monkeypatch)
+    threads = _capture_watcher_threads(monkeypatch)
+
+    # 0. Default export_las (open_on_finish=False) never opens Explorer
+    default_dir, _ = _project(panel / "default_export", _FINISHED)
+    (default_dir / "products" / "classified").mkdir(parents=True, exist_ok=True)
+    (default_dir / "products" / "classified" / "classified.ply").write_bytes(b"ply\n")
+    default_out = default_dir / "products" / "classified" / "classified.las"
+    manager = ProcessingManager(app_state)
+    monkeypatch.setattr(
+        manager,
+        "_launch",
+        lambda *a, **k: (default_out.write_bytes(b"LASF"), SimpleNamespace(pid=None, poll=lambda: 0, wait=lambda: 0))[1],
+    )
+    manager.export_las(default_dir)
+    _join_threads(threads)
+    assert app_state.projects.load(default_dir)["workflow"]["export"] == "completed"
+    assert calls == []
+    threads.clear()
+
+    # 1. Failed manual export
+    failed_dir, _ = _project(panel / "failed_export", _FINISHED)
+    (failed_dir / "products" / "classified").mkdir(parents=True, exist_ok=True)
+    (failed_dir / "products" / "classified" / "classified.ply").write_bytes(b"ply\n")
+    (failed_dir / "products" / "classified" / "classified.las").write_bytes(b"LASF")
+    monkeypatch.setattr(manager, "_launch", lambda *a, **k: SimpleNamespace(pid=None, poll=lambda: 1, wait=lambda: 1))
+    manager.export_las(failed_dir, open_on_finish=True)
+    _join_threads(threads)
+    assert app_state.projects.load(failed_dir)["workflow"]["export"] == "failed"
+    assert calls == []
+
+    # 2. Stopped manual export
+    stopped_dir, _ = _project(panel / "stopped_export", _FINISHED)
+    (stopped_dir / "products" / "classified").mkdir(parents=True, exist_ok=True)
+    (stopped_dir / "products" / "classified" / "classified.ply").write_bytes(b"ply\n")
+    released = threading.Event()
+
+    def stopped_wait() -> int:
+        released.wait(timeout=5.0)
+        return 0
+
+    fake_stopped = SimpleNamespace(pid=999999, poll=lambda: None if not released.is_set() else 0, wait=stopped_wait)
+    monkeypatch.setattr(manager, "_launch", lambda *a, **k: fake_stopped)
+    threads.clear()
+    manager.export_las(stopped_dir, open_on_finish=True)
+    manager.forget_stopped(stopped_dir.resolve(), {999999})
+    released.set()
+    _join_threads(threads)
+    assert calls == []
+
+    # 3. Pipeline runs (photo and scan) never auto-open Explorer
+    photo_pipe, _ = _project(panel / "photo_pipe", {k: "not_started" for k in _FINISHED})
+
+    def finish_photo_pipeline(*args: Any, **kwargs: Any) -> Any:
+        (photo_pipe / "products" / "classified").mkdir(parents=True, exist_ok=True)
+        (photo_pipe / "products" / "classified" / "classified.ply").write_bytes(b"ply\n")
+        (photo_pipe / "products" / "classified" / "classified.las").write_bytes(b"LASF")
+        return SimpleNamespace(pid=None, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(manager, "_launch", finish_photo_pipeline)
+    threads.clear()
+    manager.start_pipeline(photo_pipe)
+    _join_threads(threads)
+    assert calls == []
+
+    scan_pipe, scan_doc = _project(panel / "scan_pipe", {k: "not_started" for k in _FINISHED})
+    scan_doc["acquisition"] = {"type": "scan", "scan": {"files": ["scan.e57"]}}
+    _save(scan_pipe, scan_doc)
+    monkeypatch.setattr(app_processing, "pye57_missing", lambda: False)
+
+    def finish_scan_pipeline(*args: Any, **kwargs: Any) -> Any:
+        (scan_pipe / "products" / "classified").mkdir(parents=True, exist_ok=True)
+        (scan_pipe / "products" / "classified" / "classified.ply").write_bytes(b"ply\n")
+        (scan_pipe / "products" / "classified" / "classified.las").write_bytes(b"LASF")
+        _write_json(scan_pipe / "products" / "scan_run.json", {"tiling": "native+coarse"})
+        _write_json(scan_pipe / "products" / "scan_classes" / "native+coarse" / "report.json", {"tiling": "native+coarse"})
+        full_dir = scan_pipe / "products" / "scan_classes" / "native+coarse" / "scan_full"
+        full_dir.mkdir(parents=True, exist_ok=True)
+        (full_dir / "station_00000.laz").write_bytes(b"LAZ")
+        _write_json(full_dir / "scan_full.json", {"state": "complete", "files": {"station_00000.laz": {"points": 5}}})
+        return SimpleNamespace(pid=None, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(manager, "_launch", finish_scan_pipeline)
+    threads.clear()
+    manager.start_pipeline(scan_pipe)
+    _join_threads(threads)
+    assert calls == []
+
+
+def _mark_client_remote() -> None:
+    client = ui.context.client
+    request = getattr(client, "request", None)
+    if request is not None and hasattr(request, "scope"):
+        request.scope["client"] = ("192.168.1.42", 54321)
+    if hasattr(client, "__dict__") and "ip" in client.__dict__:
+        client.__dict__["ip"] = "192.168.1.42"
+
+
+def _remote_workspace() -> None:
+    _mark_client_remote()
+    home._render_project_workspace(app_state.active_project())
+
+
+_remote_workspace.__module__ = "tests.workflow_live_steps_route"
+
+
+@pytest.mark.anyio
+async def test_explorer_button_hidden_and_auto_open_suppressed_for_remote_client(
+    panel: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_language(monkeypatch, "en")
+
+    # Photo project: path line shown, Explorer button hidden
+    photo_dir, _ = _project(panel / "remote_photo", {**_FINISHED, "export": "completed"})
+    output = photo_dir / "products" / "classified" / "classified.las"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"LASF")
+    monkeypatch.setattr(app_state, "active_project_directory", photo_dir)
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/remote-workspace")(_remote_workspace)
+        await user.open("/remote-workspace")
+        await user.should_see(f"Saved LAS file {output} (4 B)")
+        await user.should_not_see("Show in Explorer")
+        await user.should_not_see(marker="show-las-in-explorer")
+
+    # Scan project: path line shown, Explorer button hidden
+    scan_dir, scan_doc = _project(panel / "remote_scan", {**_FINISHED, "alignment": "skipped", "export": "completed"})
+    scan_doc["acquisition"] = {"type": "scan", "scan": {"files": ["scan.e57"]}}
+    _save(scan_dir, scan_doc)
+    _write_json(scan_dir / "products" / "scan_run.json", {"tiling": "native+coarse"})
+    _write_json(scan_dir / "products" / "scan_classes" / "native+coarse" / "report.json", {"tiling": "native+coarse"})
+    full_dir = scan_dir / "products" / "scan_classes" / "native+coarse" / "scan_full"
+    full_dir.mkdir(parents=True, exist_ok=True)
+    (full_dir / "station_00000.laz").write_bytes(b"LAZ")
+    _write_json(full_dir / "scan_full.json", {"state": "complete", "files": {"station_00000.laz": {"points": 5}}})
+    monkeypatch.setattr(app_state, "active_project_directory", scan_dir)
+
+    recorded: list[tuple[Path, bool]] = []
+    monkeypatch.setattr(
+        app_state.processing,
+        "export_las",
+        lambda directory, *, open_on_finish=False: recorded.append((directory, open_on_finish)),
+    )
+
+    def remote_trigger() -> None:
+        _mark_client_remote()
+        home._render_project_workspace(app_state.active_project())
+        ui.button("Trigger Export", on_click=home._export_las).mark("trigger-export")
+
+    remote_trigger.__module__ = "tests.workflow_live_steps_route"
+
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/remote-scan")(_remote_workspace)
+        await user.open("/remote-scan")
+        await user.should_see(marker="scan-full-ready")
+        await user.should_not_see("Show in Explorer")
+        await user.should_not_see(marker="show-scan-full-in-explorer")
+
+        ui.page("/")(_remote_workspace)
+        ui.page("/remote-trigger")(remote_trigger)
+        await user.open("/remote-trigger")
+        user.find(marker="trigger-export").click()
+        assert recorded == [(scan_dir, False)]
 
 
 # ------------------------------------------------------------------------------------ step 1

@@ -429,7 +429,7 @@ async def test_home_shows_failed_stages_and_offers_the_full_resolution(tls: Path
         "DXF/IFC": {"done": False, "error": "x", "finished": ["Ground floor"], "failed": ["Attic", "outdoor"]},
         "AI review": {"done": False, "error": "no provider"}}}), encoding="utf-8")
     launched = []
-    monkeypatch.setattr(app_state.processing, "_start_export", lambda folder, _project, command: launched.append(command))
+    monkeypatch.setattr(app_state.processing, "_start_export", lambda folder, _project, command, **_k: launched.append(command))
     async with _page_user("/", _home_route, project, monkeypatch) as user:
         assert _element(user, "scan-problem-dxf").text.splitlines() == [
             "DXF/IFC: Failed: Attic, Surroundings. Finished: Ground floor.", "AI review: no provider"]

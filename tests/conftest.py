@@ -118,6 +118,25 @@ def _no_real_claude_account(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_explorer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Block unmocked Explorer launches so no test can open a real file-manager window."""
+    from samcloud.app import explorer
+
+    def fail_popen(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("Tests must mock samcloud.app.explorer.subprocess.Popen before opening Explorer")
+
+    class _GuardedSubprocess:
+        def __init__(self, module: object) -> None:
+            self._module = module
+            self.Popen = fail_popen
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._module, name)
+
+    monkeypatch.setattr(explorer, "subprocess", _GuardedSubprocess(explorer.subprocess))
+
+
+@pytest.fixture(autouse=True)
 def _awake_clock_starts_fresh():
     """A test with a fake clock lets the computer "sleep": the next one must not start with that sleep.  Reset before and
     after every test; afterwards the clock may still be the fake one, so the next reset counts."""

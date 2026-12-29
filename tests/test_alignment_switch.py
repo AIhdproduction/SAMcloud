@@ -379,7 +379,7 @@ def test_the_old_classified_cloud_is_not_exported_with_new_coordinates(tmp_path,
     _finished(tmp_path)
     manager = ProcessingManager(SimpleNamespace(projects=SimpleNamespace(load=lambda _path: {"settings": {}})))
     started: list[int] = []
-    monkeypatch.setattr(manager, "_start_export", lambda *_a: started.append(1))
+    monkeypatch.setattr(manager, "_start_export", lambda *_a, **_k: started.append(1))
     monkeypatch.setattr(manager, "_ensure_georeference", lambda _path: None)
     manager.export_las(tmp_path)
     _restart(tmp_path, monkeypatch, "--control-points-mode", "after_alignment")

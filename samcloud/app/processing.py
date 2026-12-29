@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from samcloud.acquisition.recordings import is_combined, recording_argument
 from samcloud.acquisition.scan import is_scan, pye57_missing
 from samcloud.acquisition.video import effective_image_directory
 from samcloud.app import splat_jobs
+from samcloud.app.explorer import exported_las_path, show_in_explorer
 from samcloud.app.continue_run import ADJUSTMENT, CLASSIFICATION, next_step
 from samcloud.app.control_point_text import control_point_error_text
 from samcloud.app.i18n import catalogue, t
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from samcloud.app.state import ApplicationState
 
 
+LOGGER = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _WINDOWS_NO_CONSOLE = 0x08000000
 CONTROL_POINTS_FAILED = "The control points did not pass the check."
@@ -156,7 +159,7 @@ class ProcessingManager:
             raise
         self._track(project_directory, "control_points", process)
 
-    def _track(self, directory: Path, mode: str, process: subprocess.Popen) -> None:
+    def _track(self, directory: Path, mode: str, process: subprocess.Popen, *, open_on_finish: bool = False) -> None:
         """Keep the launcher visible even before the engine writes its own lock, and across app restarts."""
         phase = {"control_points": "control_points", "resume": "dense_cloud", "reclassify": "classification",
                  "refine": "refinement", "export": "splat", "continue": "splat"}.get(mode, "acquisition")
@@ -165,7 +168,7 @@ class ProcessingManager:
         with self._lock:
             self._jobs[directory] = process
         if mode == "export":
-            Thread(target=self._watch_export, args=(directory, process), daemon=True).start()
+            Thread(target=self._watch_export, args=(directory, process, open_on_finish), daemon=True).start()
         else:
             Thread(target=self._watch_pipeline, args=(directory, mode, process), daemon=True).start()
 
@@ -248,7 +251,7 @@ class ProcessingManager:
             raise
         self._track(project_directory, mode, process)
 
-    def export_las(self, project_directory: Path) -> None:
+    def export_las(self, project_directory: Path, *, open_on_finish: bool = False) -> None:
         """Export the classified PLY to LAS as a separate manual action."""
         project_directory = project_directory.resolve()
         if self.is_running(project_directory):
@@ -269,9 +272,15 @@ class ProcessingManager:
             folder, _state = full_cloud(project_directory)
             if folder is None:
                 raise ValueError(t("processing.error.classified_missing"))
-            self._start_export(project_directory, project, [
-                sys.executable, "-m", "samcloud.scan.classify", "--project", str(project_directory),
-                "--tiling", folder.parent.name, "--full-only"])
+            self._start_export(
+                project_directory,
+                project,
+                [
+                    sys.executable, "-m", "samcloud.scan.classify", "--project", str(project_directory),
+                    "--tiling", folder.parent.name, "--full-only",
+                ],
+                open_on_finish=open_on_finish,
+            )
             return
 
         settings = project.get("settings", {})
@@ -312,9 +321,16 @@ class ProcessingManager:
 
         if clip_polygon_lv95(project_directory) is not None or clip_polygon_local(project_directory) is not None:
             command.extend(["--clip-geojson", str(project_directory / BOUNDARY_GEOJSON)])
-        self._start_export(project_directory, project, command)
+        self._start_export(project_directory, project, command, open_on_finish=open_on_finish)
 
-    def _start_export(self, project_directory: Path, project: dict, command: list[str]) -> None:
+    def _start_export(
+        self,
+        project_directory: Path,
+        project: dict,
+        command: list[str],
+        *,
+        open_on_finish: bool = False,
+    ) -> None:
         project.setdefault("workflow", {})["export"] = "running"
         project.setdefault("processing", {}).update({
             "last_error": "",
@@ -330,7 +346,7 @@ class ProcessingManager:
             project.setdefault("processing", {})["last_error"] = str(error)
             self._state.projects.save(project_directory, project)
             raise
-        self._track(project_directory, "export", process)
+        self._track(project_directory, "export", process, open_on_finish=open_on_finish)
 
     def refine_from_cache(self, project_directory: Path) -> None:
         """Re-run only workflow step 6 from the project's processing cache."""
@@ -786,7 +802,12 @@ class ProcessingManager:
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def _watch_export(self, project_directory: Path, process: subprocess.Popen[str]) -> None:
+    def _watch_export(
+        self,
+        project_directory: Path,
+        process: subprocess.Popen[str],
+        open_on_finish: bool = False,
+    ) -> None:
         return_code = process.wait()
         if not self._owns_result(project_directory, process):
             return
@@ -812,6 +833,13 @@ class ProcessingManager:
                 "detail": project["processing"]["last_error"],
             })
         self._state.projects.save(project_directory, project)
+        if return_code == 0 and open_on_finish:
+            output = exported_las_path(project_directory, project)
+            if output is not None:
+                try:
+                    show_in_explorer(output)
+                except OSError as error:
+                    LOGGER.warning("Could not open Explorer for %s: %s", output, error)
         with self._lock:
             self._jobs.pop(project_directory, None)
 
