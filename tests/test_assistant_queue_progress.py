@@ -93,7 +93,12 @@ async def test_progress_count_rises_with_reports_and_shows_badges(
             await _eventually(lambda: _has(user, "assistant-queue-send"))
             user.find(marker="assistant-queue-send").click()
 
-            await _eventually(lambda: e0.is_set() and _has(user, "assistant-queue-progress-bar"))
+            await _eventually(
+                lambda: e0.is_set()
+                and _has(user, "assistant-queue-progress-bar")
+                and "0 of 3 requests handled" in _element(user, "assistant-queue-progress").text
+                and all(_element(user, f"assistant-queue-status-{number}").text == "In progress" for number in (1, 2, 3))
+            )
             progress = _element(user, "assistant-queue-progress")
             bar = _element(user, "assistant-queue-progress-bar")
             activity = _element(user, "assistant-queue-activity")
@@ -166,7 +171,13 @@ async def test_several_packets_show_waiting_and_in_progress_badges(
             await _eventually(lambda: _has(user, "assistant-queue-send"))
             user.find(marker="assistant-queue-send").click()
 
-            await _eventually(lambda: e1.is_set() and _has(user, "assistant-queue-progress"))
+            await _eventually(
+                lambda: e1.is_set()
+                and _has(user, "assistant-queue-progress")
+                and "0 of 3 requests handled" in _element(user, "assistant-queue-progress").text
+                and "Packet 1 of 3" in _element(user, "assistant-queue-progress").text
+                and _element(user, "assistant-queue-status-1").text == "In progress"
+            )
             assert "0 of 3 requests handled" in _element(user, "assistant-queue-progress").text
             assert "Packet 1 of 3" in _element(user, "assistant-queue-progress").text
             assert _element(user, "assistant-queue-status-1").text == "In progress"
@@ -174,7 +185,12 @@ async def test_several_packets_show_waiting_and_in_progress_badges(
             assert _element(user, "assistant-queue-status-3").text == "Waiting"
 
             g1.set()
-            await _eventually(lambda: e2.is_set() and "1 of 3 requests handled" in _element(user, "assistant-queue-progress").text)
+            await _eventually(
+                lambda: e2.is_set()
+                and "1 of 3 requests handled" in _element(user, "assistant-queue-progress").text
+                and "Packet 2 of 3" in _element(user, "assistant-queue-progress").text
+                and _element(user, "assistant-queue-status-2").text == "In progress"
+            )
             assert "Packet 2 of 3" in _element(user, "assistant-queue-progress").text
             assert _element(user, "assistant-queue-status-1").text == "Proposed"
             assert _element(user, "assistant-queue-status-2").text == "In progress"
