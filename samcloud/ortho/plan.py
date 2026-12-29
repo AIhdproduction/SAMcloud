@@ -1863,6 +1863,13 @@ def _generate_indoor_clean_plan(
         shell_points = None
         save_plan_model(plan_model, cache_dir)
         _store_pass1_snapshot(cache_dir, openings_3d_info, result.settings_fingerprint)
+        if scan is None:
+            # Keep the unmodified detection as the seed for photo-based opening refinement.
+            from samcloud.ortho.vector.wall_cleanup import finish_walls
+
+            finished = _plan_stage(plan_stage_failures, "wall_cleanup", lambda: finish_walls(project, plan_model))
+            if finished is not None and finished is not plan_model:
+                save_plan_model(finished, cache_dir)
     except Exception:
         _LOGGER.warning("plan_model.json sidecar could not be written; DXF unaffected; IFC export will be stale", exc_info=True)
     report_progress(progress, 1.0, "Indoor clean DXF plan generation complete")

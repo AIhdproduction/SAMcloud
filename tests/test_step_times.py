@@ -366,3 +366,61 @@ def test_the_run_report_feeds_the_record(tmp_path):
     summary.times = StepTimes(tmp_path, "1")
     summary.record_stage("Dense stereo", 12.0)
     assert _seconds(tmp_path, "Dense stereo") == 12
+
+
+def test_reused_step_never_overwrites_real_duration(tmp_path):
+    first = StepTimes(tmp_path, "1")
+    first.record("SAM3 classification", 420.0)
+    second = _next(tmp_path, "2")
+    second.record("SAM3 classification", 0.0)
+    assert second.seconds("SAM3 classification") == 420.0
+
+
+def test_dxf_recompute_keeps_previous_real_step_durations(tmp_path):
+    from samcloud.app.pages.home import _processing_time_summary
+    from samcloud.dxf.jobs import write_dxf_run_metrics
+    from samcloud.engine.auto_dxf import _combine_metrics
+
+    _metrics(tmp_path, "01T10", {"Sparse reconstruction": 500}, 500)
+    StepTimes.load(tmp_path, "1").record("Sparse reconstruction", 500)
+    write_dxf_run_metrics(tmp_path, {
+        "action": "run_all", "level": "EG", "status": "completed",
+        "started_at": "2030-01-01T00:00:00+00:00", "finished_at": "2030-01-01T00:02:00+00:00",
+        "total_seconds": 120.0,
+        "step_seconds": {"Build orthophoto": 40.0, "Segment orthophoto": 50.0, "Generate clean plan": 20.0,
+                         "Refine openings": 6.0, "Export DXF": 4.0},
+    })
+    write_dxf_run_metrics(tmp_path, {
+        "action": "run_all", "level": "EG", "status": "completed",
+        "started_at": "2030-01-01T01:00:00+00:00", "finished_at": "2030-01-01T01:00:05+00:00",
+        "total_seconds": 5.0,
+        "step_seconds": {"Build orthophoto": 0.0, "Segment orthophoto": 0.0, "Generate clean plan": 0.0,
+                         "Refine openings": 0.0, "Export DXF": 4.8},
+        "reused_steps": ["Build orthophoto", "Segment orthophoto", "Generate clean plan", "Refine openings"],
+    })
+    saved = json.loads((tmp_path / "reports" / "dxf_run_metrics.json").read_text(encoding="utf-8"))
+    assert saved["step_seconds"]["Build orthophoto"] == 40.0
+    assert saved["step_seconds"]["Segment orthophoto"] == 50.0
+    assert saved["step_seconds"]["Export DXF"] == 4.8
+    assert saved["total_seconds"] >= 120.8
+
+    # Rerun of same storey inside _combine_metrics must not double-count reused steps.
+    run1 = {"level": "EG", "status": "completed", "started_at": "t0", "finished_at": "t1",
+            "total_seconds": 100.0, "step_seconds": {"Build orthophoto": 40.0, "Export DXF": 60.0}}
+    run2 = {"level": "EG", "status": "completed", "started_at": "t1", "finished_at": "t2",
+            "total_seconds": 10.0, "step_seconds": {"Build orthophoto": 40.0, "Export DXF": 10.0},
+            "reused_steps": ["Build orthophoto"]}
+    _combine_metrics(tmp_path, [run1, run2], ["EG", "EG"])
+    combined = json.loads((tmp_path / "reports" / "dxf_run_metrics.json").read_text(encoding="utf-8"))
+    assert combined["step_seconds"]["Build orthophoto"] == 40.0
+    assert combined["step_seconds"]["Export DXF"] == 70.0
+
+    # When only 0.0 s of a reused DXF export exists on disk, home summary reports reused_unrecorded.
+    legacy = tmp_path / "legacy"
+    (legacy / "reports").mkdir(parents=True, exist_ok=True)
+    _metrics(legacy, "01T10", {"Sparse reconstruction": 500}, 500)
+    (legacy / "reports" / "dxf_run_metrics.json").write_text(json.dumps({
+        "status": "completed", "total_seconds": 0.0, "step_seconds": {"Build orthophoto": 0.0, "Export DXF": 0.0},
+    }), encoding="utf-8")
+    summary = _processing_time_summary(legacy)
+    assert summary is not None and summary["dxf_pending"] is False and summary["dxf_reused_unrecorded"] is True

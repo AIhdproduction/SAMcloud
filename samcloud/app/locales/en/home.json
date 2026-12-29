@@ -133,6 +133,7 @@
     "open_dxf": "Open DXF/IFC",
     "total": "Total",
     "not_created": "not created yet",
+    "reused_no_time": "reused, time not recorded",
     "total_time": "Total processing time: {time}",
     "storage": "Storage: {size} GB"
   },

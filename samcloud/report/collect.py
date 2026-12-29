@@ -79,6 +79,7 @@ from samcloud.colmap.capture_sources import load_report
 from samcloud.core.licence_status import licence_status
 from samcloud.report import metrics
 from samcloud.report import run_metrics_writer as writer
+from samcloud.report.textutil import is_runtime_group_step
 from samcloud.engine import step_times
 
 LOGGER = logging.getLogger(__name__)
@@ -650,18 +651,109 @@ def _class_names_from_summary(counts: dict[str, Any]) -> list[str]:
     return list(counts)
 
 
+def _per_class_to_named(per_class: dict[str, Any], names: list[str]) -> tuple[dict[str, int], int]:
+    counts: dict[str, int] = {}
+    unknown = 0
+    for key, value in per_class.items():
+        count = int(_num(value) or 0)
+        try:
+            cid = int(key)
+        except (TypeError, ValueError):
+            if str(key).lower() == "unknown":
+                unknown += count
+            else:
+                counts[str(key)] = count
+            continue
+        if cid == 0:
+            unknown += count
+        elif 1 <= cid <= len(names):
+            counts[names[cid - 1]] = count
+    return counts, unknown
+
+
+def _final_class_counts(b: _Builder, settings: dict[str, Any], run_metrics: dict[str, Any] | None) -> tuple[dict[str, int], int, int] | None:
+    """Per-class counts of the finished cloud if already stored (never reads the full cloud PLY)."""
+    names = writer.classification_class_names(settings.get("class_set"))
+    if not names:
+        return None
+    later_level = _dict(b.json("reports/level_fill.json"))
+    later_applied = later_level.get("mode") == "apply" and bool(_num(later_level.get("added_points")))
+    expected_final = _num(later_level.get("final_points")) if later_applied and _num(later_level.get("final_points")) else _num(
+        _dict(run_metrics).get("classified_points")
+    )
+    if later_applied and isinstance(later_level.get("per_class"), dict):
+        counts, unknown = _per_class_to_named(later_level["per_class"], names)
+        total = int(_num(later_level.get("final_points")) or (sum(counts.values()) + unknown))
+        return counts, unknown, total
+    for entry in reversed(_list(settings.get("point_counts"))):
+        entry_dict = _dict(entry)
+        per_class = entry_dict.get("per_class")
+        if not isinstance(per_class, dict) or not per_class:
+            continue
+        entry_points = _num(entry_dict.get("points"))
+        if expected_final is not None and entry_points is not None and int(entry_points) != int(expected_final):
+            return None
+        counts, unknown = _per_class_to_named(per_class, names)
+        total = int(entry_points or (sum(counts.values()) + unknown))
+        return counts, unknown, total
+    fusion = _dict(settings.get("surface_fusion"))
+    if not isinstance(fusion.get("per_class"), dict):
+        fusion = _dict(b.json("products/dense/surface_fusion.json"))
+    if isinstance(fusion.get("per_class"), dict) and _num(fusion.get("final_points")) is not None:
+        fusion_final = int(_num(fusion.get("final_points")) or 0)
+        post_changed = (
+            later_applied
+            or bool(_num(_dict(settings.get("plane_fill")).get("added_points")))
+            or bool(_num(_dict(settings.get("indoor_cleanup")).get("deleted_points")))
+            or bool(_num(_dict(settings.get("level_fill")).get("added_points")))
+            or bool(_num(_dict(settings.get("window_filter")).get("removed_points")))
+        )
+        if not post_changed and (expected_final is None or fusion_final == int(expected_final)):
+            counts, unknown = _per_class_to_named(fusion["per_class"], names)
+            return counts, unknown, fusion_final
+    return None
+
+
 def _classification(b: _Builder) -> Section:
     summary = b.json("reports/classification_summary.json")
     run_metrics = b.run_metrics()
     settings = _dict(_dict(run_metrics).get("settings"))
     processing = _dict(b.processing())
-    if not summary:
+    final_counts = _final_class_counts(b, settings, run_metrics)
+    if not summary and not final_counts:
         return b.finish()
     b.derived = True
-    counts = _dict(summary.get("class_counts"))
-    unknown = int(_num(summary.get("unknown_points")) or 0)
-    total = _num(summary.get("point_count")) or (sum(int(_num(v) or 0) for v in counts.values()) + unknown)
-    instances = _dict(_dict(summary.get("instances")).get("per_class"))
+    summary_dict = _dict(summary)
+    if final_counts is not None:
+        counts, unknown, total = final_counts
+        instances = {}
+        counts_stage: str | None = "final"
+    else:
+        counts = _dict(summary_dict.get("class_counts"))
+        unknown = int(_num(summary_dict.get("unknown_points")) or 0)
+        total = _num(summary_dict.get("point_count")) or (sum(int(_num(v) or 0) for v in counts.values()) + unknown)
+        instances = _dict(_dict(summary_dict.get("instances")).get("per_class"))
+        final_points = _num(_dict(run_metrics).get("classified_points")) or _num(_dict(settings.get("surface_fusion")).get("final_points"))
+        later_level = _dict(b.json("reports/level_fill.json"))
+        later_applied = later_level.get("mode") == "apply" and bool(_num(later_level.get("added_points")))
+        if later_applied and _num(later_level.get("final_points")):
+            final_points = _num(later_level.get("final_points"))
+        changed_after = (
+            (final_points is not None and total is not None and int(final_points) != int(total))
+            or later_applied
+            or any(
+                bool(_num(_dict(settings.get(key)).get(field)))
+                for key, field in (
+                    ("depth_fill", "added_points"),
+                    ("plane_fill", "added_points"),
+                    ("indoor_cleanup", "deleted_points"),
+                    ("level_fill", "added_points"),
+                    ("window_filter", "removed_points"),
+                )
+            )
+            or _num(_dict(settings.get("surface_fusion")).get("final_points")) is not None
+        )
+        counts_stage = "before_refinement" if changed_after else None
     classes = [{"name": name, "points": int(_num(value) or 0),
                 "share_pct": (int(_num(value) or 0) / total * 100.0) if total else None,
                 "instances": instances.get(name)}
@@ -684,11 +776,12 @@ def _classification(b: _Builder) -> Section:
                        for name, item in _dict(histogram.get("per_class")).items()}
     b.has = True
     b.data = {
-        "model": summary.get("mode"), "engine": summary.get("engine"),
-        "thresholds": {"background": _num(summary.get("background_threshold")),
-                       "query": _num(summary.get("query_threshold"))},
+        "model": summary_dict.get("mode"), "engine": summary_dict.get("engine"),
+        "thresholds": {"background": _num(summary_dict.get("background_threshold")),
+                       "query": _num(summary_dict.get("query_threshold"))},
         "classes": classes, "unknown_points": unknown, "total_points": total,
         "confidence_histogram": histogram, "per_class_percentiles": percentiles,
+        **({"counts_stage": counts_stage} if counts_stage else {}),
     }
     return b.finish()
 
@@ -712,18 +805,20 @@ def _later_stages(b: _Builder, stages: list[Any], final: Any) -> list[dict[str, 
 def _refinement(b: _Builder) -> Section:
     processing = _dict(b.processing())
     run_metrics = b.run_metrics()
+    plane_disabled = metrics.plane_fill_disabled_by_config(b.project_dir, run_metrics)
     stages = _list(processing.get("refinement_stages"))
     if stages:
         b.run = True
     elif run_metrics:
         warnings = metrics.log_warnings(b.project_dir / "reports" / "run_summary.txt")
-        stages = metrics.refinement_stages(run_metrics, warnings)
+        stages = metrics.refinement_stages(run_metrics, warnings, plane_fill_disabled=plane_disabled)
         b.derived = True
     if not stages:
         return b.finish("not_run" if not b.corrupt else "error")
     fusion = _dict(_dict(_dict(run_metrics).get("settings")).get("surface_fusion"))
     final = _dict(run_metrics).get("classified_points") or fusion.get("final_points")
-    stages = [*stages, *_later_stages(b, stages, final)]
+    stages = metrics.normalize_refinement_stages([*stages, *_later_stages(b, stages, final)],
+                                                 run_metrics, plane_fill_disabled=plane_disabled)
     b.has = True
     b.data = {"stages": stages, "final_points": final}
     status = "ok" if any(not _dict(s).get("skipped") for s in stages) else "not_run"
@@ -782,11 +877,22 @@ def _drawing_steps(details: list[dict[str, Any]], times: dict[str, Any]) -> list
     """The rows of the DXF/IFC, whose sum is the time the overview shows. The files of the export jobs hold the steps of the
     last job only, so they are listed when they are about all of it; otherwise the stages of the run (a scan) are."""
     whole = times["groups"].get(step_times.DXF)
-    if whole is None:  # not made, or being made
+    if whole is None:  # not made, being made, or only reused steps with 0.0 s known
+        if (step_times.DXF not in times["running"] and not times["stages"].get(step_times.DXF)
+                and any(step.get("reused") and not is_runtime_group_step(step.get("name")) for step in details)):
+            return [
+                step for step in details
+                if (not is_runtime_group_step(step.get("name")) and step.get("reused")) or (step.get("seconds") or 0.0) > 0
+            ]
         return []
     known = sum(step["seconds"] or 0.0 for step in details)
-    if not whole / 2 <= known <= whole + 1:
-        details = [{"name": name, "seconds": round(seconds, 1)} for name, seconds in times["stages"][step_times.DXF].items()]
+    has_reused = any(step.get("reused") and not is_runtime_group_step(step.get("name")) for step in details)
+    if not (whole / 2 <= known <= whole + 1) and not (has_reused and known <= whole + 1 and not times["stages"].get(step_times.DXF)):
+        details = [
+            {"name": name, "seconds": round(seconds, 1)}
+            for name, seconds in times["stages"][step_times.DXF].items()
+            if not is_runtime_group_step(name) or seconds > 0
+        ]
         known = sum(step["seconds"] for step in details)
     if whole - known >= 1:
         rest = next((step for step in details if step["name"] == "DXF/IFC"), None)
@@ -801,12 +907,36 @@ def _runtimes(b: _Builder) -> Section:
     run_metrics = b.run_metrics()
     times = step_times.summary(b.project_dir)
     if times:  # the same times as in the overview
-        steps = [{"name": "Gaussian splat" if name == "Splat" else name, "seconds": round(seconds, 1)}
-                 for group, stages in times["stages"].items() if group not in (step_times.DXF, step_times.OTHER) for name, seconds in stages.items()]
+        steps = [
+            {"name": "Gaussian splat" if name == "Splat" else name, "seconds": round(seconds, 1)}
+            for group, stages in times["stages"].items()
+            if group not in (step_times.DXF, step_times.OTHER)
+            for name, seconds in stages.items()
+            if not is_runtime_group_step(name) or seconds > 0
+        ]
     else:
-        steps = [{"name": name, "seconds": _num(value)} for name, value in _dict(_dict(run_metrics).get("stage_seconds")).items()]
-    drawings = [{"name": name, "seconds": _num(value)}
-                for name, value in _dict(_dict(b.json("reports/dxf_run_metrics.json")).get("step_seconds")).items()]
+        steps = [
+            {"name": name, "seconds": _num(value)}
+            for name, value in _dict(_dict(run_metrics).get("stage_seconds")).items()
+            if not is_runtime_group_step(name) or (_num(value) or 0.0) > 0.0
+        ]
+    dxf_metrics = _dict(b.json("reports/dxf_run_metrics.json"))
+    reused_steps = {str(name) for name in _list(dxf_metrics.get("reused_steps"))}
+    drawings = [
+        {
+            "name": name,
+            "seconds": _num(value),
+            **(
+                {"reused": True}
+                if not is_runtime_group_step(name)
+                and (_num(value) or 0.0) <= 0.0
+                and (name in reused_steps or dxf_metrics.get("status") in ("completed", None))
+                else {}
+            ),
+        }
+        for name, value in _dict(dxf_metrics.get("step_seconds")).items()
+        if not is_runtime_group_step(name) or (_num(value) or 0.0) > 0.0
+    ]
     environment = b.json("products/environment/environment_report.json")
     drawings += [{"name": f"environment: {name}", "seconds": _num(_dict(value).get("seconds"))}
                  for name, value in _dict(_dict(environment).get("steps")).items()]
@@ -817,7 +947,7 @@ def _runtimes(b: _Builder) -> Section:
     else:
         dataset = _dict(b.json("reports/dataset_report.json"))
         hardware = _dict(dataset.get("hardware")) or None
-    if times and (rest := times["groups"].get(step_times.OTHER)):
+    if times and (rest := times["groups"].get(step_times.OTHER)) and rest > 0:
         steps.append({"name": "Other steps", "seconds": round(rest, 1)})
     b.derived = bool(steps)
     b.has = bool(steps) or bool(hardware)
@@ -826,50 +956,95 @@ def _runtimes(b: _Builder) -> Section:
     return b.finish()
 
 
+def _is_ai_incomplete_warning(line: str) -> bool:
+    lower = line.lower()
+    return ("ai review" in lower and "incomplete" in lower) or ("ki-prüfung" in lower and "unvollständig" in lower)
+
+
+def _splat_is_done(project_dir: Path) -> bool:
+    try:
+        from samcloud.splat.meta import load_splat_status
+
+        state = load_splat_status(project_dir)
+        return bool(state and state.get("state") == "done" and not state.get("outdated"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _appendix(b: _Builder, alignment: Section, language: str | None = None) -> Section:
     processing = _dict(b.processing())
     images = [{"name": i.get("name"), "camera_id": i.get("camera_id"), "reprojection_rms_px": i.get("reprojection_rms_px")}
               for i in map(_dict, _list(alignment.data.get("images")))]
-    warnings = _list(processing.get("warnings"))
+    base_warnings = _list(processing.get("warnings"))
     from samcloud.dxf.ai_review import cloud_unreadable
+    from samcloud.report import log_messages
     from samcloud.report.i18n_text import Translator
 
     tr = Translator(language)
 
     reviews = []
+    ai_warnings: list[str] = []
+    finished_ai_scopes: set[str] = set()
+    incomplete_ai_scopes: set[str] = set()
     for path in sorted((b.project_dir / "reports").glob("ai_review_*.json")):
         data = b.json(str(path.relative_to(b.project_dir)), (list, dict))
         runs = data if isinstance(data, list) else _list(_dict(data).get("runs"))
-        latest = _dict(runs[-1]) if runs else {}
+        latest = next((_dict(r) for r in reversed(runs) if _dict(r).get("status") != "skipped"),
+                      _dict(runs[-1]) if runs else {})
         scope = str(latest.get("scope") or path.stem.removeprefix("ai_review_") or "-")
         if latest.get("model") and latest.get("status") != "skipped":
             reviews.append({"scope": scope, "provider": latest.get("provider"), "model": latest["model"]})
         if cloud_unreadable(latest):
-            warnings.append(tr("app.ai_cloud_unreadable", scope=scope))
+            ai_warnings.append(tr("app.ai_cloud_unreadable", scope=scope))
         if latest.get("status") == "incomplete":
+            incomplete_ai_scopes.add(scope)
             reason = str(latest.get("reason") or latest.get("stop_reason") or "-")
-            warnings.append(tr("app.ai_incomplete", scope=scope, reason=reason))
+            ai_warnings.append(tr("app.ai_incomplete", scope=scope, reason=reason))
+        elif latest.get("status") in ("ok", "no_changes"):
+            finished_ai_scopes.add(scope)
     for path in sorted((b.project_dir / "reports").glob("ai_advisor_*.json")):
         advisor = _dict(b.json(str(path.relative_to(b.project_dir))))
         if advisor.get("model"):
             entry = {key: advisor.get(key) for key in ("scope", "provider", "model")}
             if entry not in reviews:
                 reviews.append(entry)
-    if warnings:
+    if base_warnings:
+        warnings = list(dict.fromkeys([*base_warnings, *ai_warnings]))
         b.run = True
     else:
         run_id = _dict(b.run_metrics()).get("run_id")
         logs = [b.project_dir / "reports" / f"pipeline_{run_id}.log"] if run_id else []
         logs.append(b.project_dir / "reports" / "pipeline.log")
+        log_warns: list[str] = []
         for log in logs:
             if log.is_file():
-                warnings = metrics.log_warnings(log)
+                log_warns = metrics.log_warnings(log)
                 b.derived = True
                 break
         summary_warnings = metrics.log_warnings(b.project_dir / "reports" / "run_summary.txt")
-        merged = list(dict.fromkeys([*warnings, *summary_warnings]))
         b.derived = b.derived or bool(summary_warnings)
-        warnings = merged
+        warnings = list(dict.fromkeys([*log_warns, *summary_warnings, *ai_warnings]))
+    splat_done = _splat_is_done(b.project_dir)
+
+    def keep_warning(line: str) -> bool:
+        text = str(line)
+        if splat_done:
+            matched = log_messages.match(text)
+            if (matched and matched[0] in ("splat_missing", "splat_failed")) or (
+                    "The splat was not created; the point cloud is not affected" in text):
+                return False
+        if finished_ai_scopes and _is_ai_incomplete_warning(text):
+            for scope in incomplete_ai_scopes:
+                if f"({scope})" in text or re.search(rf"\b{re.escape(scope)}\b", text):
+                    return True
+            for scope in finished_ai_scopes:
+                if f"({scope})" in text or re.search(rf"\b{re.escape(scope)}\b", text):
+                    return False
+            if not incomplete_ai_scopes:
+                return False
+        return True
+
+    warnings = [str(w) for w in warnings if keep_warning(str(w))]
     agreement = []  # model vs photo per element (samcloud.assistant.photo_compare, written by the AI review)
     for path in sorted((b.project_dir / "reports").glob("photo_agreement_*.json")):
         data = _dict(b.json(str(path.relative_to(b.project_dir)), (dict,)))

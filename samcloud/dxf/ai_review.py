@@ -1567,6 +1567,13 @@ def run_review_step(
             str(report.get("model") or getattr(settings, "model", "") or ""),
             log,
         )
+    if kind == "indoor" and report.get("status") in ("ok", "no_changes", "incomplete"):
+        try:
+            from samcloud.ortho.vector.wall_cleanup import trim_after_review
+
+            trim_after_review(Path(project_dir), scope, report)
+        except Exception as error:  # Keep the reviewed plan and still export it.
+            log(f"AI review: skipped final wall trim ({error})")
     wanted = reexport if reexport is not None else bool(getattr(settings, "review_reexport", True))
     if wanted:
         refresh_exports(project_dir, scope, kind, report, exporter=exporter, logger=log, language=language)

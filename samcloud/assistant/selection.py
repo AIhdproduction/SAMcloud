@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 from shapely.geometry import Point, Polygon
 
-from samcloud.assistant.edits import ELEMENT_KINDS, _polygon_of, _room_polygon, find_element, snapshot, wall_band
+from samcloud.assistant.edits import ELEMENT_KINDS, _polygon_of, _room_polygon, _wall_axis, find_element, snapshot, wall_band
 from samcloud.bim.plan_model import BuildingPlan
 
 HIT_PRIORITY = ("opening", "furniture", "ceiling_object", "wall", "room")
@@ -256,6 +256,49 @@ def element_list(plan: BuildingPlan, filter: Any = None) -> list[dict[str, Any]]
     return rows
 
 
+_INLINE_ANGLE_DEG = 2.0
+_INLINE_OFFSET_M = 0.05
+_INLINE_MAX_GAP_M = 3.0
+_KINK_ANGLE_RANGE_DEG = (3.0, 25.0)
+
+
+def _wall_alignment_details(plan: BuildingPlan, wall: Any, band: Any, upm: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(in_line_with, kink) computed on the fly for ``wall`` without mutating the plan."""
+    try:
+        p0, _p1, u, length = _wall_axis(wall)
+    except Exception:  # noqa: BLE001 - degenerate wall
+        return [], []
+    p0_m, len_m = p0 / upm, length / upm
+    normal = np.asarray((-u[1], u[0]))
+    is_exterior = str(getattr(wall, "kind", "") or "").lower() == "exterior"
+    in_line: list[dict[str, Any]] = []
+    kinks: list[dict[str, Any]] = []
+    for other in plan.walls:
+        if other.id == wall.id or len(other.centreline) < 2:
+            continue
+        try:
+            q0, q1, v, _other_len = _wall_axis(other)
+            other_band = wall_band(other, upm)
+        except Exception:  # noqa: BLE001 - degenerate neighbour
+            continue
+        angle = math.degrees(math.acos(min(1.0, abs(float(u @ v)))))
+        q0_m, q1_m = q0 / upm, q1 / upm
+        s_q0, s_q1 = float((q0_m - p0_m) @ u), float((q1_m - p0_m) @ u)
+        s_min, s_max = min(s_q0, s_q1), max(s_q0, s_q1)
+        raw_gap = max(s_min - len_m, -s_max)
+        if angle <= _INLINE_ANGLE_DEG and -_INLINE_OFFSET_M <= raw_gap <= _INLINE_MAX_GAP_M:
+            facing_q = q0_m if ((s_q0 <= s_q1) if s_min >= len_m - _INLINE_OFFSET_M else (s_q0 >= s_q1)) else q1_m
+            if abs(float((facing_q - p0_m) @ normal)) <= _INLINE_OFFSET_M:
+                in_line.append({"id": other.id, "gap_m": _r(max(0.0, raw_gap))})
+        other_exterior = str(getattr(other, "kind", "") or "").lower() == "exterior"
+        if other_exterior == is_exterior and _KINK_ANGLE_RANGE_DEG[0] <= angle <= _KINK_ANGLE_RANGE_DEG[1]:
+            if other_band.distance(band) <= 1e-6 * upm:
+                kinks.append({"id": other.id, "angle_deg": _r(angle, 1)})
+    in_line.sort(key=lambda row: (row["gap_m"], str(row["id"])))
+    kinks.sort(key=lambda row: str(row["id"]))
+    return in_line, kinks
+
+
 def element_details(plan: BuildingPlan, element_id: str) -> dict[str, Any]:
     """Everything the read tools tell about one element (metres), with its IFC GlobalId and neighbours."""
     found = find_element(plan, element_id)
@@ -275,6 +318,9 @@ def element_details(plan: BuildingPlan, element_id: str) -> dict[str, Any]:
         details["openings"] = [o.id for o in plan.openings if o.host_wall_id == element.id]
         details["rooms"] = [r.id for r in plan.rooms if (p := _room_polygon(r)) is not None and p.distance(band) <= 0.05 * upm]
         details["joins"] = [w.id for w in plan.walls if w.id != element.id and len(w.centreline) >= 2 and wall_band(w, upm).distance(band) <= 1e-6 * upm]
+        in_line, kinks = _wall_alignment_details(plan, element, band, upm)
+        details["in_line_with"] = in_line
+        details["kink"] = kinks
         details["height_source"] = element.height_source
         details["face_a_side"] = "given" if element.face_a else "right of the centreline direction"
     elif kind == "opening":

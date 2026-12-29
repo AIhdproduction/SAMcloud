@@ -311,7 +311,8 @@ def build_processing_metrics(project_dir: Path, run_id: str, run_metrics: dict[s
             lambda: metrics.confidence_histogram(path, class_names=classification_class_names(class_set),
                                                  placeholder_values=placeholder_confidences(project_dir)))
     stages = guarded("refinement_stages", lambda: metrics.refinement_stages(
-        run_metrics or {}, metrics.log_warnings(project_dir / "reports" / "run_summary.txt")))
+        run_metrics or {}, metrics.log_warnings(project_dir / "reports" / "run_summary.txt"),
+        plane_fill_disabled=metrics.plane_fill_disabled_by_config(project_dir, run_metrics)))
     warnings.extend(metrics.log_warnings(project_dir / "reports" / "pipeline.log"))
     return {
         "report_version": REPORT_VERSION, "run_id": run_id,

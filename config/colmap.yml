@@ -253,10 +253,17 @@ dense_reconstruction:
     wall_min_seen_views: 3    # a wall plane whose points (median) fewer views see is a wall behind a wall -> removed
     point_min_seen_views: 2   # a point fewer cameras see ...
     point_hidden_views: 10    # ... but hidden behind a nearer surface in 10+ views (behind wall/ceiling) is removed
-    # Walls: only the building's two main directions, snapped along their measured length;
-    # parallel copies facing the same way within 20 cm become one wall.
+    # Keep the main grid and allow a few other directions measured on continuous wall faces.
     plane_manhattan: true
     plane_manhattan_deg: 4.0
+    plane_extra_directions: true
+    plane_extra_max: 4
+    plane_extra_min_share: 0.002  # fraction of horizontal wall normals supporting a peak
+    plane_extra_min_length_m: 1.5
+    plane_gap_m: 0.30  # split the measured span at gaps, even on the same grid line
+    # Splitting walls at gaps creates many separate pieces in a whole flat (74 observed), so 40 left the rest unsmoothed.
+    plane_max_planes: 100
+    # Parallel copies facing the same way within 20 cm become one wall.
     plane_duplicate_m: 0.20
     # Class coherence for the large classes (no wall points on the sofa and vice versa).
     class_coherence: true

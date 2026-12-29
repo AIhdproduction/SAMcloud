@@ -114,6 +114,33 @@ _IMAGES_NOTE = {
     "en": "Section image(s) for the tool results above (dark = occupied, north up).",
 }
 
+WORKING_ORDER: dict[str, str] = {
+    "en": (
+        "Working order:\n"
+        "- The user has seen the place; take their statement as true and do it, unless measurements AND photos clearly "
+        "contradict: then ask.\n"
+        "- Look first: element_details, photos of the place, splat; the point cloud alone can be wrong (filled or "
+        "snapped points).\n"
+        "- Make the finished state right, not only the named element: neighbours, rooms, openings go along; a wall in "
+        "one line runs straight.\n"
+        "- After the edit check the result (element_details of changed and neighbouring elements, one photo or "
+        "section); fix anything left over.\n"
+        "- In the reason, state what you checked."
+    ),
+    "de": (
+        "Arbeitsfolge:\n"
+        "- Der Benutzer kennt den Ort; nimm seine Aussage als wahr und setze sie um, ausser Messungen UND Fotos "
+        "widersprechen klar: dann nachfragen.\n"
+        "- Zuerst hinschauen: element_details, Fotos der Stelle, Splat; die Punktwolke allein kann falsch sein "
+        "(gefüllte oder gefangene Punkte).\n"
+        "- Den fertigen Zustand richtig machen, nicht nur das genannte Element: Nachbarn, Räume, Öffnungen gehen "
+        "mit; eine Wand auf einer Linie läuft gerade.\n"
+        "- Nach der Änderung das Ergebnis prüfen (element_details der geänderten und benachbarten Elemente, ein Foto "
+        "oder Schnitt); Reste beheben.\n"
+        "- In der Begründung nennen, was geprüft wurde."
+    ),
+}
+
 _LABELS = {
     "de": {"intro": "Kontext (SAMcloud, Planmeter):", "selection": "Auswahl des Benutzers", "none": "keine",
            "elements": "Elemente", "more": "weitere: list_elements verwenden", "units": "Einheiten",
@@ -186,6 +213,11 @@ def qa_feedback(findings: list[dict[str, Any]], lang: str | None = None) -> str:
 
 def images_note(lang: str | None = None) -> str:
     return _IMAGES_NOTE[_lang(lang)]
+
+
+def working_order(lang: str | None = None) -> str:
+    """Short working order for chat and request turns (at most 110 words)."""
+    return WORKING_ORDER[_lang(lang)]
 
 
 def format_findings(findings: list[dict[str, Any]], limit: int = 8) -> str:
@@ -310,8 +342,8 @@ def context_message(plan: BuildingPlan, selection: list[dict[str, Any]] | None, 
     return f"{labels['intro']}\n{text}"
 
 
-__all__ = ["REVIEW_VERDICTS", "context_message", "format_findings", "images_note", "ordered_elements", "parse_review_lessons",
-           "parse_review_line", "parse_review_suggestions", "qa_feedback", "review_batch_prompt", "review_cluster_prompt", "review_final_prompt", "review_system_extra", "system_prompt", "tier_rule"]
+__all__ = ["REVIEW_VERDICTS", "WORKING_ORDER", "context_message", "format_findings", "images_note", "ordered_elements", "parse_review_lessons",
+           "parse_review_line", "parse_review_suggestions", "qa_feedback", "review_batch_prompt", "review_cluster_prompt", "review_final_prompt", "review_system_extra", "system_prompt", "tier_rule", "working_order"]
 
 
 # ------------------------------------------------------------------------------------------- automatic review (batches)

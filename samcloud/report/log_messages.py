@@ -57,7 +57,7 @@ _PATTERNS = [(key, re.compile(pattern, re.DOTALL)) for key, pattern in (
     ("gpu_full", r"WARNING: The GPU memory was full for a moment: (?P<count>\d+) depth and normal maps of (?P<views>\d+) views are missing\. .*"),
     ("views_left_out", r"WARNING: (?P<count>\d+) of (?P<total>\d+) views have no depth map and are left out of the dense cloud: (?P<names>.*)"),
     ("views_without_map", r"WARNING: (?P<count>\d+) of (?P<total>\d+) views have no depth map\."),
-    ("splat_missing", r"WARNING: The splat was not created; the point cloud is not affected .*"),
+    ("splat_missing", r"WARNING: The splat was not created; the point cloud is not affected(?:\s.*|$)"),
     ("splat_failed", r"WARNING: The splat step could not run: (?P<error>.*)"),
     ("splat_eye_level", r"WARNING: The splat keeps its old eye level and start views; the point cloud is not affected\."),
     ("storage_skipped", r"WARNING: Storage compaction was skipped: (?P<error>.*)"),

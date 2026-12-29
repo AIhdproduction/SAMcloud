@@ -1094,6 +1094,7 @@ def _run_workflow_steps(
     cancel: CancelToken,
     logger: logging.Logger,
     timings: dict[str, float] | None = None,
+    reused: list[str] | None = None,
 ) -> None:
     """Run or skip ordered workflow steps while keeping overall progress monotonic.
 
@@ -1112,6 +1113,8 @@ def _run_workflow_steps(
             report(1.0, "skipped (up to date)")
             if timings is not None:
                 timings[name] = 0.0
+            if reused is not None:
+                reused.append(name)
             continue
         report(0.0, "starting")
         step_started = working_clock()
@@ -1165,10 +1168,13 @@ def dxf_run_metrics_path(project_dir: Path) -> Path:
 
 def write_dxf_run_metrics(project_dir: Path, metrics: dict[str, Any]) -> Path:
     """Write the run_all timing record atomically (temp file + replace)."""
+    from samcloud.engine.step_times import merge_dxf_metrics
+
     target = dxf_run_metrics_path(project_dir)
+    merged = merge_dxf_metrics(project_dir, metrics, _read_manifest(target))
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(".dxf_run_metrics.tmp.json")
-    temporary.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    temporary.write_text(json.dumps(merged, indent=2), encoding="utf-8")
     os.replace(temporary, target)
     return target
 
@@ -1227,6 +1233,7 @@ def run_all(
         progress(shown["fraction"], (f"{step}{dash}{text}" if dash else text) if text else shown["stage"])
 
     step_seconds: dict[str, float] = {}
+    reused_steps: list[str] = []
     review: dict[str, Any] = {}
     status = "failed"
     try:
@@ -1243,7 +1250,7 @@ def run_all(
             if ai_second_pass:
                 _load_advisor_answers(project_dir, advisor, logger)
             _run_all_steps(project_dir, las_path, level_id, report, cancel, logger, mode=mode, source=source, force=force, timings=step_seconds,
-                           language=language, ai_review=False if ai_second_pass == "reviewed" else ai_review, ai_provider=ai_provider, ai_model=ai_model, review=review,
+                           reused=reused_steps, language=language, ai_review=False if ai_second_pass == "reviewed" else ai_review, ai_provider=ai_provider, ai_model=ai_model, review=review,
                            ai_review_fresh=ai_review_fresh, refresh_levels=refresh_levels)
             _save_advisor_answers(project_dir, advisor, logger)
         status = "completed"
@@ -1261,6 +1268,7 @@ def run_all(
             "total_seconds": round(limit_wait.working_clock() - started_clock, 3),
             **({"limit_wait_seconds": round(waited, 1)} if waited else {}),
             "step_seconds": step_seconds,
+            **({"reused_steps": reused_steps} if reused_steps else {}),
         }
         if review:
             metrics["ai_review"] = dict(review)
@@ -1321,6 +1329,7 @@ def _run_all_steps(
     source: str,
     force: bool,
     timings: dict[str, float],
+    reused: list[str] | None = None,
     language: str | None = None,
     ai_review: bool | None = None,
     ai_provider: str | None = None,
@@ -1426,7 +1435,7 @@ def _run_all_steps(
         steps.append(("Export IFC", lambda report: run_export_ifc(project_dir, las_path, level_id, report, cancel, logger, mode=effective_mode), ifc_is_fresh))
     else:
         logger.info("IFC export: indoor only for now")
-    _run_workflow_steps(steps, progress, cancel, logger, timings)
+    _run_workflow_steps(steps, progress, cancel, logger, timings, reused)
     if effective_mode == "indoor" and review_box.get("score_before") is not None:
         from samcloud.dxf.ai_review import rescore_after_export
 

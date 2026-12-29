@@ -50,7 +50,7 @@ from samcloud.assistant.history import (
 )
 from samcloud.assistant.paths import assistant_dir
 from samcloud.assistant.providers.base import CHARS_PER_TOKEN, estimate_tokens
-from samcloud.assistant.request_batch import RULES, BatchItem, RequestBatch, request_text, signature_of
+from samcloud.assistant.request_batch import RULES, BatchItem, RequestBatch, findings_message, request_text, signature_of
 
 LOGGER = logging.getLogger(__name__)
 
@@ -580,7 +580,7 @@ class RequestQueue:
         from samcloud.assistant.costs import UNLIMITED_PROVIDERS, price_for
         from samcloud.assistant.domains.registry import resolve_tier
         from samcloud.assistant.providers.base import ModelInfo
-        from samcloud.assistant.settings import images_allowed
+        from samcloud.assistant.settings import images_allowed, photos_wanted
 
         settings, mode, creds = self.service._turn_settings()
         domain = self.service._work_domain()
@@ -591,7 +591,7 @@ class RequestQueue:
             info = ModelInfo(id=model)
         return _Turn(settings, mode, creds, provider, domain, resolve_tier(domain, settings), price_for(info, settings),
                      settings.provider not in UNLIMITED_PROVIDERS and float(settings.cost_limit_request_usd or 0) > 0,
-                     bool(images_allowed(settings, info.supports_images)),
+                     bool(images_allowed(settings, info.supports_images) and photos_wanted(settings, "chat_photos")),
                      agent_module.context_window(provider, info, settings))
 
     def _prompt_item(self, item: dict[str, Any], selection: dict[str, Any]) -> BatchItem:
@@ -628,7 +628,7 @@ class RequestQueue:
             return [], []
         language = current_language()
         system = f"{prompts.system_prompt(language, vocabulary=turn.domain.vocabulary(language), tier=turn.tier)}\n\n{RULES}"
-        tools, _extra = agent_module.turn_tools(turn.domain, turn.tier, images_allowed=turn.images, review=False, window=turn.window)
+        tools, _extra = agent_module.turn_tools(turn.domain, turn.tier, images_allowed=turn.images, review=False, window=turn.window, project=self.service.project)
         edit_names = {tool.name for tool in tool_defs(turn.domain, turn.tier) if tool.is_edit}
         batch = RequestBatch(items)
         tools = batch.tools([*tools, *batch.own_type_tools(turn.domain, turn.tier)], edit_names)
@@ -664,17 +664,18 @@ class RequestQueue:
 
     @staticmethod
     def _tool_calls(settings: Any, count: int) -> int:
-        from samcloud.assistant.review import MAX_TOOL_CALLS, TOOL_CALLS_PER_OBJECT
+        from samcloud.assistant.tool_budget import ABSOLUTE_MAX_CALLS
 
         single = max(1, int(getattr(settings, "max_tool_calls", 20) or 20))
-        return max(single, min(MAX_TOOL_CALLS, single + TOOL_CALLS_PER_OBJECT * (count - 1)))
+        return max(single, min(ABSOLUTE_MAX_CALLS, single + agent_module.REQUEST_CALLS_PER_ITEM * max(0, count - 1)))
 
     def _most_requests(self, settings: Any) -> int:
         """The largest packet whose requests all get their share of tool calls."""
-        from samcloud.assistant.review import MAX_TOOL_CALLS, TOOL_CALLS_PER_OBJECT
+        from samcloud.assistant.tool_budget import ABSOLUTE_MAX_CALLS
 
         single = max(1, int(getattr(settings, "max_tool_calls", 20) or 20))
-        return max(1, 1 + (MAX_TOOL_CALLS - single) // TOOL_CALLS_PER_OBJECT, single // (2 * TOOL_CALLS_PER_OBJECT))
+        step = agent_module.REQUEST_CALLS_PER_ITEM
+        return max(1, 1 + (ABSOLUTE_MAX_CALLS - single) // step, single // (2 * step))
 
     def packet_count(self) -> tuple[int, int]:
         """(chosen requests, packets they need) before sending; asks the provider for the model's context window."""
@@ -809,10 +810,10 @@ class RequestQueue:
 
         batch = RequestBatch(chosen, on_report=on_report if state is not None else None)
         settings = copy.copy(turn.settings)
-        settings.max_tool_calls = self._tool_calls(settings, len(chosen))
         if getattr(turn.provider, "agentic", False):  # one session works through the whole packet
+            total_calls = self._tool_calls(settings, len(chosen))
             settings.agent_timeout_s = float(settings.request_timeout_s or 120.0) * agent_module.AGENT_TIMEOUT_FACTOR * (
-                settings.max_tool_calls / max(1, int(turn.settings.max_tool_calls or 20)))
+                total_calls / max(1, int(turn.settings.max_tool_calls or 20)))
         result = run_turn(
             project=self.service.project, level_id=self.service.level_id,
             prompt="\n\n".join(self._request_text(item) for item in chosen),
@@ -830,7 +831,15 @@ class RequestQueue:
         settled = [uid_of[item.number] for item in chosen if item.outcome != "open"]
         self._store(batch, view, uid_of, result, turn.domain)
         report.sent += len(chosen) - len(still_open)
-        self._apply_by_mode(turn, [uid_of[item.number] for item in chosen if item.outcome == "proposed" and item.reported], report)
+        findings_by_uid = {uid_of[item.number]: list(item.findings) for item in chosen if item.outcome == "proposed" and item.findings}
+        notes_by_uid = {uid_of[item.number]: item.message for item in chosen if item.outcome == "proposed" and item.message}
+        self._apply_by_mode(
+            turn,
+            [uid_of[item.number] for item in chosen if item.outcome == "proposed" and item.reported],
+            report,
+            findings_by_uid=findings_by_uid,
+            notes_by_uid=notes_by_uid,
+        )
         self._log(chosen, result)
         self._follow(batch, view, turn.domain)
         if result.error is None or not still_open:
@@ -883,8 +892,12 @@ class RequestQueue:
                     continue
                 outcome = rows[uid]
                 message = outcome.message
-                if outcome.outcome == "proposed" and not outcome.reported:
-                    message = t("assistant.queue.not_confirmed")
+                if outcome.outcome == "proposed" and not outcome.reported and outcome.qa_attempts == 0:
+                    not_confirmed = t("assistant.queue.not_confirmed")
+                    message = f"{not_confirmed}\n{message}".strip() if message else not_confirmed
+                if outcome.outcome == "proposed" and outcome.findings:
+                    note = findings_message(outcome.findings)
+                    message = f"{message}\n{note}".strip() if message else note
                 manual = bool(outcome.refused and outcome.outcome == "question")
                 item.update(status=outcome.outcome, message=_redact(message), send=False, change=None, manual=manual,
                             place=outcome.wish if manual else None, selection=places[uid])
@@ -954,7 +967,15 @@ class RequestQueue:
             "input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens,
             "error_kind": result.error_kind, "changes": sum(item.outcome == "proposed" for item in items)})
 
-    def _apply_by_mode(self, turn: _Turn, uids: list[str], report: SendReport) -> None:
+    def _apply_by_mode(
+        self,
+        turn: _Turn,
+        uids: list[str],
+        report: SendReport,
+        *,
+        findings_by_uid: dict[str, list[dict[str, Any]]] | None = None,
+        notes_by_uid: dict[str, str] | None = None,
+    ) -> None:
         """Direct and automatic mode: each finished request is applied on its own.  Removals and large changes, and what
         builds on them, wait for the user."""
         direct = turn.mode == "yes" or (not turn.mode and turn.tier == TIER_FULL)
@@ -962,6 +983,10 @@ class RequestQueue:
             return
         for uid in uids:
             verdict = None
+            remaining = (findings_by_uid or {}).get(uid) or []
+            partial = (notes_by_uid or {}).get(uid) or ""
+            findings_note = findings_message(remaining)
+            note_tail = f"{partial}\n{findings_note}".strip() if (partial and findings_note) else (partial or findings_note)
             try:
                 if not direct:
                     from samcloud.assistant import auto_apply
@@ -970,9 +995,15 @@ class RequestQueue:
                     kind = str(getattr(turn.domain, "kind", "") or "indoor")
                     verdict = auto_apply.decide(self.service.project, self.service.level_id, kind, proposal)
                     if not verdict.apply:
-                        self._change(uid, lambda item, note=verdict: item.update(message=str(note.to_dict().get("text") or "")))
+                        def _keep_reason(item: dict[str, Any], note: Any = verdict, tail: str = note_tail) -> None:
+                            text = str(note.to_dict().get("text") or "")
+                            item["message"] = f"{text}\n{tail}".strip() if (text and tail) else (text or tail)
+
+                        self._change(uid, _keep_reason)
                         continue
                 edit_id = self.accept(uid)
+                if note_tail:
+                    self._change(uid, lambda item, tail=note_tail: item.update(message=tail))
                 report.applied += 1
                 if verdict is not None:
                     verdict.applied, verdict.edit_id = True, edit_id

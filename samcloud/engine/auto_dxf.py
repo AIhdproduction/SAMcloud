@@ -129,9 +129,24 @@ def _combine_metrics(project_dir: Path, runs: list[dict[str, Any]], levels: list
     from samcloud.dxf.jobs import write_dxf_run_metrics
 
     steps: dict[str, float] = {}
+    seen_levels: set[str | None] = set()
+    ran_steps: set[str] = set()
+    reused_steps: set[str] = set()
     for run in runs:
+        run_level = run.get("level")
+        repeat = run_level in seen_levels
+        seen_levels.add(run_level)
+        run_reused = set(run.get("reused_steps") or ())
         for name, seconds in (run.get("step_seconds") or {}).items():
-            steps[name] = round(steps.get(name, 0.0) + float(seconds), 3)
+            secs = float(seconds)
+            if repeat and name in run_reused and secs > 0:
+                continue  # already counted for this storey earlier in the same batch
+            steps[name] = round(steps.get(name, 0.0) + secs, 3)
+            if secs > 0:
+                ran_steps.add(name)
+            elif name in run_reused:
+                reused_steps.add(name)
+    reused_only = sorted(reused_steps - ran_steps)
     waited = sum(float(run.get("limit_wait_seconds") or 0.0) for run in runs)
     all_done = all(run.get("status") == "completed" for run in runs) and len(runs) == len(levels)
     reviews = [{"level": run.get("level"), **run["ai_review"]} for run in runs if isinstance(run.get("ai_review"), dict)]
@@ -146,6 +161,7 @@ def _combine_metrics(project_dir: Path, runs: list[dict[str, Any]], levels: list
         "total_seconds": round(sum(float(run.get("total_seconds") or 0.0) for run in runs), 3),
         **({"limit_wait_seconds": round(waited, 1)} if waited else {}),
         "step_seconds": steps,
+        **({"reused_steps": reused_only} if reused_only else {}),
     })
 
 

@@ -152,9 +152,11 @@ def _processing_time_summary(project_directory: Path | None) -> dict | None:
     summary = step_times.summary(project_directory)
     if summary is None:
         return None
-    pending = (DXF not in summary["groups"] and DXF not in summary["running"] and _dxf_ifc_seconds(project_directory) is None
-               and not dxf_ifc_created(project_directory))
-    return {**summary, "dxf_pending": pending}
+    dxf_missing = DXF not in summary["groups"] and DXF not in summary["running"] and _dxf_ifc_seconds(project_directory) is None
+    created = dxf_ifc_created(project_directory)
+    pending = dxf_missing and not created
+    reused_no_time = dxf_missing and created
+    return {**summary, "dxf_pending": pending, "dxf_reused_unrecorded": reused_no_time}
 
 
 def _dxf_ifc_metrics(project_directory: Path | None) -> dict | None:
@@ -1200,6 +1202,10 @@ def _render_workflow(project: dict | None) -> None:
                     with ui.row().classes("items-center justify-between w-full no-wrap"):
                         ui.label(translate_or("home.time_group.dxf_ifc", "DXF/IFC")).classes("text-xs sam-muted")
                         ui.label(t("home.workflow.not_created")).classes("text-xs sam-muted")
+                elif timing.get("dxf_reused_unrecorded"):
+                    with ui.row().classes("items-center justify-between w-full no-wrap"):
+                        ui.label(translate_or("home.time_group.dxf_ifc", "DXF/IFC")).classes("text-xs sam-muted")
+                        ui.label(t("home.workflow.reused_no_time")).classes("text-xs sam-muted")
                 with ui.row().classes("items-center justify-between w-full no-wrap q-mt-xs"):
                     ui.label(t("home.workflow.total")).classes("text-xs").style("font-weight:600")
                     ui.label(_format_elapsed(timing["total_seconds"])).classes("text-xs").style("font-weight:600").mark("home-total-time")
