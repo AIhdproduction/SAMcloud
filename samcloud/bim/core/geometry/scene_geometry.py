@@ -162,13 +162,14 @@ def compute_scene_geometry(scene: Scene, seeds: Mapping[str, Vec2] | None = None
             walls[element.id] = without_regions(walls[element.id], regions, origin)
 
     openings: dict[str, OpeningGeometry] = {}
+    window_openings = {e.params.opening_id for e in scene.elements.values() if isinstance(e, WindowElement)}
     for element in scene.elements.values():
         if isinstance(element, OpeningElement):
             host = walls.get(element.params.host_wall_id)
             if host is None:
                 report(element.id, [f"host wall {element.params.host_wall_id!r} not found"])
                 continue
-            openings[element.id] = compute_opening_geometry(element, host)
+            openings[element.id] = compute_opening_geometry(element, host, is_window=element.id in window_openings)
     for wall_id, wall in list(walls.items()):
         on_wall = [o for o in openings.values() if o.host_wall_id == wall_id]
         walls[wall_id] = apply_openings(wall, on_wall)

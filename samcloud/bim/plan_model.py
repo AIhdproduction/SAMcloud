@@ -371,6 +371,11 @@ class BuildingPlan:
         return any(wall.evidence in ("two-sided", "one-sided") for wall in self.walls)
 
     def to_dict(self) -> dict[str, Any]:
+        furniture = self.furniture
+        if any((item.fit or {}).get("table_cells") for item in furniture):
+            from samcloud.ortho.vector.office_furniture import resolve_table_overlaps
+
+            furniture = resolve_table_overlaps(furniture, self.floor_z, self.units_per_metre)
         data = {
             "schema_version": self.schema_version,
             "project_name": self.project_name,
@@ -383,7 +388,7 @@ class BuildingPlan:
             "walls": [item.to_dict() for item in self.walls],
             "rooms": [item.to_dict() for item in self.rooms],
             "openings": [item.to_dict() for item in self.openings],
-            "furniture": [item.to_dict() for item in self.furniture],
+            "furniture": [item.to_dict() for item in furniture],
             "wall_bodies": self.wall_bodies,
             "source": self.source,
             "columns": self.columns,

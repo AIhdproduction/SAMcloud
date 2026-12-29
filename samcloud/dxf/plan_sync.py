@@ -550,7 +550,12 @@ class _Sync:
             kept = [
                 piece
                 for piece in sorted(_polygons(body), key=lambda p: -p.area)
-                if piece.area >= minimum
+                # A skew window jamb can leave a small triangular reveal
+                # with appreciable width. Keep it, but discard thin slivers.
+                if piece.area >= minimum or (
+                    any(piece.distance(void) <= SEAM_TOLERANCE_M * self.upm for void in voids.get(wall.id, ()))
+                    and not piece.buffer(-0.005 * self.upm).is_empty
+                )
             ]
             if not kept:
                 # a wall body that is all opening (the lintel above a passage): drawn as an overhead outline, dashed

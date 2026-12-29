@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from shapely.geometry import box
 from shapely.ops import unary_union
 
-from samcloud.bim.core.geometry._math import Vec3
+from samcloud.bim.core.geometry._math import Vec3, dot, sub
 from samcloud.bim.core.geometry.roof import volume_in
 from samcloud.bim.core.geometry.walls import TOLERANCE, OpeningCut, WallGeometry
 from samcloud.bim.core.model import (
@@ -114,7 +114,17 @@ class FillingGeometry:
         }
 
 
-def compute_opening_geometry(opening: OpeningElement, wall: WallGeometry) -> OpeningGeometry:
+def fits_wall_face(wall: WallGeometry, lo: float, hi: float) -> bool:
+    """An oblique join cuts the two faces at different stations along the axis."""
+    right_start, right_end, left_end, left_start = (
+        dot(sub(point, wall.param_start), wall.direction) for point in wall.footprint
+    )
+    return (right_start <= lo and hi <= right_end) or (left_start <= lo and hi <= left_end)
+
+
+def compute_opening_geometry(
+    opening: OpeningElement, wall: WallGeometry, *, is_window: bool = False
+) -> OpeningGeometry:
     """Place an opening on its host wall and validate that it lies within the wall."""
     params = opening.params
     s_min = params.position_along_axis - params.width / 2.0
@@ -140,7 +150,8 @@ def compute_opening_geometry(opening: OpeningElement, wall: WallGeometry) -> Ope
         issues.append("opening starts before the wall start")
     if s_max > wall.untrimmed_length + TOLERANCE:
         issues.append("opening ends after the wall end")
-    if not issues and (s_min < wall.s_start - TOLERANCE or s_max > wall.s_end + TOLERANCE):
+    if (not issues and (s_min < wall.s_start - TOLERANCE or s_max > wall.s_end + TOLERANCE)
+            and not (is_window and fits_wall_face(wall, s_min, s_max))):
         issues.append("opening lies in a trimmed part of the wall (join cut)")
     if z_max > wall.top_z + TOLERANCE and not opening.evidence.get("spans_storeys"):  # a window band through the slab
         issues.append("opening extends above the wall top")

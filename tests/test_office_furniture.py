@@ -10,7 +10,7 @@ from shapely.geometry import Point, Polygon, box
 from samcloud.bim.furniture_recon.cloud import SceneCloud
 from samcloud.bim.furniture_recon.discover import discover_missing_items
 from samcloud.bim.furniture_recon.pipeline import reconstruct_items
-from samcloud.bim.plan_model import PlanFurniture, _apply_depth_rules
+from samcloud.bim.plan_model import BuildingPlan, PlanFurniture, _apply_depth_rules
 from samcloud.dxf.las_source import Frame
 from samcloud.ortho.vector.office_furniture import (add_office_furniture, check_table_items, disproven_chair, find_office_furniture, proven_new_chair,
                                                     free_top, measured_item, merge_into_layers)
@@ -562,6 +562,49 @@ def _table_item(identifier, x1, y1, top, floor=3.0):
     item = _item(identifier, "table", box(0.0, 0.0, x1, y1))
     item.z_min, item.z_max, item.z_source = floor, floor + top, "points"
     return item
+
+
+@pytest.mark.parametrize("residual", ["none", "split", "two heights", "narrow", "plate"])
+def test_only_a_connected_table_top_survives_a_later_desk(residual):
+    from samcloud.bim.furniture_recon.settings import ReconSettings
+
+    floor, upm = 3.0, 2.0
+    table = _table_item("F1", 2.8, 1.4, 1.8)
+    table.instance_id = 7
+    x, y = np.meshgrid(np.arange(0.1, 1.32, 0.02), np.arange(0.1, 0.62, 0.02))
+    z = np.full_like(x, 0.75)
+    if residual == "none":
+        z[x >= 0.7] = 0.45
+    elif residual == "split":
+        z[(x > 0.94) & (x < 1.12)] = 0.45
+    elif residual == "two heights":
+        z[x > 1.0] = 0.63
+    elif residual == "narrow":
+        z[x > 1.11] = 0.45  # only 38 cm left
+    else:
+        z[x > 1.13] = 0.45  # exactly 40 cm left
+    xyz = np.column_stack((x.ravel(), y.ravel(), z.ravel())) * upm + [0, 0, floor]
+    cloud = SceneCloud(xyz, np.ones(len(xyz), int), np.full(len(xyz), 7), ["table"])
+    reconstruct_items([table], cloud, units_per_metre=upm, floor_z=floor, ceiling_z=8.0,
+                      settings=ReconSettings(min_points=len(xyz) + 1))
+    plan = BuildingPlan("test", "1", "1", upm, {}, floor, 8.0, furniture=[table])
+    plan = BuildingPlan.from_dict(plan.to_dict())
+    desk = _item("F2", "desk", box(0, 0, 1.4, 1.4))
+    measured_item(desk, {"kind": "desk", "shape": "rect", "top": 0.75, "points": 500}, floor, upm)
+    plan.furniture.append(desk)
+    data = plan.to_dict()
+    assert data == plan.to_dict() == BuildingPlan.from_dict(data).to_dict()
+    assert data["furniture"][-1] == desk.to_dict()
+    if residual == "plate":
+        reduced, _ = data["furniture"]
+        assert Polygon(reduced["footprint"]).bounds == pytest.approx((1.44, 0.20, 2.24, 1.2))
+        assert reduced["z_max"] == pytest.approx(4.5)
+        assert reduced["solids"][0]["role"] == "top"
+    else:
+        assert len(data["furniture"]) == 1
+    for label, top in (("chair", 0.75), ("monitor", 0.75), ("sideboard", 0.5)):
+        desk.semantic_label, desk.z_max = label, floor + upm * top
+        assert plan.to_dict()["furniture"][0] == table.to_dict()
 
 
 def test_a_plan_table_that_cannot_be_one_is_not_called_a_table():

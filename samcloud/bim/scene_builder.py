@@ -35,6 +35,7 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
+from samcloud.bim.core.geometry.openings import fits_wall_face
 from samcloud.bim.core.geometry.walls import compute_wall_geometries
 from samcloud.bim.core.model import (
     CeilingElement,
@@ -1798,6 +1799,11 @@ def _clear_join_cut(
     lo, hi = position - width / 2.0, position + width / 2.0
     left, right = geometry.s_start - lo, hi - geometry.s_end
     if left <= tolerance and right <= tolerance:
+        return position, width
+    # Keep a hosted window at its plan station if the entire reveal fits on
+    # one face. At a skew join the axis alone can be shorter than that face.
+    if (opening.kind == "window" and opening.host_wall_id and lo >= 0
+            and hi <= geometry.untrimmed_length and fits_wall_face(geometry, lo, hi)):
         return position, width
     limit = float(cfg["openings"].get("max_join_shift_m", 0.10))
     available = float(geometry.s_end - geometry.s_start)

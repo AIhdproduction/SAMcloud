@@ -106,6 +106,45 @@ def test_opening_in_a_join_cut_region_is_shifted_not_dropped(tmp_path: Path) -> 
     assert result.openings_consistency["ok"] is True
 
 
+@pytest.mark.parametrize("slope", [-1, 1])
+def test_hosted_window_keeps_plan_position_on_the_long_face_of_a_skew_join(tmp_path: Path, slope: int) -> None:
+    from assistant_synthetic import make_result
+    from samcloud.assistant.export_consistency import files_consistency, model_consistency
+    from samcloud.bim.core.ifc import write_ifc
+    from samcloud.dxf.plan_sync import sync_result_with_plan
+    from samcloud.dxf.writer import build_dxf_document
+
+    # The jamb at 0.08 m is on the long face (starts at 0.041 m).
+    # The wall axis starts at 0.141 m and must not shift the window.
+    walls = [_wall("W001", (0, 0), (5, 0), 0.2, "exterior"),
+             _wall("W002", (-3, -3 * slope), (3, 3 * slope))]
+    window = PlanOpening("O001", "window", [0.68, 0.0], 1.2, 0.0, 0.2, host_wall_id="W001", sill_m=0.8, head_m=2.1)
+    plan = _plan(walls, [window])
+    scene = build_scene(plan)
+    built = next(e for e in scene.elements.values() if type(e).__name__ == "OpeningElement")
+    assert built.params.position_along_axis == pytest.approx(0.68)
+    assert built.params.width == pytest.approx(1.2)
+    assert model_consistency(plan, scene=scene)["ok"]
+    result, _ = sync_result_with_plan(make_result(plan), plan, scene)
+    dxf, ifc = tmp_path / "plan.dxf", tmp_path / "model.ifc"
+    build_dxf_document(result).saveas(dxf)
+    exported = write_ifc(scene, ifc)
+    assert not any("trimmed part" in warning for warning in exported.warnings)
+    check = files_consistency(tmp_path, plan.level_id, plan, dxf_path=dxf, ifc_path=ifc)
+    assert check["ok"], check["mismatches"]
+
+
+def test_door_in_a_skew_join_still_needs_clear_passage() -> None:
+    from samcloud.bim.core.geometry import compute_scene_geometry
+
+    walls = [_wall("W001", (0, 0), (5, 0)), _wall("W002", (-3, -3), (3, 3))]
+    door = _door("O001", (0.53, 0.0), 0.90, 0.0)
+    door.edited_sizes = ["center"]
+    scene = build_scene(_plan(walls, [door]))
+    opening = next(iter(compute_scene_geometry(scene).openings.values()))
+    assert "opening lies in a trimmed part of the wall (join cut)" in opening.issues
+
+
 def test_far_join_cut_is_kept_with_warning_not_dropped() -> None:
     walls = [_wall("W001", (0, 0), (6, 0), 0.2), _wall("W002", (0, -3), (0, 4), 0.8)]
     scene = build_scene(_plan(walls, [_door("O001", (0.5, 0.0), 0.7, 0.0)]))

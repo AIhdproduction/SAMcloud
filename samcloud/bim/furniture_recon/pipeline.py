@@ -720,6 +720,17 @@ def reconstruct_items(
             if after is not None:
                 fit["rejected"] = after.as_dict()
         item.shape_source = "footprint"
+        if work.family == "table" and not work.hanging:
+            # A competing desk can be added after reconstruction. Keep only occupied
+            # cells of the candidate top (2 cm in plan, 1 cm above the floor).
+            ids = select_indices(cloud, work.polygon, 0.0)
+            if item.instance_id and np.any(cloud.instance[ids] == item.instance_id):
+                ids = ids[cloud.instance[ids] == item.instance_id]
+            band = cloud.xyz[ids[fine_family[cloud.fine[ids]] != "chair"]] / upm
+            band[:, 2] -= floor_z / upm
+            band = band[(band[:, 2] >= 0.60) & (band[:, 2] <= 0.85)]
+            if len(band):
+                fit["table_cells"] = np.unique(np.rint(band * [50, 50, 100]).astype(int), axis=0).tolist()
         if was_default and len(points) >= 30 and work.family not in ("kitchen_base", "worktop", "kitchen_insert"):
             z_low, z_high = (float(v) for v in np.percentile(points[:, 2], [2, 98]))
             if z_high >= lowest_top:

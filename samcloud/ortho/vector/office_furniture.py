@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -156,21 +156,21 @@ def _edge_angle(contour: np.ndarray, fallback: float) -> float:
 
 
 # ------------------------------------------------------------------------------------------------------------- tables
-def _surfaces(xy: np.ndarray, h: np.ndarray, raster: _Raster) -> list[tuple[float, np.ndarray]]:
+def _surfaces(xy: np.ndarray, h: np.ndarray, raster: _Raster, *, min_area: float = _MIN_AREA) -> list[tuple[float, np.ndarray]]:
     """(height, cell mask) of the horizontal surfaces wider than about 0.2 m, one per place and height."""
     order = np.argsort(h, kind="stable")
     sorted_h = h[order]
     found: list[tuple[int, float, np.ndarray, tuple[slice, slice]]] = []
     for z in np.arange(_TOP_LOW, _TOP_HIGH + 1e-9, _TOP_STEP):
         band = order[np.searchsorted(sorted_h, z - _TOP_HALF):np.searchsorted(sorted_h, z + _TOP_HALF)]
-        if len(band) < _MIN_AREA / _CELL**2 * _MIN_FILL:
+        if len(band) < min_area / _CELL**2 * _MIN_FILL:
             continue
         mask = cv2.morphologyEx(raster.mask(xy[band]), cv2.MORPH_CLOSE, _kernel(5))
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _kernel(7))
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         for index in range(1, count):
             left, top, width, height, area = stats[index]
-            if area * _CELL**2 >= _MIN_AREA:
+            if area * _CELL**2 >= min_area:
                 window = (slice(top, top + height), slice(left, left + width))
                 found.append((int(area), float(z), labels[window] == index, window))
     claimed = np.zeros((raster.height, raster.width), np.uint8)
@@ -1028,6 +1028,68 @@ def _plate_shows(points: np.ndarray, outline: Polygon, top: float, units_per_met
     level = level[shapely.contains_xy(outline, level[:, 0], level[:, 1])]
     cell = 0.05 * units_per_metre
     return len(np.unique(np.floor(level[:, :2] / cell).astype(np.int64), axis=0)) * cell**2 >= 0.5 * outline.area
+
+
+def _remaining_top(points: np.ndarray) -> tuple[Polygon, float, int] | None:
+    """Largest connected, level patch at least 40 cm across in both directions."""
+    if not len(points):
+        return None
+    xy, h = points[:, :2], points[:, 2]
+    low = xy.min(0) - 0.15
+    size = np.ceil((xy.max(0) + 0.15 - low) / _CELL).astype(int) + 1
+    raster = _Raster(float(low[0]), float(low[1]), int(size[0]), int(size[1]))
+    rows, cols = raster.index(xy)
+    for z, mask in _surfaces(xy, h, raster, min_area=(0.40 - _CELL)**2):
+        members = (mask[rows, cols] > 0) & (np.abs(h - z) <= _TOP_HALF)
+        if not members.any():
+            continue
+        rect = shapely.MultiPoint(xy[members]).minimum_rotated_rectangle
+        if (isinstance(rect, Polygon) and _short_side(rect) >= 0.40 - 1e-9
+                and raster.mask(xy[members]).sum() * _CELL**2 >= _MIN_FILL * rect.area):
+            return rect, float(np.median(h[members])), int(members.sum())
+    return None
+
+
+def resolve_table_overlaps(items: list[Any], floor_z: float, upm: float) -> list[Any]:
+    """Resolve failed automatic table fits against the final, possibly edited furniture."""
+    kept = []
+    for item in items:
+        cells = (item.fit or {}).get("table_cells")
+        if (not cells or item.shape_source != "footprint" or item.z_source in ("assistant", "user")
+                or item.semantic_label not in _TABLE_NAMES or item.mounting in ("wall", "resting")):
+            kept.append(item)
+            continue
+        outline = Polygon(item.footprint)
+        if not outline.is_valid or outline.is_empty:
+            kept.append(item)
+            continue
+        points = np.asarray(cells) / [50, 50, 100]
+        claimed = np.zeros(len(points), bool)
+        for peer in items:
+            if (peer.shape_source != "parametric" or peer.mounting in ("wall", "resting")
+                    or (peer.semantic_label not in _TABLE_NAMES and peer.semantic_label not in _STORAGE)
+                    or peer.z_min is None or peer.z_max is None or peer.z_min > floor_z + 0.15 * upm
+                    or (peer.z_source == "default" and not (peer.fit or {}).get("points"))):
+                continue
+            # Only points at the peer's top compete. A shelf above or a chair
+            # underneath the table cannot claim the horizontal surface.
+            level = np.abs(points[:, 2] - (peer.z_max - floor_z) / upm) <= 0.06
+            if not level.any():
+                continue
+            shape = Polygon(peer.footprint)
+            if not shape.is_valid or shape.intersection(outline).area <= 0.25 * min(outline.area, shape.area):
+                continue
+            claimed |= level & shapely.intersects_xy(shape, points[:, 0] * upm, points[:, 1] * upm)
+        if claimed.sum() < 10:  # isolated returns are not evidence of a shared top
+            kept.append(item)
+            continue
+        surface = _remaining_top(points[~claimed])
+        if surface is not None:
+            rect, top, count = surface
+            reduced = replace(item, footprint=(np.asarray(rect.exterior.coords[:-1]) * upm).tolist(), parts=[])
+            measured_item(reduced, {"kind": "table", "shape": "rect", "top": top, "points": count}, floor_z, upm)
+            kept.append(reduced)
+    return kept
 
 
 def check_table_items(items: list[Any], points: np.ndarray | None, floor_z: float, units_per_metre: float) -> tuple[list[Any], list[dict[str, Any]]]:
