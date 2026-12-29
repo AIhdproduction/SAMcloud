@@ -192,17 +192,21 @@ def _layout(project: Path | str):
 
 
 def _all_image_names(project: Path | str) -> list[str]:
+    from samcloud.viewer.cameras import _source_roots
+
     layout = _layout(project)
+    roots = dict.fromkeys([*layout.image_roots, *_source_roots(layout.root)])
     suffixes = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
-    names: list[str] = []
-    for root in layout.image_roots:
+    names: dict[Path, str] = {}
+    # Prefer the view name relative to the most specific root, e.g. front/a.jpg under inputs/cubemap.
+    for root in sorted(roots, key=lambda path: len(path.parts), reverse=True):
         try:
             for path in sorted(root.rglob("*")):
-                if path.is_file() and path.suffix.lower() in suffixes:
-                    names.append(path.relative_to(root).as_posix())
+                if path.suffix.lower() in suffixes and path.is_file():
+                    names.setdefault(path, path.relative_to(root).as_posix())
         except OSError:
             continue
-    return names
+    return list(dict.fromkeys(names.values()))
 
 
 def image_path(project: Path | str, name: str) -> Path | None:
@@ -483,18 +487,6 @@ def _content_hash(path: Path, stat: os.stat_result) -> str:
     return _HASHES[key]
 
 
-def _same_place(project: Path | str, entry: dict[str, Any], path: Path) -> bool:
-    """The entry is for this image path: the same absolute path, or -- a copied / moved project -- the same path
-    relative to the project folder (``rel_path``)."""
-    try:
-        if Path(str(entry.get("path") or "")).resolve() == path.resolve():
-            return True
-    except OSError:
-        pass
-    relative = _relative(project, path)
-    return bool(relative) and entry.get("rel_path") == relative
-
-
 def _same_content(entry: dict[str, Any], path: Path, stat: os.stat_result) -> bool:
     """The mask belongs to exactly this image: same size and either the same mtime or (a copy with a new mtime) the same
     content hash (``sha1``; entries without it stay fail-closed on a new mtime)."""
@@ -510,7 +502,7 @@ def _same_content(entry: dict[str, Any], path: Path, stat: os.stat_result) -> bo
 
 # ------------------------------------------------------------------------------------------------------------ building
 def _entry_valid(
-    project: Path | str,
+    directory: Path,
     entry: dict[str, Any],
     path: Path,
     stat: os.stat_result,
@@ -518,8 +510,6 @@ def _entry_valid(
     screen_prompts: list[str],
 ) -> bool:
     if not isinstance(entry, dict):
-        return False
-    if not _same_place(project, entry, path):  # Absolute or project-relative path
         return False
     if entry.get("prompt_version") != PRIVACY_VERSION:
         return False
@@ -530,7 +520,110 @@ def _entry_valid(
     if list(entry.get("screen_prompts") or []) != list(screen_prompts):
         return False
     mask_name = entry.get("mask")
-    return bool(mask_name) and (cache_dir(project) / str(mask_name)).is_file()
+    return bool(mask_name) and (directory / str(mask_name)).is_file()
+
+
+def _photo_sources(project: Path, layout: Any, views: Iterable[Any] | None) -> Iterator[tuple[str, Path | None]]:
+    """Prepare originals for the full run. Explicit views still prefer the current layout."""
+    from samcloud.viewer.cameras import _source_roots
+
+    sources = list(dict.fromkeys(_source_roots(layout.root)))
+    if views is None:
+        cubemap = layout.root / "inputs" / "cubemap"
+        if cubemap.is_dir():
+            sources.insert(0, cubemap)
+        listing = project / "products" / "image_list.txt"
+        if listing.is_file():
+            lines = listing.read_text(encoding="utf-8").splitlines()
+            names = [line.strip() for line in lines if line.strip()]
+        else:
+            names = _all_image_names(project)
+    else:
+        names = [_view_name(view) for view in views]
+    for name in dict.fromkeys(names):
+        if Path(name).is_absolute():
+            path = Path(name)
+            yield name, path if path.is_file() else None
+            continue
+        found = layout.image_path(name) if views is not None else None
+        if found is None:
+            found = next((root / name for root in sources if (root / name).is_file()), None)
+        if found is None and views is None:
+            found = layout.image_path(name)
+        if found is None and views is not None and Path(name).is_file():
+            found = Path(name)
+        yield name, found
+
+
+def _select_masks(project, views, index, person_prompts, screen_prompts, force=False):
+    """Resolve each source once, including entries saved under another name or before a project move."""
+    layout = _layout(project)
+    directory = cache_dir(project)
+    masks = index["masks"]
+
+    by_place: dict[Path, list[str]] = {}
+    for key, entry in masks.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("path"):
+            by_place.setdefault(Path(entry["path"]), []).append(key)
+        if entry.get("rel_path"):
+            relative = layout.root / entry["rel_path"]
+            if relative != Path(entry.get("path") or ""):
+                by_place.setdefault(relative, []).append(key)
+
+    seen = set()
+    pending, missing, records = [], [], {}
+    upgraded = False
+    for name, found in _photo_sources(Path(project), layout, views):
+        if found is None:
+            missing.append(name)
+            continue
+        try:
+            found = found.resolve()
+            if found in seen:
+                continue
+            stat = found.stat()
+        except OSError:
+            missing.append(name)
+            continue
+        seen.add(found)
+        keys = by_place.get(found, [])
+        for key in keys:
+            entry = masks[key]
+            if force or not _entry_valid(directory, entry, found, stat, person_prompts, screen_prompts):
+                continue
+            records[name] = entry
+            if entry.get("mtime_ns") != stat.st_mtime_ns:  # The content hash matched.
+                entry["mtime_ns"] = stat.st_mtime_ns
+                upgraded = True
+            if not entry.get("rel_path") and (relative := _relative(project, found)):
+                entry["rel_path"] = relative
+                upgraded = True
+            if not entry.get("sha1"):
+                try:
+                    entry["sha1"] = _content_hash(found, stat)
+                    upgraded = True
+                except OSError:
+                    pass
+            break
+        else:
+            key = keys[0] if keys else _view_key(name)
+            if not keys and key in masks:
+                key = _view_key(found.as_posix())
+            pending.append((name, found, stat, key))
+    if upgraded:
+        try:
+            _save_index(project, index)
+        except OSError as exc:
+            LOGGER.info("privacy masks: index not upgraded (%s)", exc)
+    return pending, missing, records
+
+
+def pending_masks(project: Path | str, names: Iterable[Any] | None = None) -> int:
+    """Count available photos that need a mask, checking changed timestamps by hash without loading SAM."""
+    pending, _, _ = _select_masks(project, names, _load_index(project), *prompt_groups())
+    return len(pending)
 
 
 def _make_labeler(class_names: list[str], prompts: list[list[str]]) -> Any:
@@ -609,6 +702,48 @@ def _labeler_for(
             labeler.predictor = shared
         cache[key] = labeler
     return cache[key]
+
+
+@contextlib.contextmanager
+def _cached_pass(worker: Any, tiles: dict, prompts: dict) -> Iterator[None]:
+    """Share the backbone output across passes over the same upright image."""
+    predictor = getattr(worker, "predictor", None)
+    encode = getattr(predictor, "get_im_features", None)
+    if encode is None:
+        yield
+        return
+
+    # SemanticLabeler visits the same grid in deterministic order, one encoder call per tile.
+    grid = (worker.tile_size, worker.min_overlap_frac) if hasattr(worker, "min_overlap_frac") else None
+    position = 0
+
+    def features(im):
+        nonlocal position
+        key = (grid, position)
+        position += 1
+        if key not in tiles:
+            tiles[key] = encode(im)
+        value = tiles[key]
+        # Grounding adds language features to this dictionary for single-prompt passes.
+        return value.copy() if isinstance(value, dict) else value
+
+    text = tuple(getattr(worker, "_flat_prompts", ()))
+    model = getattr(predictor, "model", None)
+    if text in prompts and prompts[text][0] is model:
+        model.names, model.text_embeddings = list(text), prompts[text][1]
+    original = vars(predictor).get("get_im_features")
+    predictor.get_im_features = features
+    try:
+        yield
+        # SAM3 creates the model lazily. set_classes only assigns these two fields.
+        model = getattr(predictor, "model", None)
+        if text and getattr(model, "names", None) == list(text) and getattr(model, "text_embeddings", None):
+            prompts[text] = (model, model.text_embeddings)
+    finally:
+        if original is None:
+            del predictor.get_im_features
+        else:
+            predictor.get_im_features = original
 
 
 # ------------------------------------------------------------------------------------------------------------ session
@@ -691,7 +826,7 @@ def build_privacy_masks(
     deadline: float | None = None,
     heartbeat: Callable[[int, int, int], None] | None = None,
 ) -> dict[str, Any]:
-    """Build / refresh the privacy masks of ``views`` (all project images when ``None`` -- only for offline tools; the
+    """Build / refresh the privacy masks of ``views`` (alignment photos when ``None`` -- only for offline tools; the
     AI review always passes the views it needs).
 
     Returns a status dict: ``{"status": "ok" | "masks missing", "built", "reused", "missing", "views", "reason",
@@ -702,7 +837,7 @@ def build_privacy_masks(
 
     Bounded: no mask is started after ``deadline`` (``time.monotonic()``, also the deadline of an open
     :func:`privacy_session`); the views left over are reported in ``skipped`` / ``missing`` and their photos are withheld
-    (fail-closed).  ``heartbeat(done, total, built)`` is called after every image (a liveness signal for watchdogs; an
+    (fail-closed).  ``heartbeat(done, total, built)`` is called before loading SAM and after every image (a liveness signal for watchdogs; an
     exception raised by it stops the build, the masks made so far are kept).  The index is saved every
     :data:`INDEX_SAVE_EVERY` masks / :data:`INDEX_SAVE_S` seconds and at the end.
 
@@ -717,72 +852,25 @@ def build_privacy_masks(
     project = Path(project)
     started = time.monotonic()
     person_prompts, screen_prompts = prompt_groups(prompts)
-    screen_views = _read_screen_views(project)
-
-    if views is None:
-        names = _all_image_names(project)
-    else:
-        names = [_view_name(view) for view in views]
-    names = list(dict.fromkeys(names))  # several image roots / callers can list a view twice: build it once
     session = _SESSION
     limit = _effective_deadline(deadline, session)
-
     index = _load_index(project)
-    masks: dict[str, Any] = dict(index.get("masks") or {})
-    records: dict[str, Any] = {}
-    missing: list[str] = []
-    pending: list[tuple[str, Path, os.stat_result, str]] = []
-    reused = 0
-    upgraded = 0
-    by_place = {entry["rel_path"]: entry for entry in masks.values() if isinstance(entry, dict) and entry.get("rel_path")}
+    masks = index["masks"]
+    pending, missing, records = _select_masks(project, views, index, person_prompts, screen_prompts, force)
+    reused = len(records)
+    if heartbeat is not None:
+        heartbeat(0, len(pending), 0)
 
-    for name in names:
-        found = image_path(project, name)
-        if found is None:
-            missing.append(name)
-            continue
-        try:
-            stat = found.stat()
-        except OSError:
-            missing.append(name)
-            continue
-        key = _view_key(name)
-        entry = masks.get(key)
-        if entry is None and Path(name).is_absolute():  # the same file, masked before under its view name
-            entry = by_place.get(_relative(project, found))
-        if (
-            not force
-            and entry
-            and _entry_valid(
-                project, entry, found, stat, person_prompts, screen_prompts
-            )
-        ):
-            records[name] = entry
-            reused += 1
-            if not entry.get("rel_path") or not entry.get("sha1"):  # Older entries learn their portable identity
-                entry["rel_path"] = entry.get("rel_path") or _relative(project, found)
-                try:
-                    entry["sha1"] = entry.get("sha1") or _content_hash(found, stat)
-                except OSError:
-                    pass
-                upgraded += 1
-        else:
-            pending.append((name, found, stat, key))
-
-    if upgraded:  # rel_path / sha1 added to older entries (a later copy or move of the project keeps the masks)
-        try:
-            _save_index(project, {**index, "masks": masks})
-        except OSError as exc:
-            LOGGER.info("privacy masks: index not upgraded (%s)", exc)
-    counts = {"requested": len(names), "pending": len(pending)}
+    source_reason = f"Source photos not found: {len(missing)}" if missing and views is None else ""
+    counts = {"requested": reused + len(pending) + len(missing), "pending": len(pending)}
     if not pending:
         return {
-            "status": STATUS_OK,
+            "status": STATUS_MISSING if source_reason else STATUS_OK,
             "built": 0,
             "reused": reused,
             "missing": missing,
             "views": records,
-            "reason": "",
+            "reason": source_reason,
             "seconds": round(time.monotonic() - started, 2),
             "gpu_free_gb": None,
             "skipped": [],
@@ -799,7 +887,8 @@ def build_privacy_masks(
             "reused": reused,
             "missing": skipped + missing,
             "views": records,
-            "reason": f"privacy mask time budget used up: {len(skipped)} photos withheld (fail-closed)",
+            "reason": f"privacy mask time budget used up: {len(skipped)} photos withheld (fail-closed)"
+            + (f"; {source_reason}" if source_reason else ""),
             "seconds": round(time.monotonic() - started, 2),
             "gpu_free_gb": None,
             "skipped": skipped,
@@ -822,7 +911,7 @@ def build_privacy_masks(
             "reused": reused,
             "missing": [name for name, *_rest in pending] + missing,
             "views": records,
-            "reason": reason,
+            "reason": reason + (f"; {source_reason}" if source_reason else ""),
             "seconds": round(time.monotonic() - started, 2),
             "gpu_free_gb": free,
             "skipped": [],
@@ -831,6 +920,7 @@ def build_privacy_masks(
 
     import cv2
 
+    screen_views = _read_screen_views(project)
     # inside a privacy_session the labelers stay loaded for the next build (released when the session ends)
     labeler_cache: dict[str, Any] = session.labelers if session is not None else {}
     guard = session.lock if session is not None else contextlib.nullcontext()
@@ -842,6 +932,7 @@ def build_privacy_masks(
     window_worker = None
     plate_worker = None
     saved = {"count": 0, "at": time.monotonic()}
+    text_features = {}
 
     def save_index() -> None:
         index["schema_version"] = INDEX_SCHEMA
@@ -861,6 +952,7 @@ def build_privacy_masks(
                 break
             # cube faces can be asked for by path; the recorded screens carry the name ``<face>/<file>``
             screen_view = screen_views.get(name) or screen_views.get("/".join(path.parts[-2:]))
+            tiles = {}
             try:
                 # one read: hash, mask and (in :func:`masked_pixels`) the shared photo refer to the same stored pixels
                 data = path.read_bytes()
@@ -872,7 +964,11 @@ def build_privacy_masks(
 
                 def score(labeler_: Any) -> tuple[np.ndarray, np.ndarray]:
                     """Labels and confidence in the stored frame; the labeler sees the upright picture."""
-                    found, sure = labeler_.label_image_scores(upright)
+                    if labeler is None and labeler_ is not window_labeler:
+                        with _cached_pass(labeler_, tiles, text_features):
+                            found, sure = labeler_.label_image_scores(upright)
+                    else:
+                        found, sure = labeler_.label_image_scores(upright)
                     return turn_back(np.asarray(found), orientation), turn_back(np.asarray(sure), orientation)
 
                 if labeler is not None:
@@ -1029,6 +1125,8 @@ def build_privacy_masks(
                     error,
                 )
                 failures.append(name)
+            finally:
+                tiles.clear()
             if built - saved["count"] >= INDEX_SAVE_EVERY or (
                 built > saved["count"]
                 and time.monotonic() - saved["at"] >= INDEX_SAVE_S
@@ -1042,6 +1140,7 @@ def build_privacy_masks(
             if heartbeat is not None:
                 heartbeat(number, len(pending), built)  # may raise to stop the build (abandoned review)
     finally:
+        text_features.clear()
         guard.__exit__(None, None, None)
         save_index()
         if session is None:
@@ -1059,8 +1158,7 @@ def build_privacy_masks(
     if session is not None:
         session.skipped += len(skipped)
     missing = failures + skipped + missing
-    status = STATUS_OK if not failures and not skipped else STATUS_MISSING
-    reasons = []
+    reasons = [source_reason] if source_reason else []
     if failures:
         reasons.append(
             f"{len(failures)} of {len(pending)} privacy masks could not be built: photos are withheld for them"
@@ -1071,7 +1169,7 @@ def build_privacy_masks(
             "their photos are withheld (fail-closed)"
         )
     return {
-        "status": status,
+        "status": STATUS_MISSING if reasons else STATUS_OK,
         "built": built,
         "reused": reused,
         "missing": missing,
@@ -1455,9 +1553,35 @@ __all__ = [
     "image_path",
     "mask_for_image",
     "masked_pixels",
+    "pending_masks",
     "privacy_image",
     "privacy_regions",
     "prompt_groups",
     "valid_mask_lookup",
     "was_pixelated",
 ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Prepare privacy masks for the aligned photos.")
+    parser.add_argument("--project", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    def heartbeat(done: int, total: int, built: int) -> None:
+        print(f"[masks] {done}/{total}", flush=True)
+
+    result = ensure_privacy_masks(args.project, heartbeat=heartbeat)
+    missing = len(result["missing"])
+    if result["reason"] or missing:
+        print("[masks]", result["reason"] or "Some photos could not be read.", flush=True)
+    print(
+        f"[masks] done: built={result['built']} reused={result['reused']} missing={missing} seconds={result['seconds']}",
+        flush=True,
+    )
+    return int(bool(missing) or result["status"] != STATUS_OK)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
