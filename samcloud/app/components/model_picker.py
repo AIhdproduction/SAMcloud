@@ -292,6 +292,19 @@ def apply_mode_options() -> dict[str, str]:
     }
 
 
+def effective_apply_mode(settings: Any, project_apply_mode: Any = "") -> str:
+    """Apply mode really in force: stored project/global mode, else ``"yes"`` on full control and ``"no"`` otherwise."""
+    from samcloud.assistant.domains.base import TIER_FULL
+    from samcloud.assistant.domains.registry import requested_tier
+
+    stored = normalize_apply_mode(project_apply_mode) or normalize_apply_mode(
+        getattr(settings, "apply_mode", "")
+    )
+    if stored:
+        return stored
+    return "yes" if requested_tier(settings) == TIER_FULL else "no"
+
+
 # ----------------------------------------------------------------------------------------------------------- dialog
 
 
@@ -348,13 +361,14 @@ def _build_dialog(
         if "chat_photos" in project
         else bool(getattr(saved, "chat_photos", True))
     )
+    project_mode = normalize_apply_mode(project.get("apply_mode"))
     global_mode = normalize_apply_mode(getattr(saved, "apply_mode", ""))
-    apply_mode = (
-        normalize_apply_mode(project.get("apply_mode"))
-        if "apply_mode" in project
-        else global_mode
-    )
-    apply_mode = apply_mode or "no"
+    stored_mode = project_mode or global_mode
+    try:
+        initial_settings = replace(saved, provider=provider, model=model)
+    except Exception:  # noqa: BLE001 - odd settings objects still work via saved
+        initial_settings = saved
+    apply_mode = effective_apply_mode(initial_settings, project_mode)
 
     state: dict[str, Any] = {
         "settings": saved,
@@ -362,6 +376,9 @@ def _build_dialog(
         "vision": {},
         "infos": {},
         "chat_forced_off": False,
+        "apply_mode_stored": bool(stored_mode),
+        "apply_mode_touched": False,
+        "apply_mode_syncing": False,
     }
 
     def current_provider() -> str:
@@ -456,6 +473,7 @@ def _build_dialog(
             model_text.value = fallback
         refresh_credentials()
         refresh_model_state()
+        refresh_apply_mode()
         refresh_notice()
         if name in ("openai", "openrouter"):
 
@@ -477,8 +495,25 @@ def _build_dialog(
 
             ui.timer(0, _live_default, once=True)
 
-    def apply_mode_changed(*_: Any) -> None:
+    def refresh_auto_note() -> None:
         auto_note.set_visibility(str(apply_mode_select.value or "") == "auto")
+
+    def refresh_apply_mode() -> None:
+        if state["apply_mode_stored"] or state["apply_mode_touched"]:
+            return
+        target = effective_apply_mode(form_settings(), project.get("apply_mode"))
+        if apply_mode_select.value != target:
+            state["apply_mode_syncing"] = True
+            try:
+                apply_mode_select.value = target
+            finally:
+                state["apply_mode_syncing"] = False
+            refresh_auto_note()
+
+    def apply_mode_changed(*_: Any) -> None:
+        if not state["apply_mode_syncing"]:
+            state["apply_mode_touched"] = True
+        refresh_auto_note()
 
     async def load_models() -> None:
         name = current_provider()
@@ -815,7 +850,11 @@ def _build_dialog(
                 normalize_effort(effort_select.value) if effort_box.visible else ""
             )
             photos = bool(chat_photos_switch.value)
-            mode = normalize_apply_mode(apply_mode_select.value)
+            mode = (
+                normalize_apply_mode(apply_mode_select.value)
+                if (state["apply_mode_touched"] or bool(project_mode))
+                else ""
+            )
         except Exception as error:  # noqa: BLE001
             ui.notify(ai_creds.redact(error), type="negative")
             return
@@ -909,7 +948,7 @@ def _build_dialog(
     fill_static_choices()
     refresh_credentials()
     refresh_model_state()
-    apply_mode_changed()
+    refresh_auto_note()
     refresh_notice()
     dialog.open()
 
@@ -917,6 +956,7 @@ def _build_dialog(
 __all__ = [
     "PROJECT_FILENAME",
     "apply_mode_options",
+    "effective_apply_mode",
     "effort_options",
     "open_model_picker",
     "project_ai",

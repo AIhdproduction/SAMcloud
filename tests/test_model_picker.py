@@ -3,10 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import AsyncIterator
 
 import pytest
 import yaml
+from nicegui import ui
+from nicegui.testing.user import User
+from nicegui.testing.user_simulation import user_simulation
 
 from samcloud.app.components import model_picker
 from samcloud.assistant import settings as ai_settings
@@ -282,3 +288,196 @@ def test_benchmarks_use_fixed_opus(tmp_path, provider) -> None:
             command = builder(tmp_path, "ai", project_override={"provider": provider, "model": model})
             expected = model if model == "claude-haiku-5-5" else ai_settings.CLAUDE_MODELS[0][0]
             assert command[command.index("--ai-model") + 1] == expected
+
+
+def test_effective_apply_mode_follows_provider_tier_when_unset() -> None:
+    claude = ai_settings.AssistantSettings(
+        provider="claude_code", apply_mode="", full_control=None
+    )
+    ollama = ai_settings.AssistantSettings(
+        provider="ollama", apply_mode="", full_control=None
+    )
+    assert model_picker.effective_apply_mode(claude) == "yes"
+    assert model_picker.effective_apply_mode(ollama) == "no"
+    assert (
+        model_picker.effective_apply_mode(
+            ai_settings.AssistantSettings(
+                provider="claude_code", apply_mode="", full_control=False
+            )
+        )
+        == "no"
+    )
+    assert (
+        model_picker.effective_apply_mode(
+            ai_settings.AssistantSettings(
+                provider="ollama", apply_mode="", full_control=True
+            )
+        )
+        == "yes"
+    )
+
+
+def test_effective_apply_mode_keeps_stored_mode() -> None:
+    assert (
+        model_picker.effective_apply_mode(
+            ai_settings.AssistantSettings(provider="claude_code", apply_mode="no")
+        )
+        == "no"
+    )
+    assert (
+        model_picker.effective_apply_mode(
+            ai_settings.AssistantSettings(provider="ollama", apply_mode="yes")
+        )
+        == "yes"
+    )
+    assert (
+        model_picker.effective_apply_mode(
+            ai_settings.AssistantSettings(provider="claude_code", apply_mode="no"),
+            project_apply_mode="auto",
+        )
+        == "auto"
+    )
+    assert (
+        model_picker.effective_apply_mode(
+            ai_settings.AssistantSettings(provider="claude_code", apply_mode="auto"),
+            project_apply_mode="",
+        )
+        == "auto"
+    )
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@asynccontextmanager
+async def _picker_user(project: Path | None) -> AsyncIterator[User]:
+    def route() -> None:
+        ui.button(
+            "open", on_click=lambda: model_picker.open_model_picker(project)
+        ).mark("open-picker")
+
+    route.__module__ = "tests.model_picker_route"
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/picker")(route)
+        await user.open("/picker")
+        user.find(marker="open-picker").click()
+        await user.should_see(marker="model-picker-dialog")
+        yield user
+        await asyncio.sleep(0.05)
+
+
+def _picker_element(user: User, marker: str):
+    elements = user.find(marker=marker).elements
+    assert len(elements) == 1
+    return next(iter(elements))
+
+
+@pytest.mark.anyio
+async def test_dialog_apply_mode_follows_provider_until_touched(
+    tmp_path: Path,
+) -> None:
+    ai_settings.save_settings(
+        ai_settings.AssistantSettings(
+            provider="claude_code", apply_mode="", privacy_ack_cloud=True
+        )
+    )
+    project, _ = _project(tmp_path)
+
+    async with _picker_user(project) as user:
+        assert _picker_element(user, "model-picker-apply-mode").value == "yes"
+        with user:
+            _picker_element(user, "model-picker-provider").value = "ollama"
+        assert _picker_element(user, "model-picker-apply-mode").value == "no"
+        with user:
+            _picker_element(user, "model-picker-provider").value = "claude_code"
+        assert _picker_element(user, "model-picker-apply-mode").value == "yes"
+        user.find(marker="model-picker-save").click()
+        await asyncio.sleep(0.05)
+
+    assert model_picker.project_ai(project)["apply_mode"] == ""
+
+
+@pytest.mark.anyio
+async def test_dialog_apply_mode_starts_no_for_ollama_and_keeps_user_choice(
+    tmp_path: Path,
+) -> None:
+    ai_settings.save_settings(
+        ai_settings.AssistantSettings(
+            provider="ollama", apply_mode="", privacy_ack_cloud=True
+        )
+    )
+    project, _ = _project(tmp_path)
+
+    async with _picker_user(project) as user:
+        assert _picker_element(user, "model-picker-apply-mode").value == "no"
+        with user:
+            _picker_element(user, "model-picker-provider").value = "claude_code"
+        assert _picker_element(user, "model-picker-apply-mode").value == "yes"
+        with user:
+            _picker_element(user, "model-picker-apply-mode").value = "auto"
+        with user:
+            _picker_element(user, "model-picker-provider").value = "ollama"
+        assert _picker_element(user, "model-picker-apply-mode").value == "auto"
+        user.find(marker="model-picker-save").click()
+        await asyncio.sleep(0.05)
+
+    assert model_picker.project_ai(project)["apply_mode"] == "auto"
+
+
+@pytest.mark.anyio
+async def test_dialog_keeps_project_stored_apply_mode_across_provider_changes(
+    tmp_path: Path,
+) -> None:
+    ai_settings.save_settings(
+        ai_settings.AssistantSettings(
+            provider="claude_code", apply_mode="", privacy_ack_cloud=True
+        )
+    )
+    project_stored, _ = _project(
+        tmp_path,
+        {
+            "project": {"name": "proj"},
+            "settings": {
+                "workflow": {
+                    "ai_review": {"provider": "claude_code", "apply_mode": "no"}
+                }
+            },
+        },
+    )
+
+    async with _picker_user(project_stored) as user:
+        assert _picker_element(user, "model-picker-apply-mode").value == "no"
+        with user:
+            _picker_element(user, "model-picker-provider").value = "ollama"
+        assert _picker_element(user, "model-picker-apply-mode").value == "no"
+        with user:
+            _picker_element(user, "model-picker-provider").value = "claude_code"
+        assert _picker_element(user, "model-picker-apply-mode").value == "no"
+        user.find(marker="model-picker-save").click()
+        await asyncio.sleep(0.05)
+
+    assert model_picker.project_ai(project_stored)["apply_mode"] == "no"
+
+
+@pytest.mark.anyio
+async def test_dialog_keeps_global_stored_apply_mode_across_provider_changes(
+    tmp_path: Path,
+) -> None:
+    ai_settings.save_settings(
+        ai_settings.AssistantSettings(
+            provider="ollama", apply_mode="yes", privacy_ack_cloud=True
+        )
+    )
+    project_global, _ = _project(tmp_path)
+
+    async with _picker_user(project_global) as user:
+        assert _picker_element(user, "model-picker-apply-mode").value == "yes"
+        with user:
+            _picker_element(user, "model-picker-provider").value = "claude_code"
+        assert _picker_element(user, "model-picker-apply-mode").value == "yes"
+        user.find(marker="model-picker-save").click()
+        await asyncio.sleep(0.05)
+
+    assert model_picker.project_ai(project_global)["apply_mode"] == ""
