@@ -21,6 +21,7 @@ import copy
 import json
 import logging
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,12 +65,64 @@ PACKET_RESERVE_TOKENS = 1200  # room for the correction round and the answer of 
 
 
 @dataclass
-class SendState:
+class SendState(agent_module.ActivityProgress):
     """What the page shows while requests are being sent."""
 
     done: int = 0
     total: int = 0
+    requests_done: int = 0
+    requests_total: int = 0
+    active_uids: set[str] = field(default_factory=set)
+    reported: dict[str, str] = field(default_factory=dict)
+    handled_uids: set[str] = field(default_factory=set)
     cancel: threading.Event = field(default_factory=threading.Event)
+
+    def begin_packet(self, uids: Iterable[str]) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self.active_uids = set(uids)
+            self.reported.clear()
+            self.last_activity_at = now
+
+    def mark_reported(self, uid: str, status: str | None) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if status is None:
+                self.reported.pop(uid, None)
+                self.handled_uids.discard(uid)
+            else:
+                self.reported[uid] = status
+                self.handled_uids.add(uid)
+            self.requests_done = len(self.handled_uids)
+            self.last_activity_at = now
+
+    def finish_uids(self, uids: Iterable[str]) -> None:
+        now = time.monotonic()
+        with self._lock:
+            for uid in uids:
+                self.active_uids.discard(uid)
+                self.handled_uids.add(uid)
+            self.requests_done = len(self.handled_uids)
+            self.last_activity_at = now
+
+    def end_packet(self, finished_uids: Iterable[str]) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self.active_uids.clear()
+            self.reported.clear()
+            self.handled_uids.update(finished_uids)
+            self.requests_done = len(self.handled_uids)
+            self.last_activity_at = now
+
+    def status_snapshot(self) -> tuple[int, int, frozenset[str], dict[str, str], bool]:
+        with self._lock:
+            return (
+                self.requests_done,
+                self.requests_total,
+                frozenset(self.active_uids),
+                dict(self.reported),
+                self.cancel.is_set(),
+            )
 
 
 @dataclass
@@ -704,6 +757,8 @@ class RequestQueue:
         chosen, lost = self._chosen(self.items(), view, waiting)
         packets, too_large = self._packets(turn, chosen, view.model)
         work = [[by_number[item.number] for item in packet] for packet in packets]
+        state.requests_total = sum(len(packet) for packet in work)
+        state.touch()
         self._finish({uid: ("lost", t("assistant.queue.location_lost")) for uid in lost})
         self._finish({by_number[item.number]: ("failed", t("assistant.queue.too_large")) for item in too_large})
         while work:
@@ -712,6 +767,7 @@ class RequestQueue:
                 report.cancelled = True
                 break
             packet = work.pop(0)
+            state.begin_packet(packet)
             split = self._send_packet(turn, packet, report)
             if report.error:
                 break
@@ -735,15 +791,23 @@ class RequestQueue:
     def _send_packet(self, turn: _Turn, uids: list[str], report: SendReport) -> list[list[str]]:
         """One packet: ask, store what came back, apply it when the mode says so.  Returns the smaller packets to send
         instead when the model had no room for this one; ``report.error`` stops the run."""
+        state = self.sending
         items = self.items()
         by_uid = {item["uid"]: item for item in items}
         view = self.view()  # with every open proposal, so this packet builds on the ones before it
         chosen, lost = self._chosen(items, view, uids)
         self._finish({uid: ("lost", t("assistant.queue.location_lost")) for uid in lost})
+        if state is not None and lost:
+            state.finish_uids(lost)
         if not chosen:
             return []
         uid_of = {int(item["number"]): item["uid"] for item in items}
-        batch = RequestBatch(chosen)
+
+        def on_report(number: int, reported_status: str | None) -> None:
+            if state is not None and number in uid_of:
+                state.mark_reported(uid_of[number], reported_status)
+
+        batch = RequestBatch(chosen, on_report=on_report if state is not None else None)
         settings = copy.copy(turn.settings)
         settings.max_tool_calls = self._tool_calls(settings, len(chosen))
         if getattr(turn.provider, "agentic", False):  # one session works through the whole packet
@@ -755,6 +819,7 @@ class RequestQueue:
             selection=[item.selection for item in chosen if item.selection.get("type") == "element"],
             settings=settings, creds=turn.creds, provider=turn.provider, plan=view.model, domain=turn.domain, tier=turn.tier,
             markings=[item.marking for item in chosen if item.marking], system_extra=RULES, requests=batch,
+            progress=state,
         )
         report.packets += 1
         if result.cost_usd is not None:
@@ -762,23 +827,34 @@ class RequestQueue:
         if result.error is not None:
             batch.settle(only_reported=True)  # finished requests are kept, the others are sent again or stay drafts
         still_open = [uid_of[item.number] for item in chosen if item.outcome == "open"]
+        settled = [uid_of[item.number] for item in chosen if item.outcome != "open"]
         self._store(batch, view, uid_of, result, turn.domain)
         report.sent += len(chosen) - len(still_open)
         self._apply_by_mode(turn, [uid_of[item.number] for item in chosen if item.outcome == "proposed" and item.reported], report)
         self._log(chosen, result)
         self._follow(batch, view, turn.domain)
         if result.error is None or not still_open:
+            if state is not None:
+                state.end_packet(settled)
             return []
         if result.error_kind == "output_limit":  # not a question of size: fewer requests would not help, the next packet may
             self._finish({uid: ("failed", result.error) for uid in still_open})
+            if state is not None:
+                state.end_packet([*settled, *still_open])
             return []
         if result.error_kind not in ("context", "too_many_tools"):
             report.error, report.error_kind = result.error, result.error_kind
+            if state is not None:
+                state.end_packet(settled)
             return []
         if len(chosen) == 1:
             self._finish({still_open[0]: ("failed", t("assistant.queue.too_large") if result.error_kind == "context"
                                           else result.error)})
+            if state is not None:
+                state.end_packet([*settled, *still_open])
             return []
+        if state is not None:
+            state.end_packet(settled)
         LOGGER.info("assistant: packet of %d requests split (%s)", len(chosen), result.error_kind)
         middle = (len(still_open) + 1) // 2
         return [part for part in (still_open[:middle], still_open[middle:]) if part]

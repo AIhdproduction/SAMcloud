@@ -78,6 +78,7 @@ class _Pending:
 
 _PENDING: dict[tuple[str, str], _Pending] = {}
 _ASK_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_TURN_PROGRESS: dict[tuple[str, str], Any] = {}
 _STATE_LOCK = threading.Lock()
 
 
@@ -646,6 +647,10 @@ class AssistantService:
 
             tier = resolve_tier(domain, settings)
             session = self._chat_session(settings)
+            with _STATE_LOCK:
+                progress = _TURN_PROGRESS.get(self._key)
+            if progress is not None:
+                progress.touch()
             result = run_turn(
                 project=self.project,
                 level_id=self.level_id,
@@ -658,6 +663,7 @@ class AssistantService:
                 domain=domain,
                 tier=tier,
                 session=session,
+                progress=progress,
                 **extra,
             )
             result.tier = tier

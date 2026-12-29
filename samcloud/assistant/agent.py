@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -274,6 +275,68 @@ class _EmptyAnswer(Exception):
 
 
 _CONTEXT_PROBLEMS = (ProviderError, _ContextFull, _EmptyAnswer)
+
+_CHECK_TOOLS = frozenset({"element_fit", "room_check", "rerender_check", "compare_to_photos", "request_result"})
+_PHOTO_TOOLS = frozenset({
+    "element_photos", "photos_at", "best_photos", "photo_evidence", "photo_overlay", "mismatch_hotspots",
+    "facade_elevation",
+})
+_CLOUD_TOOLS = frozenset({
+    "points_in_box", "section", "fit_surface", "measure_tree", "cloud_quality", "unmodelled_clusters",
+    "furniture_shape_probe", "object_dossier", "splat_view",
+})
+_EDIT_PREFIXES = (
+    "add_", "move_", "set_", "delete_", "rename_", "rotate_", "resize_", "split_", "merge_", "extend_",
+    "align_", "convert_", "fit_furniture", "refit_", "apply_to_", "close_", "fill_", "offset_", "adjust_",
+    "rebuild_", "place_",
+)
+
+
+def classify_tool_step(tool_name: str, *, is_edit: bool = False) -> str:
+    """Plain-word activity category for a tool call (no tool names or arguments leak to the UI)."""
+    short = str(tool_name or "").rsplit("__", 1)[-1]
+    if short in _CHECK_TOOLS:
+        return "checks_change"
+    if is_edit or short.startswith(_EDIT_PREFIXES):
+        return "prepares_change"
+    if short in _PHOTO_TOOLS or "photo" in short:
+        return "looks_photos"
+    if short in _CLOUD_TOOLS or any(word in short for word in ("splat", "cloud", "points", "section")):
+        return "looks_cloud"
+    return "reads_plan"
+
+
+@dataclass
+class ActivityProgress:
+    """Live step and sign-of-life state of one running assistant turn or request batch."""
+
+    started_at: float = field(default_factory=time.monotonic)
+    last_activity_at: float = field(default_factory=time.monotonic)
+    steps: int = 0
+    step_key: str = "waiting"
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def touch(self, step_key: str | None = None) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self.last_activity_at = now
+            if step_key is not None:
+                self.step_key = step_key
+
+    def tool_started(self, tool_name: str, *, is_edit: bool = False) -> None:
+        key = classify_tool_step(tool_name, is_edit=is_edit)
+        now = time.monotonic()
+        with self._lock:
+            self.last_activity_at = now
+            self.steps += 1
+            self.step_key = key
+
+    def tool_finished(self) -> None:
+        self.touch()
+
+    def snapshot(self) -> tuple[float, float, int, str]:
+        with self._lock:
+            return self.started_at, self.last_activity_at, self.steps, self.step_key
 
 
 # ------------------------------------------------------------------------------------------------------ context budget
@@ -808,6 +871,7 @@ def run_turn(
     markings: list[dict[str, Any]] | None = None,
     context_extra: str = "",
     requests: Any = None,
+    progress: Any = None,
 ) -> TurnResult:
     """One assistant turn; never raises for provider / tool / QA problems and never writes ``plan_model.json``.
 
@@ -881,6 +945,7 @@ def run_turn(
             focus=load_focus(project),
             context_extra=str(context_extra or ""),
             requests=requests,
+            progress=progress,
         )
     except ProviderError as error:
         if isinstance(error, OutputLimitError) and not review:
@@ -931,6 +996,7 @@ def _run(
     context_extra: str = "",
     focus: dict[str, Any] | None = None,
     requests: Any = None,
+    progress: Any = None,
 ) -> TurnResult:
     model = result.model
     secrets = _secrets(creds)
@@ -1041,6 +1107,7 @@ def _run(
         markings=markings,
         context_versions=versions,
         requests=requests,
+        progress=progress,
     )
     try:
         return _attempt(
@@ -1111,6 +1178,7 @@ def _attempt(
     markings: list[dict[str, Any]] | None = None,
     context_versions: list[tuple[str, bool, list[int]]] | None = None,
     requests: Any = None,
+    progress: Any = None,
 ) -> TurnResult:
     """One run of the tool loop on a fresh proposal; raises the context problems for :func:`_run` to retry."""
     model = result.model
@@ -1121,6 +1189,8 @@ def _attempt(
         images_allowed=images_allowed,
         tier=tier,
     )
+    if progress is not None:
+        ctx.progress = progress
     if cloud is not None:
         ctx.cloud = cloud
     if review:
@@ -1215,6 +1285,7 @@ def _attempt(
             session=session,
             tool_budget=tool_budget,
             requests=requests,
+            progress=progress,
         )
     calls_used = 0
     refused = 0  # review: calls the tool budget refused in this turn
@@ -1242,6 +1313,8 @@ def _attempt(
         effort_kwargs = {"effort": effort} if effort else {}
 
         def ask(limit: int) -> Any:
+            if progress is not None:
+                progress.touch()
             with budget.request(chars):
                 answered = provider.chat(
                     messages,
@@ -1251,6 +1324,8 @@ def _attempt(
                     timeout=timeout * max(1.0, limit / budget.max_output),  # a longer answer takes longer
                     **effort_kwargs,
                 )
+            if progress is not None:
+                progress.touch()
             _add_cost(result, answered.usage, price, ledger)
             budget.calibrate(chars, answered.usage.total_input_tokens)
             return answered
@@ -1376,6 +1451,8 @@ def _attempt(
         if requests is not None:
             if not reply and response.stop_reason == "max_tokens":
                 raise _cut_off(cut_at)
+            if progress is not None:
+                progress.touch("checks_change")
             correction = requests.settle()
             if correction and qa_corrections < MAX_QA_CORRECTIONS:
                 qa_corrections += 1
@@ -1402,6 +1479,8 @@ def _attempt(
         if not ctx.proposal.summary():
             qa = None
             break
+        if progress is not None:
+            progress.touch("checks_change")
         qa = _domain_qa(
             domain, ctx.proposal, base, assistant_dir(project, level_id) / QA_DIRNAME
         )
@@ -1481,12 +1560,33 @@ def _note_dropped_images(content: str, kept: int, dropped: int) -> str:
     return f"{content}\n{note}" if content else note
 
 
+def _is_edit_tool(ctx: Any, tool_name: str, requests: Any = None) -> bool:
+    short = str(tool_name or "").rsplit("__", 1)[-1]
+    if requests is not None and short in getattr(requests, "edit_names", ()):
+        return True
+    try:
+        return any(tool.name == short and tool.is_edit for tool in tool_defs(ctx.domain, ctx.tier))
+    except Exception:  # noqa: BLE001 - fall back to prefix classification
+        return False
+
+
 def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None, requests: Any = None) -> ToolResult:
     """Run one tool call: a tool of ``extra`` (a run's own tools, also under a prefixed name) through its handler,
     everything else through :func:`samcloud.assistant.tools.dispatch`.  Never raises.  ``requests``: the turn's
     collected requests check and note first which request an edit belongs to."""
-    if requests is not None:
-        return requests.dispatch(ctx, call, lambda ctx, call: _dispatch(ctx, call, extra))
+    progress = getattr(ctx, "progress", None)
+    if progress is not None:
+        progress.tool_started(call.name, is_edit=_is_edit_tool(ctx, call.name, requests))
+    try:
+        if requests is not None:
+            return requests.dispatch(ctx, call, lambda inner_ctx, inner_call: _dispatch_call(inner_ctx, inner_call, extra))
+        return _dispatch_call(ctx, call, extra)
+    finally:
+        if progress is not None:
+            progress.tool_finished()
+
+
+def _dispatch_call(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> ToolResult:
     if getattr(ctx, "require_reason", False) and ctx.images_allowed:
         from samcloud.assistant.review_profiles import images_left
 
@@ -1606,6 +1706,7 @@ def _attempt_agentic(
     session: Any = None,
     tool_budget: ToolBudget | None = None,
     requests: Any = None,
+    progress: Any = None,
 ) -> TurnResult:
     """The turn with an agentic provider: one ``run_agent`` session; the tool calls go through :func:`dispatch` on the
     proposal, the QA runs after the answer and may send one correction message into the same session.
@@ -1674,6 +1775,8 @@ def _attempt_agentic(
 
     def followup(_text: str) -> str | None:
         if requests is not None:
+            if progress is not None:
+                progress.touch("checks_change")
             correction = requests.settle()
             if correction and state["corrections"] < MAX_QA_CORRECTIONS:
                 state["corrections"] += 1
@@ -1682,6 +1785,8 @@ def _attempt_agentic(
         if not ctx.proposal.summary():
             state["qa"] = None
             return None
+        if progress is not None:
+            progress.touch("checks_change")
         qa = _domain_qa(
             domain, ctx.proposal, base, assistant_dir(project, level_id) / QA_DIRNAME
         )
@@ -1727,6 +1832,8 @@ def _attempt_agentic(
         resume_kwargs = {"resume": resume_id} if resume_id else {}
         if conv.prompt.images:
             resume_kwargs["images"] = list(conv.prompt.images)
+        if progress is not None:
+            progress.touch()
         with budget.request(chars):
             run = provider.run_agent(
                 system.content,
@@ -1741,6 +1848,8 @@ def _attempt_agentic(
                 **effort_kwargs,
                 **resume_kwargs,
             )
+        if progress is not None:
+            progress.touch()
         # Session usage measures this prompt only for a single, fresh model call.
         if not resume_id and getattr(run, "num_turns", 0) == 1:
             budget.calibrate(chars, run.usage.total_input_tokens)
@@ -1995,8 +2104,10 @@ def _finish(
 
 
 __all__ = [
+    "ActivityProgress",
     "ContextBudget",
     "TurnResult",
+    "classify_tool_step",
     "compress_tool_result",
     "context_budget",
     "context_window",

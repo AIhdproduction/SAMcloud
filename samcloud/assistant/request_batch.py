@@ -13,7 +13,7 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from samcloud.app.i18n import t
 from samcloud.assistant.domains.base import TIER_FULL
@@ -119,8 +119,9 @@ def request_text(item: BatchItem, place: str) -> str:
 class RequestBatch:
     """The requests of one turn; :meth:`begin` starts (or restarts) the turn on a fresh proposal."""
 
-    def __init__(self, items: list[BatchItem]) -> None:
+    def __init__(self, items: list[BatchItem], on_report: Callable[[int, str | None], None] | None = None) -> None:
         self.items = {item.number: item for item in items}
+        self.on_report = on_report
         self.ctx: Any = None
         self.unsettled = True  # a tool call came after the last settle()
 
@@ -131,6 +132,8 @@ class RequestBatch:
         self.owners: list[int] = []  # request number of every op of the turn's proposal
         for item in self.items.values():
             item.report, item.reason, item.refused, item.wish = None, "", False, None
+            if self.on_report is not None:
+                self.on_report(item.number, None)
 
     def own_type_tools(self, domain: Any, tier: str) -> list[ToolSpec]:
         """Without full control: the tool for an object that has no kind of its own, for the requests that can ask for a
@@ -238,6 +241,8 @@ class RequestBatch:
         if error:
             return ToolResult(json.dumps({"error": error}), [], True, "assistant.edit.bad_params")
         item.report, item.reason = status, reason
+        if self.on_report is not None:
+            self.on_report(item.number, status)
         return ToolResult(json.dumps({"ok": True}))
 
     # ------------------------------------------------------------------------------------------------ taking it apart

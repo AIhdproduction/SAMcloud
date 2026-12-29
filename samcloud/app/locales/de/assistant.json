@@ -603,6 +603,21 @@
       "stairs": "Treppen vollständig, mit richtigen Stufen und Höhen."
     }
   },
+  "progress": {
+    "step": {
+      "waiting": "wartet auf Antwort",
+      "reads_plan": "liest den Plan",
+      "looks_photos": "schaut Fotos an",
+      "looks_cloud": "schaut Punktwolke oder Splat an",
+      "prepares_change": "bereitet eine Änderung vor",
+      "checks_change": "prüft die Änderung"
+    },
+    "steps_one": "1 Schritt",
+    "steps": "{count} Schritte",
+    "stale": "letztes Lebenszeichen vor {age}",
+    "line": "{elapsed} · {step} · {steps}",
+    "line_stale": "{elapsed} · {step} · {steps} · {stale}"
+  },
   "queue": {
     "no_evidence": "Die Punktwolke zeigt an dieser Stelle nichts.",
     "not_answered": "Die KI hat diesen Auftrag nicht beantwortet.",
@@ -662,6 +677,11 @@
       "packets": "Geht in {count} Paketen an die KI.",
       "preparing": "Wird vorbereitet …",
       "progress": "Paket {number} von {total}",
+      "requests_progress_one": "{done} von {total} Wunsch bearbeitet",
+      "requests_progress": "{done} von {total} Wünschen bearbeitet",
+      "waiting": "Wartet",
+      "in_progress": "In Arbeit",
+      "handled_checking": "Bearbeitet, wird geprüft",
       "cancel": "Abbrechen",
       "stopping": "Stoppt nach diesem Paket …",
       "finished": "Fertig: {count} Aufträge bearbeitet.",

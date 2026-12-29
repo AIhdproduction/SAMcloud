@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, Callable
 
 from nicegui import background_tasks, run, ui
@@ -25,8 +26,60 @@ NUMBER_COLORS = {"proposed": "#ffb74d", "applied": "#4bc692", "lost": "#ef6b73",
 BADGES = {"proposed": "is-modified", "applied": "is-added", "answered": "is-added", "question": "is-modified", "not_done": "is-modified",
           "failed": "is-removed", "lost": "is-removed", "stale": "is-stale"}
 POLL_S = 1.0
+STALE_AFTER_S = 60.0
 _HIDDEN: dict[tuple[str, str], set[str]] = {}
 _FOCUS_JS = """setTimeout(() => document.querySelector('[data-sam-focus="%s"]')?.focus(), 60)"""
+
+
+def _format_clock(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def _format_age(seconds: float) -> str:
+    total = max(1, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+    if minutes:
+        return f"{minutes} min {secs} s" if secs else f"{minutes} min"
+    return f"{secs} s"
+
+
+def activity_line(progress: Any, *, now: float | None = None) -> str:
+    """One live line: elapsed time, current step in plain words, step count, and stale sign-of-life notice."""
+    current = time.monotonic() if now is None else float(now)
+    if progress is None:
+        return t(
+            "assistant.progress.line",
+            elapsed=_format_clock(0.0),
+            step=t("assistant.progress.step.waiting"),
+            steps=t("assistant.progress.steps", count=0),
+        )
+    started_at, last_activity_at, steps, step_key = progress.snapshot()
+    elapsed = _format_clock(current - started_at)
+    step = t(f"assistant.progress.step.{step_key or 'waiting'}")
+    steps_text = t("assistant.progress.steps_one" if steps == 1 else "assistant.progress.steps", count=steps)
+    idle = max(0.0, current - last_activity_at)
+    if idle > STALE_AFTER_S:
+        stale = t("assistant.progress.stale", age=_format_age(idle))
+        return t("assistant.progress.line_stale", elapsed=elapsed, step=step, steps=steps_text, stale=stale)
+    return t("assistant.progress.line", elapsed=elapsed, step=step, steps=steps_text)
+
+
+def _sending_badge(uid: str, reported: dict[str, str], active_uids: frozenset[str]) -> tuple[str, str]:
+    """(badge label, css class) for a request whose stored status is 'sending' while sending runs."""
+    report = reported.get(uid)
+    if report is not None:
+        if report in ("not_done", "question", "answered"):
+            return t(f"assistant.queue.status.{report}"), BADGES.get(report, "is-modified")
+        return t("assistant.queue.ui.handled_checking"), "is-added"
+    if uid in active_uids:
+        return t("assistant.queue.ui.in_progress"), "is-modified"
+    return t("assistant.queue.ui.waiting"), "is-undone"
 
 
 class QueueBox:
@@ -53,6 +106,7 @@ class QueueBox:
         self._loading = 0
         self._seen: Any = None
         self._counted: tuple[Any, str] | None = None
+        self._activity_label: Any = None
 
     @property
     def queue(self) -> Any:
@@ -71,7 +125,9 @@ class QueueBox:
     # --------------------------------------------------------------------------------------------------- load and draw
     def _stamp(self) -> tuple[Any, ...]:
         state = self.queue.sending
-        return self.queue.stamp(), None if state is None else (state.done, state.total, state.cancel.is_set())
+        return self.queue.stamp(), None if state is None else (
+            state.done, state.total, *state.status_snapshot()
+        )
 
     def _load(self, hidden: frozenset[str]) -> dict[str, Any]:
         """Everything the views need (worker thread)."""
@@ -131,6 +187,11 @@ class QueueBox:
         """Another tab, a finished packet or a changed plan."""
         if self._stamp() != self._seen:
             await self.sync()
+            return
+        state = self.queue.sending
+        label = getattr(self, "_activity_label", None)
+        if state is not None and label is not None and not label.is_deleted:
+            label.set_text(activity_line(state))
 
     async def _count_packets(self) -> None:
         chosen = [(item["uid"], item["text"]) for item in self.items if self._is_chosen(item)]
@@ -475,11 +536,14 @@ class QueueBox:
             return
         state = self.queue.sending
         locked = state is not None or self.working
+        snapshot = state.status_snapshot() if state is not None else None
+        if state is None:
+            self._activity_label = None
         with ui.column().classes("sam-ai-box w-full gap-2").mark("assistant-queue"):
             ui.label(t("assistant.queue.ui.title", count=len(self.items))).classes("sam-ai-section")
             with ui.column().classes("gap-0 w-full").props("role=list"):
                 for index, item in enumerate(self.items):
-                    self._row(item, index, locked)
+                    self._row(item, index, locked, snapshot)
             if self.view is not None and self.view.others:
                 ui.label(t("assistant.queue.ui.others", count=self.view.others)).classes("sam-ai-detail")
             if self.without and self.panel.outdoor:
@@ -498,20 +562,42 @@ class QueueBox:
     def _send_row(self, state: Any, locked: bool) -> None:
         from samcloud.assistant.request_queue import SENDABLE
 
+        if state is not None:
+            requests_done, requests_total, _active, _reported, cancelling = state.status_snapshot()
+            with ui.column().classes("gap-1 w-full").mark("assistant-queue-sending"):
+                with ui.row().classes("items-center gap-2 w-full"):
+                    ui.spinner(size="sm")
+                    if cancelling:
+                        text = t("assistant.queue.ui.stopping")
+                    elif requests_total:
+                        text = t(
+                            "assistant.queue.ui.requests_progress_one"
+                            if requests_total == 1
+                            else "assistant.queue.ui.requests_progress",
+                            done=requests_done,
+                            total=requests_total,
+                        )
+                        if state.total > 1:
+                            text += f" · {t('assistant.queue.ui.progress', number=min(state.done + 1, state.total), total=state.total)}"
+                    else:
+                        text = t("assistant.queue.ui.preparing")
+                    ui.label(text).classes("text-sm").props("role=status").mark("assistant-queue-progress")
+                    ui.element("div").style("flex:1")
+                    if not cancelling:
+                        ui.button(t("assistant.queue.ui.cancel"), icon="stop", on_click=self.cancel).props(
+                            "flat dense no-caps").mark("assistant-queue-cancel")
+                bar = ui.linear_progress(
+                    value=min(1.0, requests_done / requests_total)
+                    if requests_total and requests_done > 0
+                    else 0.0,
+                    show_value=False,
+                ).classes("w-full").mark("assistant-queue-progress-bar")
+                if not requests_total or requests_done <= 0:
+                    bar.props("indeterminate")
+                self._activity_label = ui.label(activity_line(state)).classes("sam-ai-detail").mark(
+                    "assistant-queue-activity")
+            return
         with ui.row().classes("items-center gap-2 w-full"):
-            if state is not None:
-                ui.spinner(size="sm")
-                if state.cancel.is_set():
-                    text = t("assistant.queue.ui.stopping")
-                elif state.total:
-                    text = t("assistant.queue.ui.progress", number=min(state.done + 1, state.total), total=state.total)
-                else:
-                    text = t("assistant.queue.ui.preparing")
-                ui.label(text).classes("text-sm").props("role=status").mark("assistant-queue-progress")
-                if not state.cancel.is_set():
-                    ui.button(t("assistant.queue.ui.cancel"), icon="stop", on_click=self.cancel).props(
-                        "flat dense no-caps").mark("assistant-queue-cancel")
-                return
             if not any(item["status"] in SENDABLE for item in self.items):
                 return
             count = sum(self._is_chosen(item) for item in self.items)
@@ -543,7 +629,7 @@ class QueueBox:
             ui.tooltip(label)
         return button
 
-    def _row(self, item: dict[str, Any], index: int, locked: bool) -> None:
+    def _row(self, item: dict[str, Any], index: int, locked: bool, snapshot: Any = None) -> None:
         from samcloud.assistant.request_queue import EDITABLE, SENDABLE, WITH_CHANGE
 
         uid, number, status = item["uid"], item["number"], item["status"]
@@ -559,7 +645,11 @@ class QueueBox:
                     "flat dense no-caps align=left").style("flex:1 1 160px;min-width:0").mark(f"assistant-queue-go-{number}")
                 with place:
                     ui.tooltip(t("assistant.queue.ui.go_to"))
-                ui.label(t(f"assistant.queue.status.{status}")).classes(f"sam-ai-badge {BADGES.get(status, 'is-undone')}").mark(
+                if status == "sending" and snapshot is not None:
+                    badge_text, badge_class = _sending_badge(uid, snapshot[3], snapshot[2])
+                else:
+                    badge_text, badge_class = t(f"assistant.queue.status.{status}"), BADGES.get(status, "is-undone")
+                ui.label(badge_text).classes(f"sam-ai-badge {badge_class}").mark(
                     f"assistant-queue-status-{number}")
                 with ui.row().classes("items-center gap-0 no-wrap"):
                     self._icon("arrow_upward", t("assistant.queue.ui.up", number=number),
@@ -650,4 +740,4 @@ class QueueBox:
                 "assistant-queue-edit-cancel")
 
 
-__all__ = ["QueueBox"]
+__all__ = ["QueueBox", "activity_line"]

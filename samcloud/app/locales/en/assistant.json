@@ -603,6 +603,21 @@
       "stairs": "Complete stairs with the right steps and heights."
     }
   },
+  "progress": {
+    "step": {
+      "waiting": "waiting for reply",
+      "reads_plan": "reads the plan",
+      "looks_photos": "looks at photos",
+      "looks_cloud": "looks at the point cloud or splat",
+      "prepares_change": "prepares a change",
+      "checks_change": "checks the change"
+    },
+    "steps_one": "1 step",
+    "steps": "{count} steps",
+    "stale": "last sign of life {age} ago",
+    "line": "{elapsed} · {step} · {steps}",
+    "line_stale": "{elapsed} · {step} · {steps} · {stale}"
+  },
   "queue": {
     "no_evidence": "The point cloud shows nothing at this place.",
     "not_answered": "The AI did not answer this request.",
@@ -662,6 +677,11 @@
       "packets": "Goes to the AI in {count} packets.",
       "preparing": "Preparing …",
       "progress": "Packet {number} of {total}",
+      "requests_progress_one": "{done} of {total} request handled",
+      "requests_progress": "{done} of {total} requests handled",
+      "waiting": "Waiting",
+      "in_progress": "In progress",
+      "handled_checking": "Handled, checking",
       "cancel": "Cancel",
       "stopping": "Stops after this packet …",
       "finished": "Done: {count} requests processed.",

@@ -46,8 +46,9 @@ from typing import Any, Callable
 
 from nicegui import background_tasks, run, ui
 
-from samcloud.app.components.assistant_queue import QueueBox
+from samcloud.app.components.assistant_queue import QueueBox, activity_line
 from samcloud.app.i18n import current_language, t, translate_or
+from samcloud.assistant.agent import ActivityProgress
 from samcloud.dxf.text_language import element_names
 
 LOGGER = logging.getLogger(__name__)
@@ -541,6 +542,7 @@ class _Turn:
         False  # the automatic update after a directly applied change was requested once
     )
     task: Any = field(default=None, repr=False)
+    progress: ActivityProgress = field(default_factory=ActivityProgress)
 
 
 _TURNS: dict[tuple[str, str], _Turn] = {}
@@ -598,7 +600,13 @@ async def _run_turn(
     allow_manual: bool,
     extra: dict[str, Any],
 ) -> None:
+    from samcloud.assistant import service as service_module
+
     result = None
+    service_key = getattr(service, "_key", None)
+    if service_key is not None:
+        with service_module._STATE_LOCK:
+            service_module._TURN_PROGRESS[service_key] = turn.progress
     try:
         result = await run.io_bound(
             service.ask, prompt, selection, allow_manual=allow_manual, **extra
@@ -612,6 +620,10 @@ async def _run_turn(
             error_kind="unexpected",
         )
     finally:  # also when the app shuts down mid-turn: waiting panels stop their spinner
+        if service_key is not None:
+            with service_module._STATE_LOCK:
+                if service_module._TURN_PROGRESS.get(service_key) is turn.progress:
+                    service_module._TURN_PROGRESS.pop(service_key, None)
         if result is None or result.error:
             _give_back(_level_key(service), prompt)
         turn.result = result
@@ -697,6 +709,7 @@ class AssistantPanel:
         self._export_labels: list[Any] = []
         self._locked: bool | None = None
         self._card: Any = None
+        self._activity_label: Any = None
         self.awaiting: int | None = (
             None  # seq of the running turn this panel shows the spinner for
         )
@@ -1602,10 +1615,17 @@ class AssistantPanel:
         result = self.result
         pending = self.service.pending()
         if self.busy:
-            with ui.row().classes("items-center gap-2").mark("assistant-busy"):
-                ui.spinner(size="md")
-                ui.label(t("assistant.panel.thinking")).classes("sam-muted")
+            turn = _TURNS.get(self.key)
+            progress = turn.progress if turn is not None else None
+            with ui.column().classes("gap-1 w-full").mark("assistant-busy"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.spinner(size="md")
+                    ui.label(t("assistant.panel.thinking")).classes("sam-muted")
+                self._activity_label = ui.label(activity_line(progress)).classes("sam-ai-detail").mark(
+                    "assistant-activity"
+                )
             return
+        self._activity_label = None
         if self.accept_notes:
             with ui.column().classes("gap-1 w-full").mark("assistant-accept-notes"):
                 for note in self.accept_notes:
@@ -2402,6 +2422,10 @@ class AssistantPanel:
             return
         if turn.done:
             _deliver_turn(self.key, turn)
+            return
+        label = getattr(self, "_activity_label", None)
+        if label is not None and not label.is_deleted:
+            label.set_text(activity_line(turn.progress))
 
     def show_turn(
         self, result: Any, *, primary: bool = True, clear_draft: str | None = None
