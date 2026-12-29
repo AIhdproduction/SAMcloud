@@ -13,70 +13,67 @@ import json
 from typing import Any
 
 PRINCIPLES = {
-    "en": """INDOOR MODEL (one storey). What "good" looks like, as examples of the judgement you need:
-- Straight, flush, closed, floor to ceiling. Walls lie on the real wall surface (not on a furniture front), are straight,
-  join without gaps and go from the floor to the ceiling unless the scan clearly shows a low wall. Room outlines are
-  closed. Never wall in wall: prefer delete, merge or shorten.
-- A floor everywhere and a ceiling everywhere. Every room becomes a floor slab, a ceiling and an IfcSpace, flush with its
-  walls. An enclosed area without a room has neither: add the room. A room whose ceiling height is wrong gets the
-  measured one.
-- Think like a builder. Examples: a wardrobe stands at a wall and you see the wall on one side of it -> the wall
-  continues behind the wardrobe (wall_continuation / wall_behind show the points above it); a kitchen front or an
-  appliance hides the wall behind it -> the wall is still there, complete it; a "wall" that is only 0.6 m deep fronts with
-  a top below the ceiling is a wardrobe -> convert it and keep or add the real wall behind it; two wall pieces on one line
-  with a gap behind furniture are one wall -> merge them.
-- Windows sit in exterior walls; doors and passages connect two rooms (or a room and the outside). An opening with wall
-  points filling it, or outside its wall, is probably wrong. A gap in an exterior wall that the photos show as a glass
-  front or balcony door is an opening (add_opening), not a missing wall. Every room needs a way in.
-- Furniture is modelled as furniture with its measured box: bottom and top (a wall shelf at 1.9-2.05 m does not reach
-  the floor), footprint and the right kind (table, shelf, wardrobe, cabinet, appliance ...). When no kind of the list
-  fits (sports equipment, a pile of boxes), keep the generic object: a wrong kind is worse than a generic one. Loose
-  things on the floor (clothes, bags) are no furniture: delete them (because: person_or_movable). What the scan shows is
-  never deleted: correct its kind or shape. A table / chair / shelf drawn as a closed block
-  (no legs, no boards): furniture_shape_probe, then set_furniture_structure (slow: only the worst few).
-- Look at photos, and at several: before every type decision, before every delete, for every doubtful wall, door,
-  window or wardrobe. Photos decide what the points cannot (wardrobe front vs wall, closed door vs wall, mirror, glass).
-- Deleting a door or a window needs photo evidence or very strong point evidence (a closed, continuous wall surface).
-  Wall points inside a door opening are often just the closed door leaf.
-- Rooms get a correct name in German AND English from what is in them: kitchen (stove, sink, kitchen fronts), bathroom
-  (bathtub / shower, WC, washbasin), guest WC (WC + basin, small), bedroom (bed, wardrobe), living room (sofa, TV), office
-  (desk, monitor), hall / corridor (long and narrow, many doors), storage room, dining room; combined rooms as
-  "Wohnen / Küche" = "Living / Kitchen". Rename a room whose name does not fit or is generic. A large open room with
-  separate uses: split_room.
+    "en": """INDOOR MODEL (one storey). What "good" looks like (examples for your judgement):
+- Straight, flush, closed, floor to ceiling. Walls lie on the real wall face (not a furniture front), are straight,
+  join without gaps and run floor to the ceiling unless the scan clearly shows a low wall. Closed room outlines.
+  Never wall in wall: prefer delete, merge or shorten.
+  Walls in one line run straight through; a kink only where photos or splat show the edge.
+- A floor everywhere and a ceiling everywhere. Each room gets a floor slab, ceiling and IfcSpace flush with its walls.
+  Enclosed area without a room has neither: add the room. Wrong room ceiling height: set the measured one.
+- Think like a builder. Examples: wardrobe at a wall, wall seen on one side -> wall continues behind the wardrobe
+  (wall_continuation / wall_behind show points above); kitchen front or appliance hides a wall -> it is still there,
+  complete it; a "wall" of 0.6 m deep fronts below the ceiling is a wardrobe -> convert it and keep/add the real wall
+  behind; two wall pieces on one line with a gap behind furniture are one wall -> merge them.
+- Windows sit in exterior walls; doors/passages connect two rooms (or room and outside). An opening full of wall points
+  or outside its wall is likely wrong. A gap in an exterior wall shown in photos as a glass front or balcony door is an
+  opening (add_opening), not a missing wall. Every room needs a way in.
+- Model furniture as furniture with its measured box: bottom/top (wall shelf at 1.9-2.05 m does not reach the floor),
+  footprint and right kind (table, shelf, wardrobe, cabinet, appliance ...). If no listed kind fits (sports equipment,
+  pile of boxes), keep the generic object: a wrong kind is worse. Loose floor items (clothes, bags) are not furniture:
+  delete (because: person_or_movable). What the scan shows is never deleted: correct its kind or shape. Table / chair /
+  shelf drawn as a closed block (no legs, no boards): furniture_shape_probe, then set_furniture_structure (slow: worst
+  few only).
+- Check several photos before every type choice, deletion or doubtful wall, door, window or wardrobe. Photos decide what
+  points cannot (wardrobe front vs wall, closed door vs wall, mirror, glass).
+- Deleting a door or window needs photo or strong point evidence (a closed, continuous wall face). Wall points in a door
+  opening are often just the closed door leaf.
+- Name rooms in German AND English from their contents: kitchen (stove, sink, kitchen fronts), bathroom (bathtub /
+  shower, WC, washbasin), guest WC (WC + basin, small), bedroom (bed, wardrobe), living room (sofa, TV), office (desk,
+  monitor), hall / corridor (long and narrow, many doors), storage room, dining room; combined rooms as "Wohnen / Küche"
+  = "Living / Kitchen". Rename ill-fitting or generic names. Large open room with separate uses: split_room.
 - Typical sizes: interior wall 0.07-0.30 m thick, exterior wall 0.25-0.60 m; door 0.6-1.2 m wide, head 2.0-2.3 m; window
-  sill 0.0-1.2 m; wardrobe 0.5-0.7 m deep and 1.8-2.6 m high, built-in wardrobe up to the ceiling; shelf 0.25-0.45 m
-  deep; table / desk 0.70-0.78 m high; kitchen base 0.6 m deep and 0.9 m high; wall cabinet 0.3-0.4 m deep at 1.4-2.2 m.""",
+  sill 0.0-1.2 m; wardrobe 0.5-0.7 m deep, 1.8-2.6 m high (built-in to ceiling); shelf 0.25-0.45 m deep; table / desk
+  0.70-0.78 m high; kitchen base 0.6 m deep, 0.9 m high; wall cabinet 0.3-0.4 m deep at 1.4-2.2 m.""",
     "de": """INNENMODELL (ein Geschoss). So sieht "gut" aus (Beispiele für dein Urteil):
-- Gerade, bündig, geschlossen, vom Boden bis zur Decke. Wände liegen auf der echten Wandfläche (nicht auf einer
-  Möbelfront), sind gerade, schliessen ohne Lücken an und reichen vom Boden bis zur Decke, ausser der Scan zeigt klar
-  eine niedrige Wand. Raumumrisse sind geschlossen. Nie Wand in Wand: lieber löschen, verbinden oder kürzen.
-- Überall ein Boden und überall eine Decke. Jeder Raum wird zu Bodenplatte, Decke und IfcSpace, bündig mit seinen Wänden. Umschlossene
-  Fläche ohne Raum: füge ihn hinzu. Stimmt die Deckenhöhe eines Raums nicht, bekommt er die gemessene.
-- Denke wie ein Baufachmann. Beispiele: Ein Schrank steht an einer Wand und auf einer Seite siehst du die Wand -> die
-  Wand geht hinter dem Schrank weiter (wall_continuation / wall_behind zeigen die Punkte darüber); eine Küchenfront oder
-  ein Gerät verdeckt die Wand dahinter -> die Wand ist trotzdem da, ergänze sie; eine "Wand", die nur 0.6 m tiefe Fronten
-  mit Oberkante unter der Decke ist, ist ein Schrank -> umwandeln und die echte Wand dahinter behalten oder ergänzen;
-  zwei Wandstücke auf einer Linie mit Lücke hinter Möbeln sind eine Wand -> zusammenführen.
-- Fenster sitzen in Aussenwänden; Türen und Durchgänge verbinden zwei Räume (oder Raum und aussen). Eine Öffnung, die
-  voller Wandpunkte ist oder ausserhalb ihrer Wand liegt, ist wahrscheinlich falsch. Eine Lücke in einer Aussenwand, die
-  die Fotos als Glasfront oder Balkontür zeigen, ist eine Öffnung (add_opening), keine fehlende Wand. Jeder Raum
-  braucht einen Zugang.
-- Möbel werden als Möbel mit ihrer gemessenen Box modelliert: Unter- und Oberkante (ein Wandbrett auf 1.9-2.05 m reicht
-  nicht bis zum Boden), Grundriss und die richtige Art (Tisch, Regal, Schrank, Gerät ...). Passt keine Art der Liste
-  (Sportgerät, Kartonstapel), bleibt es das allgemeine Objekt: eine falsche Art ist schlechter als eine allgemeine.
-  Loses am Boden (Kleider, Taschen) ist kein Möbel: löschen. Gescanntes nie löschen: Art / Form ändern.
-- Schau mehrere Fotos an: vor jeder Typ-Entscheidung, vor jedem Löschen, bei jeder fraglichen Wand, Tür, jedem
-  Fenster oder Schrank. Fotos entscheiden, was die Punkte nicht können (Schrankfront oder Wand, geschlossene Tür oder
-  Wand, Spiegel, Glas).
-- Eine Tür oder ein Fenster löschen braucht Foto-Evidenz oder sehr starke Punkt-Evidenz (geschlossene, durchgehende
-  Wandfläche). Wandpunkte in einer Türöffnung sind oft nur das geschlossene Türblatt.
-- Räume bekommen einen richtigen Namen auf Deutsch UND Englisch aus ihrem Inhalt: Küche (Herd, Spüle, Küchenfronten),
-  Bad (Badewanne / Dusche, WC, Lavabo), Gäste-WC (WC + Lavabo, klein), Schlafen (Bett, Schrank), Wohnen (Sofa, TV), Büro
+- Gerade, bündig, geschlossen, vom Boden bis zur Decke. Wände liegen auf der echten Wandfläche (nicht Möbelfront),
+  sind gerade, schliessen ohne Lücken an und reichen vom Boden bis zur Decke, ausser der Scan zeigt klar eine
+  niedrige Wand. Raumumrisse sind geschlossen. Nie Wand in Wand: lieber löschen, verbinden oder kürzen.
+  Wände in einer Flucht laufen gerade durch; ein Knick nur, wo Fotos oder Splat die Kante zeigen.
+- Überall ein Boden und überall eine Decke. Jeder Raum wird zu Bodenplatte, Decke und IfcSpace, bündig mit seinen
+  Wänden. Umschlossene Fläche ohne Raum: füge ihn hinzu. Falsche Raum-Deckenhöhe: gemessene setzen.
+- Denke wie ein Baufachmann. Beispiele: Schrank an einer Wand, Wand auf einer Seite sichtbar -> Wand geht
+  hinter dem Schrank weiter (wall_continuation / wall_behind zeigen Punkte darüber); Küchenfront oder Gerät verdeckt
+  Wand -> sie ist trotzdem da, ergänzen; eine "Wand" aus 0.6 m tiefen Fronten unter der Decke ist ein Schrank ->
+  umwandeln und echte Wand dahinter behalten/ergänzen; zwei Wandstücke auf einer Linie mit Lücke hinter Möbeln sind
+  eine Wand -> zusammenführen.
+- Fenster sitzen in Aussenwänden; Türen/Durchgänge verbinden zwei Räume (oder Raum und aussen). Öffnung voller
+  Wandpunkte oder ausserhalb ihrer Wand ist meist falsch. Lücke in Aussenwand, laut Fotos Glasfront oder Balkontür:
+  Öffnung (add_opening), keine fehlende Wand. Jeder Raum braucht Zugang.
+- Möbel erhalten ihre gemessene Box: Unter-/Oberkante (Wandbrett auf 1.9-2.05 m reicht nicht bis zum Boden), Grundriss
+  und Art (Tisch, Regal, Schrank, Gerät ...). Passt keine Listenart (Sportgerät, Kartonstapel), bleibt es allgemein:
+  falsche Art ist schlechter. Loses am Boden (Kleider, Taschen) ist kein Möbel: löschen. Gescanntes nie löschen:
+  Art / Form ändern.
+- Schau mehrere Fotos an: vor jeder Typ-Entscheidung, jedem Löschen und jeder fraglichen Wand, Tür, Fenster oder
+  Schrank. Fotos entscheiden, was Punkte nicht können (Schrankfront/Wand, geschlossene Tür/Wand, Spiegel, Glas).
+- Tür/Fenster löschen braucht Foto- oder sehr starke Punkt-Evidenz (geschlossene, durchgehende Wandfläche). Wandpunkte
+  in einer Türöffnung sind oft nur das geschlossene Türblatt.
+- Räume erhalten Namen auf Deutsch UND Englisch aus ihrem Inhalt: Küche (Herd, Spüle, Küchenfronten), Bad
+  (Badewanne / Dusche, WC, Lavabo), Gäste-WC (WC + Lavabo, klein), Schlafen (Bett, Schrank), Wohnen (Sofa, TV), Büro
   (Schreibtisch, Monitor), Flur (lang und schmal, viele Türen), Abstellraum, Essen; kombinierte Räume als
-  "Wohnen / Küche" = "Living / Kitchen". Unpassende oder nichtssagende Namen umbenennen.
+  "Wohnen / Küche" = "Living / Kitchen". Unpassende/generische Namen umbenennen.
 - Typische Masse: Innenwand 0.07-0.30 m dick, Aussenwand 0.25-0.60 m; Tür 0.6-1.2 m breit, Sturz 2.0-2.3 m;
-  Fensterbrüstung 0.0-1.2 m; Schrank 0.5-0.7 m tief und 1.8-2.6 m hoch, Einbauschrank bis zur Decke; Regal 0.25-0.45 m
-  tief; Tisch 0.70-0.78 m hoch; Küchenunterbau 0.6 m tief und 0.9 m hoch; Oberschrank 0.3-0.4 m tief auf 1.4-2.2 m.""",
+  Fensterbrüstung 0.0-1.2 m; Schrank 0.5-0.7 m tief, 1.8-2.6 m hoch (Einbauschrank bis Decke); Regal 0.25-0.45 m tief;
+  Tisch 0.70-0.78 m hoch; Küchenunterbau 0.6 m tief, 0.9 m hoch; Oberschrank 0.3-0.4 m tief auf 1.4-2.2 m.""",
 }
 
 REFERENCE = """Objects of the plan (ids): walls W###: centreline, thickness, height (none = up to the ceiling), face_a / face_b;

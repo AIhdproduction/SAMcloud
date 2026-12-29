@@ -250,14 +250,14 @@ _READ_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
 
 # extra usage notes appended to the edit tool descriptions of package B (units, sign conventions, defaults)
 _EDIT_NOTES: dict[str, str] = {
-    "extend_wall": "Use element_details to identify the start (p0) and end (p1). Positive metres extend that end. "
-    "For a requested cut to a door or junction, use the distance along the wall to the crossing axis. "
-    "Keep hosted openings inside. Extensions beyond 8 m require continuous wall points above furniture.",
+    "extend_wall": "Start = p0, end = p1 (element_details). Positive metres extend that end, negative shorten it "
+    "(e.g. back to a door or junction). Keep hosted openings inside. Beyond 8 m continuous wall points above furniture "
+    "are required.",
     "move_wall": "Units: metres. offset_m > 0 moves the wall towards its face_a side (element_details tells which side "
     "that is), offset_m < 0 towards face_b; or give dx_m / dy_m in plan axes instead. chain (default true) also "
     "moves the collinear pieces of the same straight wall. Hosted openings, joining walls and room edges are "
-    "recomputed by SAMcloud. Understand what the finished plan should look like: when another wall already runs there, "
-    "prefer delete_wall, merge_walls or extend_wall (shorter) over shifting, and check the result before reporting.",
+    "recomputed by SAMcloud. Where another wall already runs, prefer delete_wall, merge_walls or a shorter extend_wall "
+    "over shifting; check the result.",
     "set_wall_thickness": "Units: metres (0.03-1.0). anchor: centre (default), face_a or face_b stays in place. chain "
     "(default true) changes the collinear pieces too. Rooms and joins follow automatically.",
     "delete_wall": "Deletes the wall and the openings it hosts. Needs the user's confirmation before it is accepted.",

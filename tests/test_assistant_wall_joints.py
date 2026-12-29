@@ -21,7 +21,7 @@ from samcloud.assistant.edits import EditError, EditOp, Proposal, diff_plans, wa
 from samcloud.assistant.history import History, ensure_applied
 from samcloud.assistant.paths import plan_model_path
 from samcloud.assistant.providers.base import ToolCall
-from samcloud.assistant.tools import ToolContext, dispatch
+from samcloud.assistant.tools import ToolContext, dispatch, tool_specs
 from samcloud.bim.plan_model import BuildingPlan, PlanOpening, PlanRoom, load_plan_model, save_plan_model
 
 
@@ -530,9 +530,15 @@ def test_automatic_plan_case_and_real_pillar_stays(tmp_path: Path) -> None:
     assert "W030" in {w.id for w in proposal.plan.walls}
     assert _wall_by_id(proposal.plan, "W030").thickness_m == pytest.approx(0.40)
 
-    # Tool tier / automatic review dispatch also carries the prompt guidance.
+    # Tool specs and indoor review principles carry the "no wall inside a wall" guidance; full closing stays concise.
+    from samcloud.assistant.prompts_indoor import PRINCIPLES
+
     domain = IndoorDomain(tmp_path, LEVEL_ID, plan=base)
-    prompt_en = domain.vocabulary("en")["closing"]["full"]
-    prompt_de = domain.vocabulary("de")["closing"]["full"]
-    assert "finished plan" in prompt_en and "check the result" in prompt_en
-    assert "fertige Plan" in prompt_de and "prüfen" in prompt_de
+    specs = {spec.name: spec for spec in tool_specs(domain, "full")}
+    assert "Where another wall already runs" in specs["move_wall"].description
+    assert "check the result" in specs["move_wall"].description
+    assert "negative shorten it" in specs["extend_wall"].description
+    assert "Never wall in wall" in PRINCIPLES["en"]
+    assert "Nie Wand in Wand" in PRINCIPLES["de"]
+    assert "applied directly" in domain.vocabulary("en")["closing"]["full"]
+    assert "direkt angewendet" in domain.vocabulary("de")["closing"]["full"]
