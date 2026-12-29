@@ -88,10 +88,15 @@ stored as `source.scale_source` in `plan_model.json`.
   filtered (`wall_lines.py`, `regularize.py`);
 - slanted walls at least 5 degrees off the two main directions
   (`wall_directions.py`); a piece that deviates by less than 0.40 m over its
-  length is not used, so short walls at a small angle are missed;
-- columns (`A-COLS`), beams (`S-BEAM`, dashed), straight stairs, and wall,
-  floor and ceiling heights from the points (`structure/`); stairs and
-  heights go to `plan_model.json` and the IFC;
+  length is not used, so short walls at a small angle are missed (surface fusion
+  also keeps measured slanted wall directions when smoothing);
+- columns (`A-COLS`), beams (`S-BEAM`, dashed), stairs (straight, curved,
+  winding/quartered, and spiral flights, round landings, and measured
+  railings; walking line as smooth spline on turns with uphill arrow, oblique
+  cut line, riser/tread counts, and dashed ceiling opening edge on
+  `A-STAI-OBEN`), and wall, floor and ceiling heights from the points
+  (`structure/`, `samcloud/scan_cad/winding.py`, `samcloud/dxf/stair_symbols.py`);
+  stairs, railings, and heights go to `plan_model.json` and the IFC;
 - openings: doors and windows detected from wall gaps, door and window classes,
   and sills and lintels, drawn as door and window blocks; glazing that only
   returns a sill and upright frames (class "window" points along a wall face,
@@ -164,8 +169,9 @@ measured faces. The steps below decide the other walls.
 4. **Learned thickness.** Measured pairs and room-edge distances are clustered
    into interior thickness classes; exterior walls use the measured exterior pairs
    or `exterior_thickness_m`. Collinear faces of one wall line share the measured
-   thickness and are aligned on one line, so a face seen only in part still gets a
-   straight, consistent second face.
+   thickness and are aligned on one line (`flush_interrupted_runs`,
+   `flush_line_offset_m`), so stretches interrupted by openings or cross-walls
+   still form one straight wall with flush faces.
    A storey with no measured thickness evidence at all (no face pair, no room-edge
    distance, only weak pairs such as a window plane beside its reveal: one room scanned
    from the inside) has no basis for either default; all its walls take
@@ -334,7 +340,8 @@ After the double-line walls, `samcloud/ortho/vector/plan_polish.py` cleans the p
   wall body moves out by at most `furniture_wall_max_shift_m` (0.20 m), and a standing table or desk
   with only a top gets prior legs to the floor (`table_prior_legs`). A kitchen run also ends where its
   measured front ends (`indoor_kitchen_run_ends`, on: up to 0.60 m per end, never into a wall or another
-  item). Two experimental kitchen rules, `indoor_kitchen_front_depth` and `indoor_kitchen_open_bar`,
+  item). Furniture and kitchen units with stored user edits stay untouched
+  (`furniture_was_edited`). Two experimental kitchen rules, `indoor_kitchen_front_depth` and `indoor_kitchen_open_bar`,
   are off by default.
 - **Dining tables and chairs** (`footprints.py`, before the furniture loop): table pieces,
   chairs and unlabelled furniture touching them form a dining group with one table top: the
@@ -413,6 +420,17 @@ After the double-line walls, `samcloud/ortho/vector/plan_polish.py` cleans the p
   coverage-preserving partition;
 - smart text labels inside large areas.
 
+**Combined indoor and outdoor** (`class_set: both` or `auto`):
+
+- for photo captures with both interior rooms and outdoor surroundings,
+  `samcloud/engine/scene_zones.py` splits the cloud into `interior.ply` and
+  `outdoor.ply` by camera line of sight while sharing outer wall faces so
+  exterior wall thicknesses stay measured;
+- indoor levels run through the storey plan pipeline, while outdoor points are
+  processed as a surrounding site plan (`samcloud/scan_cad/outdoor.py` in
+  `products/scan_cad/outdoor/`) and combined with the storeys in the export and
+  report overview.
+
 Layer names come from `config/dxf_layers.yaml` (for example `A-WALL`, `A-DOOR`,
 `A-WIND`, `A-FURN`, `P-SANI`, `S-BLDG`, `S-VEG`) plus the plan layers of
 `config/ortho_plan.yaml`.
@@ -463,7 +481,8 @@ segmentation source, view options) are stored in `products/dxf/state.json`.
 ## Limits
 
 - The orthophoto needs the COLMAP model and the source photos; if the photos
-  were moved, the stage fails with a message.
+  were moved, the stage fails with a message (laser scans and combined outdoor
+  zones generate their CAD plans without photos through `samcloud/scan_cad/`).
 - Indoor plans work best on georeferenced or scaled projects; only scans
   without metric evidence rely on the ceiling height as scale.
 - Wall thickness is measured only where both faces of a wall are seen; elsewhere

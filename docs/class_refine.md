@@ -16,7 +16,12 @@ the LAS export (`pipeline._class_refine_stage`).
 - Points that were never classified (id 255) are never touched.
 - A failing rule is recorded in the report and skipped; the rest of the stage still runs.
 - A failing stage leaves the product as it was.
-- Outdoor runs for georeferenced clouds and for panorama models levelled to gravity (`reports/gravity_alignment.json`, z is up). An unreferenced cloud with a known scale (`settings.scale`, AprilTag, DXF scale) or an **estimated** one ([scale_estimate.md](scale_estimate.md)) is converted to metres first; with an unknown scale the stage is skipped (`class_refine: {skipped: scale unknown}`), because every threshold is in metres. The geometric refinement (`geometry.yml`) of such a model gets the same units (`--units-per-metre`) and is skipped for an unknown scale (`pipeline._geometry_refinement_possible`). Indoor coordinates are divided by `units_per_metre` first.
+- Outdoor runs for georeferenced clouds and for unreferenced models (360 degree or standard camera) levelled to gravity
+  (`reports/gravity_alignment.json`, z is up). An unreferenced cloud with a known scale (`settings.scale`, AprilTag,
+  DXF scale) or an **estimated** one ([scale_estimate.md](scale_estimate.md)) is converted to metres first; with an
+  unknown scale the stage is skipped (`class_refine: {skipped: scale unknown}`), because every threshold is in metres.
+  The geometric refinement (`geometry.yml`) of such a model gets the same units (`--units-per-metre`) and is skipped
+  for an unknown scale (`pipeline._geometry_refinement_possible`). Indoor coordinates are divided by `units_per_metre` first.
 
 The rules are adapted from the **Metashape AI Classifier** (same author, own code; no third-party code and no model
 weights were taken over). They are extended with data that only SAMcloud has:
@@ -223,9 +228,9 @@ The CLI never touches its inputs. Metrics (`metrics.py`, same reference geometry
 
 - **Height plausibility** per class above terrain, support or floor.
 - **`terrain_above_0_3m_share`**: shrubs and objects counted as ground.
-- **`terrain_on_roof_share`**.
+- **`terrain_on_roof_share`**, **`building_flat_at_ground_share`**, **`unknown_share`**.
 - **`vegetation_in_terrain_share`**.
-- **Tree and low-vegetation height shares**.
+- **Tree and low-vegetation height shares** (`tree_below_0_5m_share`, `low_vegetation_above_2_5m_share`).
 - **Voxel purity** and **superpoint purity**: Felzenszwalb superpoints as in the superpoint vote.
 - **Small-component share**.
 - **SAM agreement**: the label won at least one view.

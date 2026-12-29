@@ -9,26 +9,26 @@ products exist and how long every step took. The code is in `samcloud/report/`.
 
 ## Contents (12 sections)
 
-1. **Title page**: project, run date, SAMcloud version, capture type, class set, coordinate system, overview image.
+1. **Title page**: project, run date, SAMcloud version, capture type, class set (with automatic indoor/outdoor/combined decision), scale source, coordinate system, overview image. For storeys, sites, and combined indoor/outdoor captures, the overview image uses the orthophotos (marking storeys with their own scale) and falls back to a top view of the sampled classified cloud without distant outliers.
 2. **Summary**: key figures with a traffic light (symbol plus tint) per value.
-3. **Import**: source, frames, camera, GPS, discarded video frames.
+3. **Import**: source, frames, camera, GPS, discarded video frames, recordings breakdown; for a laser scan, E57 files, scanner, mode, and per-station indoor/outdoor shares and points.
 4. **Image alignment**: registered images, tie points, reprojection error, camera calibration, camera positions, image overlap.
-5. **Control points and georeferencing**: errors per point in cm, RMS of pass and control points, height shift, GCP run comparison, AprilTag scale, error vectors.
+5. **Control points and georeferencing**: errors per point in cm (noticeable points highlighted from 10 cm or four times the median), RMS of pass and control points, height shift, whole-photo target height search, GCP run comparison, AprilTag scale (with ignored outlier tags and translated warnings), error vectors (see [Control points and targets](control_points.md) and [AprilTag scale](apriltag_scale.md)).
 6. **Dense point cloud**: points, area, density, dense settings.
 7. **Geometry refinement**: executed or not, with metrics or the reason.
-8. **Classification**: model, class table, instances, SAM confidence.
-9. **Improve and filter**: points removed or added per stage (not needed for a laser scan).
+8. **Classification**: model, class table (noted as finished cloud or before refinement), instances, SAM confidence.
+9. **Improve and filter**: points removed or added per stage (sub-rows under surface fusion, mirror detections, depth-evidence note, fill-limit note when `max_points_reached`, and late stages such as indoor cleanup, `level_fill`, and window filter; not needed for a laser scan).
 10. **Products**: files with size and CRS, DXF quality check.
-11. **Runtimes**: seconds per step, hardware. A step shows the time its result needed: when a run was continued, the time of
-    the run that computed the step stays, stopped attempts count only where the next one went on with their files. The total
+11. **Runtimes**: seconds per step (including resumable alignment/dense steps and per-level or site DXF/IFC generation), hardware. A step shows the time its result needed: when a run was continued, the time of
+    the run that computed the step stays, stopped attempts count only where the next one went on with their files. Reused steps without a recorded time are marked as such; the total
     is the sum of the steps; a step that is still running has no time. The overview shows the same numbers. For a project from before
     this record, `python -m samcloud.engine.step_times --project <folder> [--dry-run]` adds what its reports and logs prove
     and keeps a copy of the files it changes in `reports/before_step_times_*`.
-12. **Appendix**: warnings from the run log (including an AI review that ended incomplete, with its scope and reason, read from `reports/ai_review_*.json`), optional camera list per image.
+12. **Appendix**: warnings from the run log (translated into the report language, suppressing resolved outdated warnings), AI review summary (models, photo agreement per scope, project focus and hints, user-specified elements, unreadable-cloud or incomplete review notices with scope and reason from `reports/ai_review_*.json`; see [ai_review.md](ai_review.md) and [assistant.md](assistant.md)), optional camera list per image.
 
 ## Creating the report
 
-On the **Control points** page, at the bottom, the button creates the report; a
+On the **[Control points](control_points.md)** page, at the bottom, the button creates the report; a
 laser scan has it on the **Overview** page. It
 is active when the control-point evaluation is done (or the project has no
 control points) and *Improve & filter* has finished. The options *Class details* and

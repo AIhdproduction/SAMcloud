@@ -51,16 +51,18 @@ Points where a licence question stays open are listed under [Open points](#open-
 | | IfcOpenShell, ifctester | LGPL-3.0+ | yes, copyleft |
 | | ezdxf, Shapely (GEOS), Open3D, trimesh | MIT, BSD-3-Clause (GEOS LGPL-2.1), MIT, MIT | yes |
 | | plyfile | GPL-3.0+ | yes, copyleft |
-| AI review (default provider: local Ollama) | Ollama | MIT | yes |
-| | Qwen3.8-27B (`smtek/Qwen3.8-27B:Q3_K_XL`) | Apache-2.0 | yes |
-| | Claude, OpenAI, OpenRouter (choice) | terms of the provider | see the terms of the account |
+| AI review (default: Claude subscription) | `claude-agent-sdk` (`claude_code`, starts external `claude.exe`) | MIT (`claude-agent-sdk`); Anthropic terms (`claude.exe`) | see the terms of the Anthropic account |
+| | Ollama (local choice) | MIT | yes |
+| | Qwen3.8-27B (`smtek/Qwen3.8-27B:Q3_K_XL`, local Ollama model) | Apache-2.0 | yes |
+| | Claude API, OpenAI, OpenRouter, compatible endpoints (choice) | terms of the provider | see the terms of the account |
 | Furniture shapes (optional TRELLIS.2 install) | TRELLIS.2 code and weights, CuMesh, FlexGEMM | MIT | yes |
 | | DINOv3 image encoder | DINOv3 License (Meta) | yes, with use restrictions |
 | | nvdiffrast, nvdiffrec, RMBG-2.0 | non-commercial | **not installed and not loaded**, blocked in `tools/trellis/trellis_shape.py` |
 | Viewers and shares | Potree, PotreeConverter | BSD-2-Clause (LASzip LGPL-2.1) | yes |
 | | three.js, Spark, jQuery, i18next, tween.js, spectrum, proj4js, d3 | MIT, d3 BSD-3-Clause | yes |
 | | `BinaryHeap.js` (part of Potree) | CC attribution-noncommercial **or** MIT, stated by the author in the file header | yes, under MIT |
-| Splat (optional) | external trainer | see [splat.md](splat.md) | depends on the trainer |
+| Splat (optional) | gsplat 1.5.3 (default, via `setup_gsplat.bat`) | Apache-2.0 (bundled GLM: MIT) | yes |
+| | PERF-GS (optional external trainer) | Inria non-commercial licence | **no** (see [splat.md](splat.md)) |
 | Laser scan import | pye57, libE57Format, Xerces-C++ | MIT, BSL-1.0, Apache-2.0 | yes |
 | Video frames | FFmpeg inside `opencv-python` | LGPL-2.1+ | yes, copyleft |
 
@@ -93,7 +95,7 @@ chain of the open project allows commercial use, and what stands against it (`sa
 | `products/dense/depth_prior.json` | depth prior (read for results without `provenance.json`) | Depth Anything V2 Large was used |
 | `products/splat/splat_meta.json` (`licence.commercial`) | splat step | the splat trainer is not marked as commercial |
 
-The status follows the most finished result: the classified cloud, else the fused cloud, else the alignment. When a new
+The status follows the most finished result: the classified cloud, else the fused cloud, else the alignment. Laser scan projects (`acquisition.type: scan`) have no image alignment or depth model, so only `splat_meta.json` applies if a splat is present. When a new
 alignment waits for control points while the older cloud is still shown, the older cloud's record counts.
 
 Before the first run the status follows the project settings. To make an older project commercially usable, run it again

@@ -7,10 +7,15 @@ walls, rooms, doors and windows are identical in the DXF and the IFC. The code
 is in `samcloud/bim/` (export, viewer assets, 3D opening refinement); the jobs
 are in `samcloud/dxf/jobs.py`.
 
-The export described here is indoor only. For outdoor projects these jobs skip
-the refinement and the IFC step and log "IFC export: indoor only". Outdoor
-drone projects get their site IFC from a separate environment chain
-(`samcloud/drone/run_environment.py`, published to `products/bim/site/`).
+For outdoor drone projects without indoor rooms, these jobs skip the
+refinement and the indoor IFC step and log "IFC export: indoor only"; their
+site IFC comes from the environment chain (`samcloud/drone/run_environment.py`,
+published to `products/bim/site/`). For combined indoor and outdoor captures
+(`class_set: both` or `auto`), `samcloud/scan_cad/outdoor.py` processes the
+outdoor zone (`products/scan_cad/outdoor/`) and `samcloud/bim/building_export.py`
+merges the surrounding site with all indoor storeys into the building IFC.
+Laser scans also export indoor and multi-storey building IFC models through
+`samcloud/scan_cad/`.
 
 ## Stages
 
@@ -125,8 +130,17 @@ Where the scene builder has to adapt the plan (closing the wall shell, merging t
 opening out of a wall join), it does so once in `build_scene`; the IFC and the 2D DXF are both written from that scene
 and show the same elements with the same sizes.
 
-- A merge never gives a piece the thickness of another one that differs by more than 5 cm, and a wall does not grow over
-  a stretch where a thinner piece was measured.
+- Collinear wall segments separated by openings or cross-walls snap onto one
+  straight line (`per_line`), take the length-weighted measured mean thickness,
+  and share an aligned face (room side, else door jamb face, else aligned face)
+  so reveals stay flush. A merge never gives a piece the thickness of another
+  one that differs by more than 5 cm (preserving thicker pillar or chimney
+  strips), and a wall does not grow over a stretch where a thinner piece was
+  measured.
+- Crossings split into T-junctions, overlapping parallel walls trim without
+  cutting opening hosts, and walls with stored user edits stay untouched by
+  automatic wall cleanup. Slanted walls (off the main axes) and curved walls
+  keep their measured angle and geometry.
 - A width or place set by an edit is built as set. A wall that ends inside such an opening is reported.
 - Mitres that would leave less than two thirds of a short piece are none: the other wall ends at its face.
 - A part of less than `rooms.min_part_m2` (0.5 m2) that a wall cuts off a room is no room.
@@ -175,7 +189,7 @@ finished DXF and IFC files are also compared with each other: outlines of walls,
   A passage is only the `IfcOpeningElement` in its wall (no `IfcDoor`);
 - `IfcSpace` per room with name and area (door reveals belong to the spaces)
   and the source of its floor and ceiling height, `IfcSlab` for the floor and
-  `IfcCovering` for the ceilings, per room and flat, sloped or with two planes.
+  `IfcCovering` for the ceilings, per room and flat, sloped, stepped, or with two planes.
   With `ceiling.cover_walls: true` (default) the room ceilings close over the wall tops of the
   storey (to the middle of an interior wall, over an exterior wall) and the walls end at the
   ceiling underside, so ceiling and wall do not overlap; a wall reaching only into the ceiling
@@ -189,9 +203,12 @@ finished DXF and IFC files are also compared with each other: outlines of walls,
   also opens the whole stair shaft where the point cloud shows neither floor nor ceiling in it: the
   same outline in every slab the shaft crosses except the lowest, and in the ceilings between them.
   Its opening can therefore be larger than the one in the per-level IFC;
-- `IfcColumn` (rectangle or circle), `IfcBeam`, and `IfcStair` with
-  `IfcStairFlight` (straight stairs), each only with evidence in the points
-  (`structure` in `config/ortho_plan.yaml`);
+- `IfcColumn` (rectangle or circle), `IfcBeam`, `IfcStair` with
+  `IfcStairFlight` (straight, curved, winding/quartered, and spiral flights
+  built tread by tread, plus round landings), and measured `IfcRailing`
+  handrails, each only with evidence in the points (`structure` in
+  `config/ortho_plan.yaml`, `samcloud/scan_cad/winding.py`,
+  `samcloud/bim/core/ifc/stairs.py`);
 - furniture and equipment from the plan, as `IfcFurniture`,
   `IfcSanitaryTerminal`, `IfcElectricAppliance`, `IfcAudioVisualAppliance`
   (screens), `IfcLightFixture`, `IfcSpaceHeater` or `IfcBuildingElementProxy`
@@ -216,22 +233,31 @@ result is the `plane_shell` block of `plan_model.json`. Details in
 
 ### Shapes and objects from the scan
 
-- **Furniture** (`samcloud/bim/furniture_recon/`,
+- **Furniture** (`samcloud/bim/furniture_recon/`, `samcloud/bim/object_models/`,
   `config/furniture_recon.yaml`): each item gets a shape from the points in
   its footprint. `shape_source` is `parametric` (parts such as table top and
-  legs, seat, back and armrests, boxes), `mesh` (compact closed mesh for
-  fixtures, lamps, plants) or `footprint` (too little evidence, the footprint
-  body stays). A part that is not measured is marked `symmetry` or `prior`.
-  Chairs, tables and kitchen inserts that the plan lost can be added from
-  their scan instance. Shape rules: a table top is a rectangle or, when the
-  measured corners agree with it, a circle / ellipse (a missing corner behind a
-  laptop or chair never turns a table round); a rectangular top turns parallel
-  to a wall within 4 degrees; top heights 0.30 to 1.20 m and thicknesses are
-  clamped; a chair has a seat of 0.25 to 0.90 m, a back that rests on the seat
-  edge and four legs (prior legs when they are not measured). With registered
-  photos, `fit.photo_check` records whether the top rim projects onto image
-  edges (information only, never changes the shape). The environment variable
-  `SAMCLOUD_FURNITURE_RECON=0` switches the reconstruction off.
+  legs, seat, back and armrests, boxes, and clean parametric primitives — boxes,
+  cylinders, cones, ellipsoids, domes, tapered extrusions, and extrusions with
+  holes — in `object_models/` for sanitary fixtures, kitchen appliances,
+  screens, ceiling/track/ring/star/multi-shade lamps, smoke detectors,
+  sprinklers, grilles, projectors, and potted plants), `mesh` (compact closed
+  mesh where no parametric family fits) or `footprint` (too little evidence, the
+  footprint body stays). A part that is not measured is marked `symmetry` or
+  `prior`. Chairs, tables, storage units, and kitchen inserts that the plan
+  lost can be added from their scan instance; user-edited furniture and kitchen
+  units are kept untouched. Shape rules: a table top is a rectangle or, when
+  the measured corners agree with it, a circle / ellipse (a missing corner
+  behind a laptop or chair never turns a table round); a rectangular top turns
+  parallel to a wall within 4 degrees; top heights 0.30 to 1.20 m and
+  thicknesses are clamped; a chair has a seat of 0.25 to 0.90 m, a back that
+  follows the measured back points and rests on the seat edge, and four legs
+  (prior legs when they are not measured); a sofa separates backrests and
+  armrests following the measured points; a bed trims hanging blankets back to
+  the rectangular sleeping surface so blankets do not inflate the bed size.
+  With registered photos, `fit.photo_check` records whether the top rim
+  projects onto image edges (information only, never changes the shape). The
+  environment variable `SAMCLOUD_FURNITURE_RECON=0` switches the reconstruction
+  off.
 - **Room objects** (`samcloud/bim/room_objects/`, `config/room_objects.yaml`):
   wall-hung and resting objects keep their measured bottom, screens need both
   a screen label and a flat upright surface, and ceiling objects must reach
