@@ -105,6 +105,44 @@ def test_export_las_laz_and_extra_dims_keep_plain_las_unchanged(tmp_path: Path) 
                    extra_dims={"x": np.zeros(n + 1)})
 
 
+def test_las_progress_counts_both_passes_without_changing_output(tmp_path: Path, monkeypatch) -> None:
+    from samcloud.engine.export_las import main
+    from samcloud.engine.pipeline import ProgressTracker
+
+    ply = tmp_path / "input.ply"
+    points = _pointset(10)
+    write_classified_ply(ply, points.xyz, points.rgb, points.classes.astype(np.uint8))
+    plain, tracked = tmp_path / "plain.las", tmp_path / "tracked.las"
+    assert export_las(ply, plain, CLASSES_JSON, 3, "LOCAL", "LOCAL", "outdoor") == 10
+
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    pipeline_file = reports / "progress.json"
+    pipeline_file.write_bytes(b'{"percent": 100, "stage": "Complete"}')
+    progress_file = reports / "export_progress.json"
+    snapshots = []
+    update = ProgressTracker.update
+
+    def record(tracker, *args):
+        update(tracker, *args)
+        snapshots.append(json.loads(progress_file.read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(ProgressTracker, "update", record)
+    # Four chunks per pass. The first two chunks should produce just one update.
+    ticks = iter([0, 0.4, 1, 2, 3, 4, 5, 6, 6.1])
+    monkeypatch.setattr("samcloud.engine.export_las.monotonic", lambda: next(ticks))
+    monkeypatch.setattr("sys.argv", ["export_las", "--input", str(ply), "--output", str(tracked),
+                                    "--classes-json", str(CLASSES_JSON), "--chunk-size", "3",
+                                    "--progress-file", str(progress_file)])
+    main()
+    assert [item["percent"] for item in snapshots] == [0, 30, 45, 50, 65, 80, 95, 100]
+    assert all(item["stage"] == "Exporting LAS" and item["started_at"] == snapshots[0]["started_at"]
+               for item in snapshots)
+    assert pipeline_file.read_bytes() == b'{"percent": 100, "stage": "Complete"}'
+    assert tracked.read_bytes() == plain.read_bytes()
+    assert len(laspy.read(tracked).points) == 10
+
+
 def test_lv95_coordinates_match_frame_within_1mm(tmp_path: Path) -> None:
     ps = _pointset()
     path = export_point_cloud(ps, tmp_path / "c.laz", FRAME)

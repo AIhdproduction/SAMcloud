@@ -292,6 +292,8 @@ class ProcessingManager:
             str(classified),
             "--output",
             str(output),
+            "--progress-file",
+            str(project_directory / "reports" / "export_progress.json"),
             "--classes-json",
             str(classes),
             "--class-set",
@@ -318,7 +320,7 @@ class ProcessingManager:
             "last_error": "",
             "started_at": datetime.now(timezone.utc).isoformat(),
             "completed_at": "",
-            "progress": {"percent": 98, "stage": "Exporting LAS", "detail": ""},
+            "progress": {"percent": 98 if is_scan(project) else 0, "stage": "Exporting LAS", "detail": ""},
         })
         self._state.projects.save(project_directory, project)
         try:

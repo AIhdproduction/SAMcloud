@@ -20,7 +20,7 @@ from samcloud.app.i18n import current_language, t, translate_or
 from samcloud.app.components.limit_wait import limit_wait_notice
 from samcloud.app.components.protocol_panel import render_protocol_panel
 from samcloud.app.components.recordings_editor import recordings_summary, render_recordings_report
-from samcloud.app.components.splat_section import render_splat_step
+from samcloud.app.components.splat_section import render_splat_step, size as format_size_mb
 from samcloud.app.components.stop_run import stop_button
 from samcloud.app.components.workflow_display import (
     KIND_COMPLETED,
@@ -457,6 +457,16 @@ def _render_project_workspace(project: dict | None) -> None:
                     "sam-button-primary q-mt-md").tooltip(t("home.scan.export_full_tooltip")).mark("scan-export-full")
         elif workflow.get("export") != "completed":
             ui.button(t("home.workspace.export_las"), icon="file_download", on_click=lambda: _export_las()).classes("sam-button-primary q-mt-md")
+        elif state.active_project_directory and project["workflow"].get("export") == "completed":
+            output = state.active_project_directory / "products" / "classified" / "classified.las"
+            try:
+                byte_count = output.stat().st_size
+            except OSError:
+                pass
+            else:
+                size = format_size_mb(byte_count / 1_000_000) if byte_count >= 1_000_000 else f"{byte_count} B"
+                ui.label(t("home.workspace.las_saved", path=output, size=size)).classes("sam-muted text-sm q-mt-md").style(
+                    "max-width: 80%; overflow-wrap: anywhere")
         if not processing_active and not _workflow_is_active(workflow) and _cache_available():
             ui.button(
                 t("home.workspace.refine_from_cache"),
@@ -659,7 +669,7 @@ def _overlay_live_progress(project: dict | None, snapshot: dict | None = None) -
     if project is None:
         return {}
     statuses = shown_workflow(project, state.active_project_directory)
-    if not _workflow_is_active(statuses):
+    if not _workflow_is_active(statuses) or statuses.get("export") == "running":
         return statuses
     if snapshot is None:
         snapshot = _read_progress(project, state.active_project_directory)
@@ -840,6 +850,18 @@ def _read_progress(project: dict, project_directory: Path | None) -> dict:
     """Read pipeline progress, with a stage-based fallback for older runs."""
     processing = project.get("processing", {})
     progress = dict(processing.get("progress", {}))
+    workflow = project.get("workflow", {})
+    if workflow.get("export") == "running":
+        # Only a separately launched export sets this flag. Its clock starts before the worker loads.
+        progress.setdefault("stage", "Exporting LAS")
+        started = _run_started_epoch(project)
+        if project_directory is not None and not is_scan(project) and started is not None:
+            snapshot = _load_progress_file(project_directory / "reports" / "export_progress.json") or {}
+            file_started = snapshot.get("started_at")
+            if isinstance(file_started, (int, float)) and file_started >= started:
+                progress.update(snapshot)
+        progress["started_at"] = started
+        return progress
     if project_directory is not None:
         file_progress = _load_progress_file(project_directory / "reports" / "progress.json") or {}
         if file_progress.get("stage") == "Stopped by you" or (
@@ -847,7 +869,6 @@ def _read_progress(project: dict, project_directory: Path | None) -> dict:
             file_progress = {}  # left over from an earlier run: the run just started has not written its own yet
         progress.update(file_progress)
 
-    workflow = project.get("workflow", {})
     if project_directory is not None and not progress.get("stage"):
         log_path = project_directory / "reports" / "pipeline.log"
         if log_path.exists():
@@ -923,6 +944,7 @@ def _format_elapsed(seconds: float | None) -> str:
 
 def _render_processing_progress(project: dict) -> None:
     """Render a live progress bar and refresh it while processing runs."""
+    exporting = project.get("workflow", {}).get("export") == "running"
     initial = _read_progress(project, state.active_project_directory)
     progress_bar = ui.linear_progress(
         value=float(initial.get("percent", 0)) / 100,
@@ -935,6 +957,9 @@ def _render_processing_progress(project: dict) -> None:
     def refresh() -> None:
         current_project = state.active_project()
         if current_project is None:
+            return
+        if exporting and current_project.get("workflow", {}).get("export") in {"completed", "failed"}:
+            ui.navigate.reload()
             return
         snapshot = _read_progress(current_project, state.active_project_directory)
         percent = max(0.0, min(100.0, float(snapshot.get("percent", 0))))
@@ -955,7 +980,7 @@ def _render_processing_progress(project: dict) -> None:
         if snapshot.get("export_until") and state.active_project_directory is not None and isinstance(snapshot.get("started_at"), (int, float)):
             waited = limit_wait.seconds_since(state.active_project_directory, float(snapshot["started_at"]))
         eta = _remaining_seconds(snapshot, datetime.now(timezone.utc).timestamp(), waited)
-        if eta is None:
+        if eta is None and not (exporting and is_scan(current_project)):
             eta = elapsed * (100.0 - percent) / percent if elapsed and percent > 0 else None
         progress_bar.set_value(percent / 100.0)
         stage_text = _stage_text(snapshot)

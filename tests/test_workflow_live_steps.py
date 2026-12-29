@@ -19,6 +19,7 @@ import yaml
 from nicegui import ui
 from nicegui.testing.user_simulation import user_simulation
 
+from conftest import use_language
 from samcloud.app.components import workflow_display
 from samcloud.app.pages import home
 from samcloud.app.state import state as app_state
@@ -196,6 +197,82 @@ async def _show(user: Any, directory: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(app_state, "active_project_directory", directory)
     ui.page("/w")(_route)
     await user.open("/w")
+
+
+@pytest.mark.parametrize("scan", [False, True])
+def test_separate_export_ignores_finished_pipeline_and_previous_export(panel: Path, scan: bool) -> None:
+    started = time.time()
+    progress = {"stage": "Exporting LAS", "percent": 98 if scan else 0, "detail": ""}
+    directory, project = _project(panel, {**_FINISHED, "export": "running"},
+                                  processing={"started_at": started, "progress": progress})
+    if scan:
+        project["acquisition"] = {"type": "scan"}
+    reports = directory / "reports"
+    _write_json(reports / "progress.json", {
+        "stage": "Complete", "percent": 100, "started_at": started - 50000, "eta_seconds": 0,
+    })
+    path = reports / "export_progress.json"
+    expected = {**progress, "started_at": started}
+    assert home._read_progress(project, directory) == expected
+    for previous in (started - 0.5, None):
+        _write_json(path, {"started_at": previous, "percent": 100, "eta_seconds": 0})
+        assert home._read_progress(project, directory) == expected
+
+    _write_json(path, {"stage": "Exporting LAS", "started_at": started + 2, "percent": 70})
+    snapshot = home._read_progress(project, directory)
+    assert snapshot == {**expected, "percent": 98 if scan else 70}
+    assert home._live_workflow(project, snapshot)["dense_cloud"] == ("skipped" if scan else "completed")
+
+
+def test_pipeline_export_keeps_pipeline_progress(panel: Path) -> None:
+    directory, project = _project(panel, _RUNNING, processing=_fresh_run())
+    pipeline = {"stage": "Exporting LAS", "percent": 98, "started_at": time.time(), "eta_seconds": 12}
+    _write_json(directory / "reports" / "progress.json", pipeline)
+    _write_json(directory / "reports" / "export_progress.json", {"percent": 20, "started_at": time.time()})
+    assert home._read_progress(project, directory) == {**pipeline, "detail": ""}
+
+
+def _workspace() -> None:
+    home._render_project_workspace(app_state.active_project())
+
+
+_workspace.__module__ = "tests.workflow_live_steps_route"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("result, language", [("completed", "en"), ("completed", "de"), ("failed", "en")])
+async def test_export_refreshes_workspace_on_finish(panel: Path, monkeypatch, result: str, language: str) -> None:
+    use_language(monkeypatch, language)
+    german = language == "de"
+    running = "Die Verarbeitung läuft" if german else "Processing is running"
+    processing = _fresh_run(started_at=_now_iso(-75), progress={"stage": "Exporting LAS", "percent": 0})
+    directory, project = _project(panel, {**_FINISHED, "export": "running"}, processing=processing)
+    _write_json(directory / "reports" / "export_progress.json",
+                {"stage": "Exporting LAS", "started_at": time.time(), "percent": 50})
+    monkeypatch.setattr(app_state, "active_project_directory", directory)
+    monkeypatch.setattr(app_state.processing, "is_running", lambda _: project["workflow"]["export"] == "running")
+    async with user_simulation(root=lambda: None) as user:
+        ui.page("/workspace")(_workspace)
+        await user.open("/workspace")
+        await user.should_see("LAS exportieren · 50%" if german else "Exporting LAS · 50%")
+        await user.should_see("Verstrichen: 1 min" if german else "Elapsed: 1m")
+        await user.should_see("Gesamt-ETA: 1 min" if german else "Total ETA: 1m")
+        await user.should_see(running)
+        output = directory / "products" / "classified" / "classified.las"
+        output.parent.mkdir(parents=True)
+        output.write_bytes(b"LASF")
+        project["workflow"]["export"] = result
+        if result == "failed":
+            processing["last_error"] = "LAS export ended with exit code 1. See reports/export.log."
+        _save(directory, project)
+        next(cb for cb in _CALLBACKS if "_render_processing_progress" in cb.__qualname__)()
+        if result == "completed":
+            saved = "LAS-Datei gespeichert unter" if german else "Saved LAS file"
+            await user.should_see(f"{saved} {output} (4 B)")
+        else:
+            await user.should_see(processing["last_error"])
+            await user.should_not_see("Saved LAS file")
+        await user.should_not_see(running)
 
 
 # ------------------------------------------------------------------------------------ step 1

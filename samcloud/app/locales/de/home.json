@@ -55,6 +55,7 @@
     "start_automatic": "Automatische Verarbeitung starten",
     "no_control_points": "Keine Passpunkte geladen",
     "export_las": "LAS manuell exportieren",
+    "las_saved": "LAS-Datei gespeichert unter {path} ({size})",
     "refine_from_cache": "Verbessern & filtern neu rechnen (aus Zwischenstand)",
     "refine_from_cache_tooltip": "Verbessern & filtern mit den aktuellen Einstellungen wiederholen – ohne COLMAP und SAM neu zu rechnen",
     "reclassify": "Klassifizierung neu rechnen ({engine})",

@@ -261,6 +261,9 @@ def test_processing_adds_existing_georeference_to_export_command(tmp_path: Path,
 
     assert "--georeference" in captured
     assert str(georeference) in captured
+    assert Path(captured[captured.index("--progress-file") + 1]) == project_directory / "reports" / "export_progress.json"
+    assert project["workflow"]["export"] == "running"
+    assert project["processing"]["progress"] == {"percent": 0, "stage": "Exporting LAS", "detail": ""}
 
 
 def _ecef_from_geodetic(longitude: float, latitude: float, altitude: float) -> np.ndarray:

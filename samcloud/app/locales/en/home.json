@@ -55,6 +55,7 @@
     "start_automatic": "Start automatic processing",
     "no_control_points": "No ground control points loaded",
     "export_las": "Export LAS manually",
+    "las_saved": "Saved LAS file {path} ({size})",
     "refine_from_cache": "Recompute improve & filter (from intermediate state)",
     "refine_from_cache_tooltip": "Repeat improve & filter with the current settings – without recomputing COLMAP and SAM",
     "reclassify": "Recompute classification ({engine})",

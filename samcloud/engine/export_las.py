@@ -6,6 +6,8 @@ import json
 import logging
 import sys
 from pathlib import Path
+from time import monotonic
+from typing import Callable
 
 import laspy
 import numpy as np
@@ -137,6 +139,7 @@ def export_las(
     *,
     extra_dims: dict[str, np.ndarray] | None = None,
     clip_polygon_lv95=None,
+    progress_file: Path | None = None,
 ) -> int:
     """Write a classified PLY as LAS 1.4 (LAZ when ``output_path`` ends with ``.laz``).
 
@@ -146,6 +149,24 @@ def export_las(
     Returns the number of points written.
     """
     payload_offset, vertex_count = read_ply_header(input_path)
+    report = None
+    if progress_file is not None:
+        from samcloud.engine.pipeline import ProgressTracker
+
+        tracker = ProgressTracker(progress_file)
+        tracker.update(0, "Exporting LAS")
+        last_write = monotonic()
+        handled = 0
+        total = 2 * vertex_count  # Both the offset calculation and the writer visit every input point.
+
+        def report(count: int) -> None:
+            nonlocal handled, last_write
+            handled += count
+            now = monotonic()
+            if handled < total and now - last_write >= 1.0:
+                tracker.update(100 * handled / total, "Exporting LAS")
+                last_write = now
+
     extra_arrays = _prepare_extra_dims(extra_dims, vertex_count)
     output_crs = export_target_crs(target_crs)
     require_export_grids(target_crs)
@@ -161,7 +182,7 @@ def export_las(
     header = laspy.LasHeader(point_format=7, version="1.4")
     header.scales = _las_scales(output_crs)
     header.offsets = _offsets_from_transformed_data(
-        input_path, payload_offset, vertex_count, chunk_size, transformer, georeference, target_crs
+        input_path, payload_offset, vertex_count, chunk_size, transformer, georeference, target_crs, report
     )
     if target_crs.upper() != "LOCAL":
         header.add_crs(CRS.from_user_input(output_crs))
@@ -194,7 +215,7 @@ def export_las(
     consumed = 0
     clip_warned = False
     with input_path.open("rb") as source, laspy.open(output_path, mode="w", header=header, **open_kwargs) as destination:
-        for points in _ply_chunks(source, payload_offset, vertex_count, chunk_size):
+        for points in _ply_chunks(source, payload_offset, vertex_count, chunk_size, report):
             raw_xyz = np.column_stack((points["x"], points["y"], points["z"]))
             xyz = _transform_xyz(raw_xyz, transformer, georeference, target_crs)
             keep = None
@@ -238,6 +259,8 @@ def export_las(
             destination.write_points(las_points)
 
     write_profile_sidecar(output_path, profile, class_set, class_set)
+    if progress_file is not None:
+        tracker.update(100, "Exporting LAS")
 
     if georeference is not None:
         print(f"Georeference residuals: {format_residuals(georeference)}")
@@ -390,7 +413,8 @@ def _ply_vertex_dtype(source) -> np.dtype:
         source.seek(position)
 
 
-def _ply_chunks(source, payload_offset: int, vertex_count: int, chunk_size: int):
+def _ply_chunks(source, payload_offset: int, vertex_count: int, chunk_size: int,
+                report: Callable[[int], None] | None = None):
     dtype = _ply_vertex_dtype(source)
     source.seek(payload_offset)
     remaining = vertex_count
@@ -400,6 +424,8 @@ def _ply_chunks(source, payload_offset: int, vertex_count: int, chunk_size: int)
         if len(data) != count * dtype.itemsize:
             raise ValueError("PLY data ended before all declared vertices were read")
         yield np.frombuffer(data, dtype=dtype)
+        if report is not None:
+            report(count)  # The caller has processed the chunk, including any points clipped out.
         remaining -= count
 
 
@@ -425,10 +451,11 @@ def _offsets_from_transformed_data(
     transformer: Transformer | None,
     georeference: dict[str, object] | None,
     target_crs: str,
+    report: Callable[[int], None] | None = None,
 ) -> np.ndarray:
     minimum: np.ndarray | None = None
     with input_path.open("rb") as source:
-        for points in _ply_chunks(source, payload_offset, vertex_count, chunk_size):
+        for points in _ply_chunks(source, payload_offset, vertex_count, chunk_size, report):
             xyz = np.column_stack((points["x"], points["y"], points["z"]))
             transformed = _transform_xyz(xyz, transformer, georeference, target_crs)
             if not np.all(np.isfinite(transformed)):
@@ -489,6 +516,7 @@ def main() -> None:
     parser.add_argument("--georeference", type=Path, default=None,
                         help="ENU-to-ECEF georeference JSON for LOCAL GPS-aligned projects")
     parser.add_argument("--chunk-size", type=int, default=1_000_000, help="points written per batch")
+    parser.add_argument("--progress-file", type=Path, help="write progress for a standalone LAS export")
     parser.add_argument("--clip-geojson", type=Path, default=None,
                         help="LV95 boundary GeoJSON; only points inside it are written (outdoor/drone projects)")
     args = parser.parse_args()
@@ -511,6 +539,7 @@ def main() -> None:
         args.georeference,
         args.engine,
         clip_polygon_lv95=_load_clip_geojson(args.clip_geojson),
+        progress_file=args.progress_file,
     )
     print(f"Wrote {count:,} classified points to {args.output}")
 
