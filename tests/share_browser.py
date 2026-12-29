@@ -49,6 +49,13 @@ class _Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
 
+_TRANSIENT_CDP_ERRORS = frozenset({
+    "Inspected target navigated or closed",
+    "Execution context was destroyed",
+    "Cannot find context with specified id",
+})
+
+
 class Page:
     def __init__(self, socket: Any, origin: str) -> None:
         self.socket, self.origin, self.number = socket, origin, 0
@@ -83,7 +90,16 @@ class Page:
 
     def wait(self, expression: str, timeout: float = 90) -> None:
         end = time.monotonic() + timeout
-        while not self.js(f"Boolean({expression})"):
+        while True:
+            try:
+                if self.js(f"Boolean({expression})"):
+                    return
+            except AssertionError as error:
+                detail = error.args[0] if error.args else None
+                err = detail.get("error", detail) if isinstance(detail, dict) else None
+                message = err.get("message", "") if isinstance(err, dict) else ""
+                if message.rstrip(".") not in _TRANSIENT_CDP_ERRORS:
+                    raise
             assert time.monotonic() < end, f"timeout: {expression}; {self.errors}"
             time.sleep(0.1)
 

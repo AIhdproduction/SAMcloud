@@ -354,21 +354,21 @@ def test_phone_asks_before_the_large_file_and_survives_a_broken_one(site: Path, 
         assert "«Fein» laden?" in page.js(NOTICE) and not fetched("fine") and page.js("document.getElementById('file').hidden && document.getElementById('cancel').hidden")
 
 
+LOSE = "setTimeout(() => splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext(), 0)"
+
+
 @pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
 def test_a_graphics_card_that_gives_up_comes_back_with_the_small_file_at_the_same_place(site: Path, tmp_path: Path):
     with browse(site, tmp_path / "profile") as page:
         page.open("viewer/index.html?base=../data&lang=en", 700, 500)
         page.wait("document.body?.dataset.ready === 'fine'")
         page.js("document.querySelector('[data-mode=free]').click(); splatPage.navigation.goTo({ position: splatPage.meta.starts[0].position.clone().set(3, 2, 1.4), yaw: 0.5, pitch: 0.1 })")
-        page.js("splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()")
+        page.js(LOSE)
         page.wait("document.body?.dataset.ready === 'compact'")
         assert page.js(VIEW) == pytest.approx([3, 2, 1.4, 0.5, 0.1]) and page.js("splatPage.navigation.mode") == "free"
         assert "“Fine” could not be loaded" in page.js(NOTICE) and "not have enough memory" in page.js(NOTICE)
-        page.js("splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()")
+        page.js(LOSE)
         page.wait(f"{SHOWN}('retry')")  # the small one too: no endless circle
-
-
-LOSE = "splatPage.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()"
 
 
 @pytest.mark.skipif(not CHROME.is_file(), reason="Chrome is not installed")
