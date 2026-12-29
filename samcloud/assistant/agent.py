@@ -74,7 +74,7 @@ from samcloud.assistant.tools import (
     tool_defs,
     tool_specs,
 )
-from samcloud.assistant.request_batch import RESULT_TOOL
+from samcloud.assistant.request_batch import REQUEST_PARAM, RESULT_TOOL
 from samcloud.assistant.tool_budget import ABSOLUTE_MAX_CALLS, ToolBudget, base_name
 
 LOGGER = logging.getLogger(__name__)
@@ -138,6 +138,9 @@ QA_CORRECTION_CALLS = (
 )
 REQUEST_CALLS_PER_ITEM = (
     12  # collected requests: extra looking calls per additional open request in the turn
+)
+MAX_RESULT_CALLS_PER_REQUEST = (
+    6  # collected requests: enough for 3 QA repairs + soft finding + normal report (+ 1 retry)
 )
 LIMIT_GRACE_CALLS = (
     4  # review: tool calls refused after the limit before the turn stops
@@ -1380,13 +1383,41 @@ def _attempt(
         )
     calls_used = 0
     refused = 0  # review: calls the tool budget refused in this turn
+    rounds = 0
+    result_calls: dict[int | None, int] = {}
+    result_refused = 0
     qa_corrections = 0
     qa: QaResult | None = None
     reply = ""
     raised = 0  # larger output limit after an answer that was cut off; stays for unbilled providers
     billed = result.provider not in UNLIMITED_PROVIDERS
 
+    def _finish_requests() -> TurnResult:
+        if progress is not None:
+            progress.touch("checks_change")
+        requests.settle()
+        result.reply = redact(reply, secrets)
+        return result
+
+    def _max_rounds() -> int:
+        base_limit = tool_budget.hard_cap if tool_budget is not None else max_calls
+        extra_result = MAX_RESULT_CALLS_PER_REQUEST * max(1, len(requests.items)) if requests is not None else 0
+        return base_limit + AGENT_EXTRA_TURNS + REFUSED_GRACE_CALLS + LIMIT_GRACE_CALLS + extra_result
+
     while True:
+        if rounds >= _max_rounds():
+            if requests is not None:
+                return _finish_requests()
+            if review and ctx.proposal.summary():
+                break
+            raise _Stop(
+                t(
+                    "assistant.agent.too_many_tools",
+                    count=tool_budget.hard_cap if tool_budget is not None else max_calls,
+                ),
+                "too_many_tools",
+            )
+        rounds += 1
         if not images_allowed:
             _strip_images(conv.messages())
         try:
@@ -1475,7 +1506,17 @@ def _attempt(
             for call in answer.tool_calls:
                 is_result_tool = requests is not None and base_name(call.name) == RESULT_TOOL
                 if is_result_tool:
-                    pass  # request_result is never refused by the budget
+                    if not _take_result_call(requests, call, result_calls):
+                        result_refused += 1
+                        limit_hint = "The request_result limit of this turn is reached: call no more tools and give your final answer now."
+                        conv.loop.append(
+                            ChatMessage(
+                                "tool",
+                                json.dumps({"error": "request_result limit reached", "hint": limit_hint}),
+                                tool_call_id=call.id,
+                            )
+                        )
+                        continue
                 elif tool_budget is not None:
                     if not tool_budget.take(call.name):
                         refused += 1
@@ -1547,6 +1588,8 @@ def _attempt(
                 )
             if limit_hint:
                 conv.loop.append(ChatMessage("user", limit_hint))
+            if requests is not None and result_refused > 1:
+                return _finish_requests()
             continue
 
         reply = (answer.content or "").strip()
@@ -1625,6 +1668,21 @@ def _attempt(
         return _qa_rejected(result, ctx, qa, reply, secrets)
 
     return _finish(result, ctx, qa, reply, secrets)
+
+
+def _take_result_call(requests: Any, call: ToolCall, counts: dict[int | None, int]) -> bool:
+    """Count one ``request_result`` call per request; False once that request's cap is reached."""
+    args = call.arguments if isinstance(call.arguments, dict) else {}
+    item = requests._item(args.get(REQUEST_PARAM)) if hasattr(requests, "_item") else None
+    key = item.number if item is not None else None
+    used = counts.get(key, 0)
+    if used >= MAX_RESULT_CALLS_PER_REQUEST:
+        return False
+    total_cap = MAX_RESULT_CALLS_PER_REQUEST * max(1, len(getattr(requests, "items", None) or ()))
+    if sum(counts.values()) >= total_cap:
+        return False
+    counts[key] = used + 1
+    return True
 
 
 def _budget_hint(tool_budget: ToolBudget, *, review: bool, requests: Any) -> str:
@@ -1759,7 +1817,7 @@ def _dispatch_call(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> To
         allowed, _ = images_left(ctx)
         used = ctx.stats.get("images", 0)
         result = _run_tool(ctx, call, extra)
-        if result.images:
+        if result.images and (not getattr(ctx, "require_reason", False) or _call_has_splats(ctx, call, result)):
             before = len(result.images)
             result.images = result.images[:allowed]
             ctx.stats["images"] = used + len(result.images)
@@ -1901,6 +1959,7 @@ def _attempt_agentic(
         seed()
     state: dict[str, Any] = {
         "calls": 0,
+        "result_calls": {},
         "qa": None,
         "corrections": 0,
         "rejected": False,
@@ -1914,7 +1973,16 @@ def _attempt_agentic(
 
     def handler(call: ToolCall) -> tuple[Any, bool]:
         if requests is not None and base_name(call.name) == RESULT_TOOL:
-            pass  # request_result is never refused by the budget
+            if not _take_result_call(requests, call, state["result_calls"]):
+                return (
+                    json.dumps(
+                        {
+                            "error": "request_result limit reached",
+                            "hint": "Stop calling request_result and give your final answer now.",
+                        }
+                    ),
+                    True,
+                )
         elif tool_budget is not None:
             if not tool_budget.take(call.name):
                 result.tool_budget = tool_budget.to_dict()

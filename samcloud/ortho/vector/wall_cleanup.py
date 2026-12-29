@@ -6,6 +6,8 @@ from __future__ import annotations
 from copy import deepcopy
 from itertools import combinations
 from pathlib import Path
+import re
+from typing import Any
 
 import numpy as np
 from shapely.geometry import LineString, Point
@@ -30,12 +32,112 @@ def _geometry(plan):
     return {w.id: g for w in plan.walls if (g := _wall_geom_m(w, plan.units_per_metre)) is not None}
 
 
-def _straight_runs(plan):
+_ELEMENT_ID = re.compile(r"[A-Z]{1,3}\d{2,}")
+
+
+def _ids_in_value(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        return set().union(*(_ids_in_value(v) for k, v in value.items() if not str(k).startswith("_")))
+    if isinstance(value, list):
+        return set().union(*map(_ids_in_value, value))
+    return {value} if isinstance(value, str) and _ELEMENT_ID.fullmatch(value) else set()
+
+
+def _wall_ids_in_params(params: dict[str, Any]) -> set[str]:
+    ids = _ids_in_value(params)
+    for key in ("other", "reference", "wall", "host_wall_id"):
+        value = params.get(key)
+        if isinstance(value, str) and value:
+            ids.add(value)
+    for key in ("others", "walls"):
+        values = params.get(key)
+        if isinstance(values, (list, tuple)):
+            ids.update(value for value in values if isinstance(value, str) and value)
+    flt = params.get("filter")
+    if isinstance(flt, dict) and isinstance(flt.get("ids"), (list, tuple)):
+        ids.update(value for value in flt["ids"] if isinstance(value, str) and value)
+    refs = params.get("_refs")
+    if isinstance(refs, dict):
+        for key, sig in refs.items():
+            if not isinstance(sig, dict) or sig.get("kind") in (None, "wall"):
+                ids.add(str(key))
+    joins = params.get("_joins")
+    if isinstance(joins, str) and joins:
+        ids.add(joins)
+    elif isinstance(joins, dict):
+        for key, value in joins.items():
+            if key:
+                ids.add(str(key))
+            if isinstance(value, str) and value:
+                ids.add(value)
+    return ids
+
+
+def _resolve_wall_id(backend: Any, plan: BuildingPlan | None, element_id: str, sig: Any) -> str | None:
+    if plan is None or not isinstance(sig, dict) or sig.get("kind") != "wall":
+        return None
+    try:
+        return backend.resolve_signature(plan, sig, preferred_id=element_id, strict=True)
+    except (EditError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _edited_walls(project: Path, level: str | None, plan: BuildingPlan | None = None) -> set[str]:
+    """Walls touched by an active stored edit of this level (read-only, never locks or writes)."""
+    if not project or not level:
+        return set()
+    from samcloud.assistant.history import History, indoor_backend
+
+    try:
+        edits = History.load(project, level).active_edits()
+    except Exception:  # noqa: BLE001 - missing or unreadable history must not block cleanup
+        return set()
+    backend = indoor_backend()
+    walls: set[str] = set()
+    for edit in edits:
+        if not isinstance(edit, dict):
+            continue
+        raw_ids: set[str] = set()
+        resolved: dict[str, str] = {}
+        sigs = edit.get("signatures")
+        if isinstance(sigs, dict):
+            for element_id, sig in sigs.items():
+                if not isinstance(sig, dict) or sig.get("kind") in (None, "wall"):
+                    key = str(element_id)
+                    raw_ids.add(key)
+                    target = _resolve_wall_id(backend, plan, key, sig)
+                    if target is not None:
+                        resolved[key] = target
+        for op in edit.get("ops") or ():
+            if not isinstance(op, dict):
+                continue
+            if op.get("target"):
+                raw_ids.add(str(op["target"]))
+            if isinstance(op.get("params"), dict):
+                raw_ids.update(_wall_ids_in_params(op["params"]))
+                refs = op["params"].get("_refs")
+                if isinstance(refs, dict):
+                    for element_id, sig in refs.items():
+                        if not isinstance(sig, dict) or sig.get("kind") in (None, "wall"):
+                            key = str(element_id)
+                            target = _resolve_wall_id(backend, plan, key, sig)
+                            if target is not None:
+                                resolved.setdefault(key, target)
+        for change in edit.get("changes") or ():
+            if isinstance(change, dict) and change.get("element_id") and change.get("kind") in (None, "wall"):
+                raw_ids.add(str(change["element_id"]))
+        walls.update(resolved.get(element_id, element_id) for element_id in raw_ids)
+    return walls
+
+
+def _straight_runs(plan, protected=()):
     """Only bridge a single piece spanning the facing ends of two collinear exterior walls."""
     geo = _geometry(plan)
     exterior = [w.id for w in plan.walls if w.kind == "exterior" and _automatic(w) and w.id in geo]
     photos = {o.host_wall_id for o in plan.openings if "photo" in o.evidence.lower()}
     for middle in exterior:
+        if middle in protected:
+            continue
         a, b, u, length, _ = geo[middle]
         if length > 2.5 + 1e-9 or middle in photos:
             continue
@@ -43,6 +145,8 @@ def _straight_runs(plan):
         reach = max(0.45, length * np.sin(np.radians(25)) / 2 + 0.05)
         nearby = []
         for key in exterior:
+            if key in protected:
+                continue
             p, q, v, _, _ = geo[key]
             if not 3 - 1e-9 <= _angle_deg(u, v) <= 25 + 1e-9:
                 continue
@@ -97,7 +201,7 @@ def _proven(wall, upm, raw, lines):
     return False
 
 
-def _straighten(plan, left, middle, right):
+def _straighten(plan, left, middle, right, protected=()):
     ctx = _Context(deepcopy(plan), None)
     walls = {w.id: w for w in ctx.plan.walls}
     host, piece = walls[left], walls[middle]
@@ -107,6 +211,8 @@ def _straighten(plan, left, middle, right):
         n = -n
     face = (p + n * piece.thickness_m / 2) * ctx.upm
     changes = _align_one(ctx, piece, face, d, "a", 25, 0.45)
+    if any(c.kind == "wall" and c.element_id in protected for c in changes):
+        return plan
     for old in plan.walls:
         if old.id != middle and old.centreline != walls[old.id].centreline:
             _update_bodies(ctx, wall_band(old, ctx.upm), wall_band(walls[old.id], ctx.upm), old.id)
@@ -122,23 +228,26 @@ def _straighten(plan, left, middle, right):
     return ctx.plan
 
 
-def _absorb_strips(plan):
+def _absorb_strips(plan, protected=()):
     geo = _geometry(plan)
     for key in sorted(geo, key=lambda k: geo[k][3]):
         walls = {w.id: w for w in plan.walls}
-        if key not in walls or not _automatic(walls[key]):
+        if key in protected or key not in walls or not _automatic(walls[key]):
             continue
         _, _, u, length, band = geo[key]
         candidates = [(band.intersection(g[4]).area, other) for other, g in geo.items()
                       if other != key and g[3] >= length and _angle_deg(u, g[2]) <= ABSORB_MAX_ANGLE_DEG]
         area, host = max(candidates, default=(0, None))
-        if area + 1e-12 < ABSORB_MIN_COVER * band.area:
+        if host in protected or area + 1e-12 < ABSORB_MIN_COVER * band.area:
             continue
         ctx = _Context(deepcopy(plan), None)
         copied = {w.id: w for w in ctx.plan.walls}
+        changes: list[Any] = []
         try:
-            _absorb_wall(ctx, plan, [], copied[key], copied[host], set())
+            _absorb_wall(ctx, plan, changes, copied[key], copied[host], set())
         except EditError:
+            continue
+        if any(c.kind == "wall" and c.element_id in protected for c in changes):
             continue
         plan = ctx.plan
         geo = _geometry(plan)
@@ -281,8 +390,9 @@ def _measurements(project, plan, runs):
     return np.concatenate(raw) if raw else np.empty((0, 3)), lines
 
 
-def finish_walls(project: Path, plan: BuildingPlan) -> BuildingPlan:
-    runs = list(_straight_runs(plan))
+def finish_walls(project: Path, plan: BuildingPlan, level: str | None = None) -> BuildingPlan:
+    protected = _edited_walls(project, level if level is not None else getattr(plan, "level_id", None), plan)
+    runs = list(_straight_runs(plan, protected))
     if runs:
         raw, lines = _measurements(project, plan, runs)
         for left, middle, right in runs:
@@ -290,11 +400,11 @@ def finish_walls(project: Path, plan: BuildingPlan) -> BuildingPlan:
             if not {left, middle, right} <= walls.keys() or _proven(walls[middle], plan.units_per_metre, raw, lines):
                 continue
             try:
-                plan = _straighten(plan, left, middle, right)
+                plan = _straighten(plan, left, middle, right, protected)
             except EditError:
                 continue
-    plan = _absorb_strips(plan)
-    trims = trim_ends(plan, _wall_points(project, plan))
+    plan = _absorb_strips(plan, protected)
+    trims = trim_ends(plan, _wall_points(project, plan), protected)
     if not trims.ops:
         return plan
     from samcloud.assistant.room_gaps import close_room_gaps

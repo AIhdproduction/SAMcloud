@@ -284,6 +284,8 @@ def test_working_order_rules_word_count_and_injection(
         assert prompts.WORKING_ORDER[lang] not in prompts.system_prompt(lang)
 
     assert prompts.WORKING_ORDER["en"] in RULES
+    assert "Room outlines follow the walls by themselves when the change is accepted." in prompts.WORKING_ORDER["en"]
+    assert "Room outlines follow the walls by themselves when the change is accepted." in RULES
 
     try:
         for lang in ("en", "de"):
@@ -411,7 +413,7 @@ def test_check_request_changes_detects_overlap_room_gap_and_opening_outside() ->
                for row in overlap_findings)
 
     room_plan = copy.deepcopy(base)
-    room_plan.walls = [_wall("W005", (4.2, 0.0), (4.2, 5.0), 0.20, "interior") if w.id == "W005" else w
+    room_plan.walls = [_wall("W005", (4.08, 0.0), (4.08, 5.0), 0.20, "interior") if w.id == "W005" else w
                        for w in room_plan.walls]
     room_findings = check_request_changes(base, room_plan, {("wall", "W005")})
     assert any(row["key"] == "check_room_gap" and row["params"]["room"] == "R001" for row in room_findings)
@@ -424,6 +426,121 @@ def test_check_request_changes_detects_overlap_room_gap_and_opening_outside() ->
     ]
     opening_findings = check_request_changes(base, opening_plan, {("opening", "O001")})
     assert any(row["key"] == "check_opening_outside" and row["params"]["opening"] == "O001" for row in opening_findings)
+
+
+def test_straightened_wall_with_closable_room_strip_has_no_finding_and_no_extra_round(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = load_plan_model(service.plan_path)
+    plan.walls = [
+        *[w for w in plan.walls if w.id != "W005"],
+        _wall("W005", (4.0, 0.0), (4.0, 3.0), 0.20, "interior"),
+        _wall("W006", (3.82, 3.0), (3.82, 5.0), 0.20, "interior"),
+    ]
+    plan.openings = [
+        PlanOpening(
+            "O001", "door", [4.0, 1.5], 0.9, 1.5707963, 0.20,
+            host_wall_id="W005", hinge_side="left", swing_side=1,
+            leaf_detected=True, sill_m=0.0, head_m=2.05, evidence="synthetic",
+        )
+        if o.id == "O001" else o
+        for o in plan.openings
+    ]
+    plan.rooms[0].polygon = {
+        "exterior": [[0.15, 0.15], [3.9, 0.15], [3.9, 3.0], [3.72, 3.0], [3.72, 4.85], [0.15, 4.85]],
+        "holes": [],
+    }
+    plan.rooms[0].area_m2 = 3.75 * 4.7 - 0.18 * 1.85
+    save_plan_model(plan, service.plan_path.parent)
+
+    add(service, {"type": "element", "kind": "wall", "id": "W005"}, "Wall goes straight on.")
+    provider = use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (1, "delete_wall", {"target": "W006"}),
+                    (1, "extend_wall", {"target": "W005", "end_m": 2.0}),
+                    (1, "done", "removed offset piece and extended wall straight on"),
+                ),
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    report = service.queue.send()
+    assert report.sent == 1 and report.error is None
+    assert len(provider.requests) == 2
+    assert _tool_error(provider.requests[1]) is None
+    item = by_number(service, 1)
+    assert item["status"] == "proposed"
+    assert item["message"] == ""
+    # Proposal itself stays unmutated; accepting closes the room strip onto the straightened wall.
+    assert service.queue.view().proposals[item["uid"]].plan.rooms[0].area_m2 == pytest.approx(17.292, abs=0.01)
+    service.queue.accept(item["uid"], confirmed=True)
+    assert service.model().rooms[0].area_m2 == pytest.approx(3.75 * 4.7, abs=0.01)
+
+
+def test_unclosable_room_gap_keeps_finding_and_respects_user_owned_room() -> None:
+    base = make_plan()
+    base.rooms[1].polygon = {"exterior": [[4.5, 0.15], [7.85, 0.15], [7.85, 4.85], [4.5, 4.85]], "holes": []}
+    base.rooms[1].area_m2 = 3.35 * 4.7
+
+    after_unclosable = copy.deepcopy(base)
+    after_unclosable.walls = [
+        *[_wall("W005", (4.0, 0.0), (4.0, 3.0), 0.20, "interior") if w.id == "W005" else w for w in after_unclosable.walls],
+        _wall("W006", (4.4, 3.0), (4.4, 5.0), 0.20, "interior"),
+        _wall("W007", (4.0, 3.0), (4.4, 3.0), 0.20, "interior"),
+    ]
+    findings = check_request_changes(base, after_unclosable, {("wall", "W005"), ("wall", "W006"), ("wall", "W007")})
+    assert any(row["key"] == "check_room_gap_area" and row["params"]["room"] == "R001" for row in findings)
+
+    # A user-drawn room keeps its outline (finding stays); an AI-review polygon does not block closing.
+    std = make_plan()
+    moved = copy.deepcopy(std)
+    moved.walls = [_wall("W005", (4.2, 0.0), (4.2, 5.0), 0.20, "interior") if w.id == "W005" else w for w in moved.walls]
+    moved.openings[0].center = [4.2, 2.5]
+    moved.rooms[1].polygon = {"exterior": [[4.3, 0.15], [7.85, 0.15], [7.85, 4.85], [4.3, 4.85]], "holes": []}
+    moved.rooms[1].area_m2 = 3.55 * 4.7
+    moved.rooms[1].label_point = [6.075, 2.5]
+    outline = std.rooms[0].polygon["exterior"]
+    user_findings = check_request_changes(
+        std, moved, {("wall", "W005")},
+        edits=[{"ops": [{"op": "set_room_polygon", "params": {"outline": outline}}]}],
+    )
+    assert any(row["key"] == "check_room_gap" and row["params"]["room"] == "R001" for row in user_findings)
+    auto_findings = check_request_changes(
+        std, moved, {("wall", "W005")},
+        edits=[{"source": "ai_review", "ops": [{"op": "set_room_polygon", "params": {"outline": outline}}]}],
+    )
+    assert not any(row["key"] in ("check_room_gap", "check_room_gap_area") for row in auto_findings)
+
+
+def test_wall_tip_moved_away_while_another_wall_closes_room_has_no_finding() -> None:
+    before = make_plan()
+    before.walls = [
+        *[_wall("W005", (4.0, 0.0), (4.0, 4.7), 0.20, "interior") if w.id == "W005" else w for w in before.walls],
+        _wall("W006", (4.0, 4.7), (4.0, 5.0), 0.20, "interior"),
+    ]
+
+    closed = copy.deepcopy(before)
+    closed.walls = [
+        _wall("W005", (4.0, 0.0), (4.0, 5.0), 0.20, "interior") if w.id == "W005"
+        else (_wall("W006", (4.0, 5.1), (4.0, 5.5), 0.20, "interior") if w.id == "W006" else w)
+        for w in closed.walls
+    ]
+    findings = check_request_changes(before, closed, {("wall", "W005"), ("wall", "W006")})
+    assert not any(row["key"] in ("check_room_gap", "check_room_gap_area") for row in findings)
+
+    # Without the closing wall (and user-drawn room so closing does not fill the corner), the finding stays.
+    open_plan = copy.deepcopy(before)
+    open_plan.walls = [_wall("W006", (4.0, 5.1), (4.0, 5.5), 0.20, "interior") if w.id == "W006" else w for w in open_plan.walls]
+    open_findings = check_request_changes(
+        before, open_plan, {("wall", "W006")},
+        extra_ops=[{"op": "set_room_polygon", "params": {"outline": before.rooms[0].polygon["exterior"]}}],
+    )
+    assert any(row["key"] == "check_room_gap" and row["params"]["room"] == "R001" for row in open_findings)
 
 
 # ----------------------------------------------------------------------------------- 5. explore/edit budget & reporting
@@ -1089,3 +1206,159 @@ def test_qa_findings_message_covers_all_qa_checks(lang: str) -> None:
         )
     finally:
         set_language("en")
+
+
+# ----------------------------------------------------------------------- 7. review fixes: prefix, QA isolation & budget
+
+
+def test_rescued_prefix_never_auto_applied_even_when_reported_done(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = ai_settings.load_settings()
+    settings.apply_mode = "yes"
+    ai_settings.save_settings(settings)
+    w006 = _add_wall_w006(service)
+    _patch_window_qa(monkeypatch)
+    add(service, w006, "Trim W005 and extend W006.")
+
+    use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (1, "extend_wall", {"target": "W005", "start_m": -0.1}),
+                    (1, "extend_wall", {"target": "W006", "end_m": 0.40}),
+                    (1, "done", "try 1"),
+                ),
+                answer((1, "done", "try 2")),
+                answer((1, "done", "try 3")),
+                answer((1, "done", "try 4")),
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    report = service.queue.send()
+    assert report.error is None and report.sent == 1
+    assert report.applied == 0
+    assert service.edits() == []
+    item = by_number(service, 1)
+    assert item["status"] == "proposed"
+    assert len(item["change"]["ops"]) == 1 and item["change"]["ops"][0]["target"] == "W005"
+    expected_reason = qa_findings_message(
+        [{"check": "opening_span", "subject": "window|O002|W006", "detail": {"overlap_m": 0.02}}]
+    )
+    assert item["message"] == t("assistant.queue.partial_proposal", reason=expected_reason)
+
+
+def test_qa_isolated_per_request_ignores_foreign_bad_or_not_done_and_keeps_dependents(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w006 = _add_wall_w006(service)
+    _patch_window_qa(monkeypatch)
+
+    # 1. A bad op from request 1 that ended not_done does not block request 2
+    add(service, w006, "Extend W006.")
+    add(service, DOOR, "Make door 80 cm.")
+    p1 = use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (1, "extend_wall", {"target": "W006", "end_m": 0.40}),
+                    (1, "not_done", "would cover window"),
+                    (2, "set_opening", {"target": "O001", "width_m": 0.8}),
+                    (2, "done", "widened"),
+                ),
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    r1 = service.queue.send()
+    assert r1.error is None and len(p1.requests) == 2
+    assert _tool_error(p1.requests[1]) is None
+    assert status(service) == {1: "not_done", 2: "proposed"}
+    assert by_number(service, 2)["message"] == ""
+
+    # Clean up and test active bad request 1 alongside valid request 2 + dependent request 3
+    uid2 = by_number(service, 2)["uid"]
+    service.queue.reject(uid2)
+    service.queue.remove(by_number(service, 1)["uid"])
+    service.queue.remove(uid2)
+    add(service, w006, "Extend W006.")
+    add(service, {"type": "point", "x": 5.5, "y": 2.3}, "Add a chair.")
+    add(service, {"type": "point", "x": 5.5, "y": 2.3}, "Rotate the added chair.")
+    p2 = use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (3, "extend_wall", {"target": "W006", "end_m": 0.40}),
+                    (3, "done", "extended"),
+                    (4, "add_furniture", {"box": CHAIR, "kind": "chair"}),
+                    (4, "done", "added"),
+                    (5, "rotate_furniture", {"target": "F002", "angle_deg": 45}),
+                    (5, "done", "rotated"),
+                ),
+                say("done"),
+                say("cannot fix W006"),
+            ],
+            window=200_000,
+        ),
+    )
+    r2 = service.queue.send()
+    assert r2.error is None
+    # Request 3 got its own QA error; requests 4 and 5 got {"ok": true} without seeing W006
+    req_by_call = {
+        tc.id: tc.arguments.get("request")
+        for msg in p2.requests[1]
+        if msg.role == "assistant"
+        for tc in msg.tool_calls
+        if tc.name == "request_result"
+    }
+    res_by_req = {
+        req_by_call[msg.tool_call_id]: json.loads(msg.content)
+        for msg in p2.requests[1]
+        if msg.role == "tool" and msg.tool_call_id in req_by_call
+    }
+    assert "W006" in res_by_req[3]["error"]
+    assert res_by_req[4] == {"ok": True} and res_by_req[5] == {"ok": True}
+    assert status(service) == {3: "failed", 4: "proposed", 5: "proposed"}
+    assert by_number(service, 5)["change"]["depends"] == [by_number(service, 4)["uid"]]
+
+
+def test_repeated_request_result_done_without_edit_is_bounded_and_ends_cleanly(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid1 = add(service, DOOR, "Make door 80 cm.")
+    p1 = use(
+        monkeypatch,
+        Model([answer((1, "done", ""))] * 25, window=200_000),
+    )
+    r1 = service.queue.send()
+    assert r1.error is None
+    assert len(p1.requests) == agent_module.MAX_RESULT_CALLS_PER_REQUEST + 2
+    assert status(service) == {1: "failed"}
+    assert by_number(service, 1)["message"] == t("assistant.queue.not_answered")
+    service.queue.remove(uid1)
+
+    add(service, DOOR, "Make door 80 cm.")
+    p2 = use(
+        monkeypatch,
+        Model(
+            [
+                answer((2, "set_opening", {"target": "O001", "width_m": 0.8})),
+                *[answer((2, "answered", "widened")) for _ in range(25)],
+            ],
+            window=200_000,
+        ),
+    )
+    r2 = service.queue.send()
+    assert r2.error is None
+    assert len(p2.requests) == agent_module.MAX_RESULT_CALLS_PER_REQUEST + 3
+    assert status(service) == {2: "proposed"}
+    assert by_number(service, 2)["message"] == t("assistant.queue.not_confirmed")

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,10 +23,10 @@ def _facade():
     return plan
 
 
-def _finish(monkeypatch, plan, raw=(), lines=()):
+def _finish(monkeypatch, plan, raw=(), lines=(), project=Path(".")):
     monkeypatch.setattr(cleanup, "_measurements", lambda *args: (np.asarray(raw), np.asarray(lines)))
     monkeypatch.setattr(cleanup, "_wall_points", lambda *args: np.empty((0, 2)))
-    return cleanup.finish_walls(Path("."), plan)
+    return cleanup.finish_walls(project, plan)
 
 
 def test_straight_facade_takes_room_and_opening_with_it(monkeypatch):
@@ -172,3 +173,101 @@ def test_after_review_only_automatic_changes_are_trimmed(monkeypatch, user_edit)
     cleanup.trim_after_review(Path("."), "level", report)
     assert accepted == ([] if user_edit else [[0.0, 0.0]])
     assert report.get("edit_ids", []) == ([] if user_edit else ["trim"])
+
+
+def _write_edits(project: Path, level: str, edits: list[dict]) -> Path:
+    path = project / "products" / "assistant" / level / "edits.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "edits": edits}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("piece", ["left", "middle", "right"])
+def test_straight_run_with_edited_wall_stays_and_history_stays_readonly(monkeypatch, tmp_path, piece):
+    plan = _facade()
+    edits_path = _write_edits(tmp_path, "level", [{
+        "id": "E1",
+        "status": "active",
+        "ops": [{"op": "move_wall", "target": piece, "params": {"offset_m": 0.1}}],
+        "signatures": {piece: {"kind": "wall"}},
+        "changes": [{"element_id": piece, "kind": "wall", "change": "moved"}],
+    }])
+    before_mtime = edits_path.stat().st_mtime_ns
+    result = _finish(monkeypatch, plan, project=tmp_path)
+    assert len(result.walls) == 3
+    assert edits_path.stat().st_mtime_ns == before_mtime
+    assert not edits_path.with_name(".lock").exists()
+
+
+def test_undone_edit_does_not_protect_run(monkeypatch, tmp_path):
+    plan = _facade()
+    _write_edits(tmp_path, "level", [{
+        "id": "E1",
+        "status": "undone",
+        "ops": [{"op": "move_wall", "target": "left", "params": {"offset_m": 0.1}}],
+        "signatures": {"left": {"kind": "wall"}},
+        "changes": [{"element_id": "left", "kind": "wall", "change": "moved"}],
+    }])
+    result = _finish(monkeypatch, plan, project=tmp_path)
+    assert len(result.walls) == 1
+    assert result.walls[0].centreline == [[-2, 0], [3, 0]]
+
+
+def test_edited_wall_protects_only_itself_while_other_walls_are_cleaned(monkeypatch, tmp_path):
+    plan = _plan(
+        PlanWall("W038", [[-2, 0], [0, 0]], 0.2, "exterior"),
+        PlanWall("W051", [[0, 0], [1, 0.2]], 0.2, "exterior"),
+        PlanWall("W042", [[3, 0], [1, 0]], 0.2, "exterior"),
+        PlanWall("other_left", [[-2, 10], [0, 10]], 0.2, "exterior"),
+        PlanWall("other_mid", [[0, 10], [1, 10.2]], 0.2, "exterior"),
+        PlanWall("other_right", [[3, 10], [1, 10]], 0.2, "exterior"),
+        PlanWall("strip", [[10, 0.06], [11, 0.06]], 0.2),
+        PlanWall("host", [[9, 0], [13, 0]], 0.2),
+    )
+    _write_edits(tmp_path, "level", [{
+        "id": "E1",
+        "status": "active",
+        "ops": [{"op": "extend_wall", "target": "W001", "params": {"other": "W042"}}],
+        "signatures": {"W042": {"kind": "wall"}},
+        "changes": [{"element_id": "W042", "kind": "wall", "change": "modified"}],
+    }])
+    result = _finish(monkeypatch, plan, project=tmp_path)
+    ids = [w.id for w in result.walls]
+    assert {"W038", "W051", "W042"} <= set(ids)
+    assert "other_left" in ids
+    assert "other_mid" not in ids and "other_right" not in ids
+    assert "strip" not in ids and "host" in ids
+
+
+def test_unreadable_history_falls_back_to_default_cleanup(monkeypatch, tmp_path):
+    edits_path = tmp_path / "products" / "assistant" / "level" / "edits.json"
+    edits_path.parent.mkdir(parents=True, exist_ok=True)
+    edits_path.write_text("{broken json", encoding="utf-8")
+    result = _finish(monkeypatch, _facade(), project=tmp_path)
+    assert len(result.walls) == 1
+
+
+def test_recomputed_renumbered_wall_is_protected_by_signature_without_locks(monkeypatch, tmp_path):
+    plan = _plan(
+        PlanWall("W038", [[-2, 0], [0, 0]], 0.2, "exterior"),
+        PlanWall("W051", [[0, 0], [1, 0.2]], 0.2, "exterior"),
+        PlanWall("W099", [[3, 0], [1, 0]], 0.2, "exterior"),
+        PlanWall("W042", [[10, 0.06], [11, 0.06]], 0.2),
+        PlanWall("W100", [[9, 0], [13, 0]], 0.2),
+    )
+    edits_path = _write_edits(tmp_path, "level", [{
+        "id": "E1",
+        "status": "active",
+        "ops": [{"op": "extend_wall", "target": "W042", "params": {"end_m": 0.2}}],
+        "signatures": {
+            "W042": {"kind": "wall", "p0": [3.0, 0.0], "p1": [1.0, 0.0], "thickness_m": 0.2, "length_m": 2.0},
+        },
+        "changes": [{"element_id": "W042", "kind": "wall", "change": "modified"}],
+    }])
+    before_mtime = edits_path.stat().st_mtime_ns
+    result = _finish(monkeypatch, plan, project=tmp_path)
+    ids = {w.id for w in result.walls}
+    assert {"W038", "W051", "W099", "W100"} <= ids
+    assert "W042" not in ids
+    assert edits_path.stat().st_mtime_ns == before_mtime
+    assert not edits_path.with_name(".lock").exists()
