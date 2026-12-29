@@ -44,7 +44,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 from shapely.geometry import Polygon
@@ -401,16 +401,7 @@ class History:
     def _close_rooms(self, plan: BuildingPlan, base: BuildingPlan | None) -> BuildingPlan:
         """``plan`` with its rooms extended to the wall where a wall or opening is gone (:mod:`samcloud.assistant.room_gaps`); a
         room the user drew keeps its outline."""
-        if self.backend.kind != "indoor" or base is None:
-            return plan
-        from samcloud.assistant.room_gaps import close_room_gaps, drop_covered_walls
-
-        drawn = [(op.get("params") or {}).get("outline") for record in self.active_edits() if user_owned(record)
-                 for op in record.get("ops") or [] if op.get("op") == "set_room_polygon"]
-        plan = copy.deepcopy(plan)
-        drop_covered_walls(plan, base)
-        close_room_gaps(plan, base, [Polygon(outline).buffer(0) for outline in drawn if outline and len(outline) >= 3])
-        return plan
+        return close_rooms(plan, base, edits=self.active_edits(), backend_kind=self.backend.kind)
 
     def _sync(self, *, cloud: Any | None = None) -> ReapplyReport:
         """Bring plan_model.json, state.json and the base snapshot in line (call under the lock, after ``_read``).
@@ -832,6 +823,38 @@ def user_owned(record: dict[str, Any]) -> bool:
     """The user decided this edit: it comes from the chat or a request of the user (no ``source``), or the user confirmed an
     automatic edit as better.  Everything else was accepted automatically and must stay backed by the scan."""
     return not record.get("source") or (record.get("feedback") or {}).get("value") == "better"
+
+
+def close_rooms(
+    plan: BuildingPlan,
+    base: BuildingPlan | None,
+    *,
+    edits: Iterable[dict[str, Any]] = (),
+    extra_ops: Iterable[Any] = (),
+    backend_kind: str = "indoor",
+) -> BuildingPlan:
+    """``plan`` with its rooms extended to the wall where a wall or opening is gone (:mod:`samcloud.assistant.room_gaps`);
+    a room the user drew keeps its outline."""
+    if backend_kind != "indoor" or base is None:
+        return plan
+    from samcloud.assistant.room_gaps import close_room_gaps, drop_covered_walls
+
+    drawn = [
+        (op.get("params") or {}).get("outline")
+        for record in edits
+        if user_owned(record)
+        for op in record.get("ops") or []
+        if op.get("op") == "set_room_polygon"
+    ]
+    for op in extra_ops:
+        name = op.get("op") if isinstance(op, dict) else getattr(op, "op", None)
+        params = op.get("params") if isinstance(op, dict) else getattr(op, "params", None)
+        if name == "set_room_polygon" and isinstance(params, dict):
+            drawn.append(params.get("outline"))
+    closed = copy.deepcopy(plan)
+    drop_covered_walls(closed, base)
+    close_room_gaps(closed, base, [Polygon(outline).buffer(0) for outline in drawn if outline and len(outline) >= 3])
+    return closed
 
 
 def _replay(plan: BuildingPlan, record: dict[str, Any], *, cloud: Any | None = None,
@@ -1323,5 +1346,5 @@ def apply_to_result(result: Any, project: Path | str, level_id: str, language: s
     return apply_dxf_patch(result, base, edited, changes)
 
 
-__all__ = ["AcceptReport", "History", "HistoryError", "ReapplyReport", "UndoReport", "apply_to_result", "edit_changes",
-           "ensure_applied", "history_locked", "indoor_backend", "map_ids", "reapply_edit"]
+__all__ = ["AcceptReport", "History", "HistoryError", "ReapplyReport", "UndoReport", "apply_to_result", "close_rooms",
+           "edit_changes", "ensure_applied", "history_locked", "indoor_backend", "map_ids", "reapply_edit"]

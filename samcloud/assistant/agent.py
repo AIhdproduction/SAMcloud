@@ -1759,7 +1759,7 @@ def _dispatch_call(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> To
         allowed, _ = images_left(ctx)
         used = ctx.stats.get("images", 0)
         result = _run_tool(ctx, call, extra)
-        if result.images:
+        if result.images and (not getattr(ctx, "require_reason", False) or _call_has_splats(ctx, call, result)):
             before = len(result.images)
             result.images = result.images[:allowed]
             ctx.stats["images"] = used + len(result.images)

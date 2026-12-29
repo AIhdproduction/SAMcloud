@@ -284,6 +284,8 @@ def test_working_order_rules_word_count_and_injection(
         assert prompts.WORKING_ORDER[lang] not in prompts.system_prompt(lang)
 
     assert prompts.WORKING_ORDER["en"] in RULES
+    assert "Room outlines follow the walls by themselves when the change is accepted." in prompts.WORKING_ORDER["en"]
+    assert "Room outlines follow the walls by themselves when the change is accepted." in RULES
 
     try:
         for lang in ("en", "de"):
@@ -411,7 +413,7 @@ def test_check_request_changes_detects_overlap_room_gap_and_opening_outside() ->
                for row in overlap_findings)
 
     room_plan = copy.deepcopy(base)
-    room_plan.walls = [_wall("W005", (4.2, 0.0), (4.2, 5.0), 0.20, "interior") if w.id == "W005" else w
+    room_plan.walls = [_wall("W005", (4.08, 0.0), (4.08, 5.0), 0.20, "interior") if w.id == "W005" else w
                        for w in room_plan.walls]
     room_findings = check_request_changes(base, room_plan, {("wall", "W005")})
     assert any(row["key"] == "check_room_gap" and row["params"]["room"] == "R001" for row in room_findings)
@@ -424,6 +426,121 @@ def test_check_request_changes_detects_overlap_room_gap_and_opening_outside() ->
     ]
     opening_findings = check_request_changes(base, opening_plan, {("opening", "O001")})
     assert any(row["key"] == "check_opening_outside" and row["params"]["opening"] == "O001" for row in opening_findings)
+
+
+def test_straightened_wall_with_closable_room_strip_has_no_finding_and_no_extra_round(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = load_plan_model(service.plan_path)
+    plan.walls = [
+        *[w for w in plan.walls if w.id != "W005"],
+        _wall("W005", (4.0, 0.0), (4.0, 3.0), 0.20, "interior"),
+        _wall("W006", (3.82, 3.0), (3.82, 5.0), 0.20, "interior"),
+    ]
+    plan.openings = [
+        PlanOpening(
+            "O001", "door", [4.0, 1.5], 0.9, 1.5707963, 0.20,
+            host_wall_id="W005", hinge_side="left", swing_side=1,
+            leaf_detected=True, sill_m=0.0, head_m=2.05, evidence="synthetic",
+        )
+        if o.id == "O001" else o
+        for o in plan.openings
+    ]
+    plan.rooms[0].polygon = {
+        "exterior": [[0.15, 0.15], [3.9, 0.15], [3.9, 3.0], [3.72, 3.0], [3.72, 4.85], [0.15, 4.85]],
+        "holes": [],
+    }
+    plan.rooms[0].area_m2 = 3.75 * 4.7 - 0.18 * 1.85
+    save_plan_model(plan, service.plan_path.parent)
+
+    add(service, {"type": "element", "kind": "wall", "id": "W005"}, "Wall goes straight on.")
+    provider = use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (1, "delete_wall", {"target": "W006"}),
+                    (1, "extend_wall", {"target": "W005", "end_m": 2.0}),
+                    (1, "done", "removed offset piece and extended wall straight on"),
+                ),
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    report = service.queue.send()
+    assert report.sent == 1 and report.error is None
+    assert len(provider.requests) == 2
+    assert _tool_error(provider.requests[1]) is None
+    item = by_number(service, 1)
+    assert item["status"] == "proposed"
+    assert item["message"] == ""
+    # Proposal itself stays unmutated; accepting closes the room strip onto the straightened wall.
+    assert service.queue.view().proposals[item["uid"]].plan.rooms[0].area_m2 == pytest.approx(17.292, abs=0.01)
+    service.queue.accept(item["uid"], confirmed=True)
+    assert service.model().rooms[0].area_m2 == pytest.approx(3.75 * 4.7, abs=0.01)
+
+
+def test_unclosable_room_gap_keeps_finding_and_respects_user_owned_room() -> None:
+    base = make_plan()
+    base.rooms[1].polygon = {"exterior": [[4.5, 0.15], [7.85, 0.15], [7.85, 4.85], [4.5, 4.85]], "holes": []}
+    base.rooms[1].area_m2 = 3.35 * 4.7
+
+    after_unclosable = copy.deepcopy(base)
+    after_unclosable.walls = [
+        *[_wall("W005", (4.0, 0.0), (4.0, 3.0), 0.20, "interior") if w.id == "W005" else w for w in after_unclosable.walls],
+        _wall("W006", (4.4, 3.0), (4.4, 5.0), 0.20, "interior"),
+        _wall("W007", (4.0, 3.0), (4.4, 3.0), 0.20, "interior"),
+    ]
+    findings = check_request_changes(base, after_unclosable, {("wall", "W005"), ("wall", "W006"), ("wall", "W007")})
+    assert any(row["key"] == "check_room_gap_area" and row["params"]["room"] == "R001" for row in findings)
+
+    # A user-drawn room keeps its outline (finding stays); an AI-review polygon does not block closing.
+    std = make_plan()
+    moved = copy.deepcopy(std)
+    moved.walls = [_wall("W005", (4.2, 0.0), (4.2, 5.0), 0.20, "interior") if w.id == "W005" else w for w in moved.walls]
+    moved.openings[0].center = [4.2, 2.5]
+    moved.rooms[1].polygon = {"exterior": [[4.3, 0.15], [7.85, 0.15], [7.85, 4.85], [4.3, 4.85]], "holes": []}
+    moved.rooms[1].area_m2 = 3.55 * 4.7
+    moved.rooms[1].label_point = [6.075, 2.5]
+    outline = std.rooms[0].polygon["exterior"]
+    user_findings = check_request_changes(
+        std, moved, {("wall", "W005")},
+        edits=[{"ops": [{"op": "set_room_polygon", "params": {"outline": outline}}]}],
+    )
+    assert any(row["key"] == "check_room_gap" and row["params"]["room"] == "R001" for row in user_findings)
+    auto_findings = check_request_changes(
+        std, moved, {("wall", "W005")},
+        edits=[{"source": "ai_review", "ops": [{"op": "set_room_polygon", "params": {"outline": outline}}]}],
+    )
+    assert not any(row["key"] in ("check_room_gap", "check_room_gap_area") for row in auto_findings)
+
+
+def test_wall_tip_moved_away_while_another_wall_closes_room_has_no_finding() -> None:
+    before = make_plan()
+    before.walls = [
+        *[_wall("W005", (4.0, 0.0), (4.0, 4.7), 0.20, "interior") if w.id == "W005" else w for w in before.walls],
+        _wall("W006", (4.0, 4.7), (4.0, 5.0), 0.20, "interior"),
+    ]
+
+    closed = copy.deepcopy(before)
+    closed.walls = [
+        _wall("W005", (4.0, 0.0), (4.0, 5.0), 0.20, "interior") if w.id == "W005"
+        else (_wall("W006", (4.0, 5.1), (4.0, 5.5), 0.20, "interior") if w.id == "W006" else w)
+        for w in closed.walls
+    ]
+    findings = check_request_changes(before, closed, {("wall", "W005"), ("wall", "W006")})
+    assert not any(row["key"] in ("check_room_gap", "check_room_gap_area") for row in findings)
+
+    # Without the closing wall (and user-drawn room so closing does not fill the corner), the finding stays.
+    open_plan = copy.deepcopy(before)
+    open_plan.walls = [_wall("W006", (4.0, 5.1), (4.0, 5.5), 0.20, "interior") if w.id == "W006" else w for w in open_plan.walls]
+    open_findings = check_request_changes(
+        before, open_plan, {("wall", "W006")},
+        extra_ops=[{"op": "set_room_polygon", "params": {"outline": before.rooms[0].polygon["exterior"]}}],
+    )
+    assert any(row["key"] == "check_room_gap" and row["params"]["room"] == "R001" for row in open_findings)
 
 
 # ----------------------------------------------------------------------------------- 5. explore/edit budget & reporting
