@@ -1,172 +1,188 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only — SAMcloud (https://github.com/AIhdproduction/SAMcloud); attribution required, see ATTRIBUTION.md -->
 # Splat (optional)
 
-A Gaussian splat is a picture-like 3D view of a photo project: you can walk through it in the browser. It is a
-visualisation, not survey data; measure in the point cloud, the DXF or the IFC.
+A Gaussian splat gives you a photo-like 3D view of a captured place that runs live in the browser. It is created automatically as an optional visual layer on photo projects (360° cameras, drones, and standard cameras) — laser scan projects have no photogrammetry image set and do not generate a splat.
 
-New SAM3 projects with drone, camera, phone or 360° photos start with **Compute a Gaussian splat** on.
-You can switch it off in **Create project**. FlurSeg remains opt-in. The app and command-line pipeline
-use the saved `settings.splat.enabled` in `project.samcloud.yml`. A missing key still means off.
-The splat runs after filtering and before DXF/IFC so the AI review can use it. If the trainer or a compatible
-NVIDIA GPU is unavailable, the pipeline explains why it skipped the step and continues with the exports.
+---
 
-Once the dense cloud is ready, you can also request a splat directly. This command reports an error
-if the trainer or GPU is unavailable.
+## What a Gaussian splat is (for non-specialists)
 
-```
+Instead of storing millions of flat points or sharp triangles, a **Gaussian splat** fills the captured 3D space with millions of tiny translucent, softly feathered colour blobs (3D ellipsoids) learned directly from the project's photos. Seen together from your screen, those blobs blend into a smooth, realistic scene with reflections, foliage, and distant background light.
+
+### Point cloud vs Gaussian splat
+
+| Aspect | Classified point cloud (**Dense cloud**) | Gaussian splat (**Gaussian splat**) |
+|---|---|---|
+| What it stores | Discrete 3D points with XYZ coordinates, semantic class (wall, door, tree, ...), and object ID | Soft 3D colour blobs tuned to match how the photos look from different angles |
+| Visual impression | Dotted/granular surface; gaps remain in sky, windows, or thin objects | Smooth, continuous, photo-like scene including distant context |
+| Accuracy & measurements | Measured geometry aligned to AprilTags, GPS/RTK, or control points | Learned visual appearance only — **not survey data** |
+| Best used for | Checking classes, snapping CAD plans, measuring distances, exporting LAS/DXF/IFC | Walking clients through a room or site, judging appearance, checking hidden visual context |
+
+### What it is good for — and what it is not good for
+
+**Good for:**
+
+- Smooth visual walkthroughs in a browser (including mobile phones using the **Compact** version).
+- Showing materials, lighting, clutter, foliage, and overall atmosphere alongside 2D plans and IFC models.
+- Giving the automatic AI review an extra view of a room or facade from angles where no camera stood (`splat_view` and object dossiers).
+
+**Not good for (and do not use it for):**
+
+- **Measuring or CAD drafting:** A splat has no surveyed point coordinates or semantic class boundaries. Very close to a wall, surfaces turn soft; outside where the cameras looked, the scene fades into fog. Always measure and draw plans from the **Dense cloud**, **DXF**, and **IFC**.
+- **Proving something is missing:** Because unphotographed corners look blank or blurry in a splat, an empty or soft area in a splat never proves that a wall or object is absent.
+
+### How the AI review and geometry checks use the splat
+
+During the automatic **AI review** ([ai_review.md](ai_review.md)) and interactive **[AI assistant](assistant.md)** requests, SAMcloud separates visual inspection from geometric measurement:
+
+- **Visual helper (`splat_view` and object dossiers):** When a current splat exists, a supported GPU has at least `8 GB` of free VRAM and ≤ `40 %` load, and the viewpoint stays inside the photographed region (within `3 m` of photo cameras indoors or `30 m` outdoors), the AI review can inspect front, oblique, or requested viewpoints rendered from the splat. Every rendered image goes through the same privacy blur (people, screens, licence plates blurred fail-closed) and image-consent checks as regular photos.
+- **Geometry checks ignore the splat:** Accuracy checks (`element_fit`, `points_in_box`, `section`, `fit_surface`) and photo depth measurements evaluate only the classified point cloud and the original calibrated photos. SAMcloud instructs the AI review explicitly that a blurred or empty splat picture is never evidence to delete or move an element — the point cloud and photos decide. If the graphics card is busy, the AI review skips splat rendering and continues normally.
+
+---
+
+## User guide
+
+### Requirements
+
+- **Project type:** Photo projects only (360° camera, Drone, Standard camera). Laser scan projects show `"A laser scan project has no photos for a splat"`.
+- **Completed dense cloud:** **Build dense cloud** and camera alignment must be finished.
+- **NVIDIA GPU with CUDA:** Computing a splat needs graphics memory (`3.0 GB` reserve + about `2.5 GB` fixed trainer overhead + roughly `1 GB` per million splats with `gsplat`; a card with `8 GB` VRAM handles smaller projects based on this formula).
+- **System memory & disk space:** At least `8.0 GB` of free RAM during computation, plus temporary disk space under `products/splat/work/` (cleaned up afterwards unless `keep_processing_cache` is enabled).
+- **Browser:** Any current desktop or mobile browser with **WebGL 2** enabled to view `.spz` files.
+
+### Switching it on or off
+
+- **When creating a project:** On **Projects**, **Compute a Gaussian splat** is switched **on by default** for new `SAM3` photo projects (for `FlurSeg` projects it starts off).
+- **Later on an existing project:** Open **Dense cloud** and toggle the **Gaussian splat** switch in the header card. Switching it off only hides the **Gaussian splat** page and section; existing finished splat files remain on disk. You cannot switch it off while a splat computation is running.
+
+### Quality settings and pieces
+
+On **Gaussian splat** (or **Projects**), you choose **Quality**:
+
+| Setting | How it builds the splat | Target / size behaviour | Best for |
+|---|---|---|---|
+| **Fine (default, adapts to the size)** (`fine`) | Trains one unified scene starting at `12 mm` spacing, automatically coarsening far from cameras (`3.3 px` screen rule) and capping count to fit available GPU memory | Also writes **Compact** alongside it so phones load fast | Standard desktop walkthroughs and AI review views |
+| **Compact** (`compact`) | Starts `2.5×` coarser (`~30 mm`), uses half-resolution images, caps at `2.5 million` splats | Smallest `.spz` file and fastest run | Phones, slow connections, tight VRAM, quick previews |
+| **By rooms or areas** (`rooms`) | Splits large indoor plans by IFC rooms (`IfcSpace`, merging very small adjacent rooms) or divides outdoor sites into balanced rectangular areas; trains pieces and merges them (with joint refinement for up to 16M total / 10M per piece) | Up to `16 million` splats total (`10 million` per piece), plus **Compact** | Large multi-room buildings or big outdoor surveys where one splat gets too coarse |
+
+You can also switch **Splat trainer** between **gsplat (default, commercial use allowed)** and **PERF-GS (non-commercial)**.
+
+### Where it runs and how long it takes
+
+- **In the full pipeline:** SAMcloud runs the splat automatically right after **Improve & filter** and before **DXF/IFC export**, so the AI review can use it. If no supported GPU or trainer is installed, SAMcloud skips the splat with a note and continues the rest of the pipeline.
+- **Manually:** Open **Gaussian splat**, pick **Quality**, read the estimate line (**About X splats, Y MB, takes around Z** — calibrated against an RTX 4090), and click **Compute splat**.
+- **Reference timings in the repository:**
+  - Computing only start viewpoints (`--start-views`) takes about **1 to 2 minutes**.
+  - Fine training runs 45 steps per photo per piece (bounded between `8,000` and `35,000` steps), followed by spherical-harmonics pruning and `.spz` packing. Exact wall-clock times depend on GPU speed, photo count, and quality choice, so use the live UI estimate before starting.
+
+### Looking at it (viewer and navigation)
+
+Open **Gaussian splat** (or click **Open in full window** in the viewer toolbar) to explore the 3D scene:
+
+- **Eye level** (default when floor/trajectory heights exist): Places you at `1.6 m` eye height above the captured floor, ramps, or stairs (from the floor/walkability metadata in `splat_meta.json`) and keeps a sight guard active so you do not step through closed walls into unphotographed empty space. Drag to look around, use `W`/`A`/`S`/`D`, arrow keys, or the scroll wheel to walk (`Shift` = `3×` speed), or use the on-screen touch pad on mobile devices.
+- **Free**: Flies freely anywhere in 3D using the same movement controls plus `E`/`Q`, `R`/`F`, or `PageUp`/`PageDown` to climb or descend. Useful outdoors over roofs and large sites.
+- **Like point cloud**: Left-drag orbits around the clicked surface, right-drag pans, scroll wheel zooms, and double-click (or double-tap) flies to a point.
+- **Place** and **Back to start**: Choose from up to 8 automatically placed clear viewpoints (grouped by storey on multi-storey indoor models) or reset to your starting viewpoint.
+- **Quality switcher & mobile protection:** If multiple `.spz` qualities exist, switch between them in the viewer toolbar. Phones (small screens or ≤ `4 GB` reported device memory) start automatically with **Compact** and ask before downloading larger files over mobile data. If WebGL runs out of memory, the viewer drops back to a lighter load.
+
+### Recalculating and resuming
+
+- Existing **Compact**, **Fine**, and **By rooms or areas** files live side by side as long as they come from the same camera set, photos, and trainer.
+- Click **Compute again** to rebuild a selected quality (SAMcloud warns before replacing the existing `.spz`).
+- Finished intermediate steps are saved in `products/splat/work/steps.json`: if a run is cancelled or interrupted, starting it again skips already completed stages.
+- If you later re-run the dense cloud, replace photos, or switch the trainer, the UI flags the existing splat as **Outdated** until recomputed.
+
+### Sharing alone or with the project
+
+- **Share splat alone:** On the **Gaussian splat** page, click **Share (QR)** to publish a standalone read-only web link and QR code.
+- **Include in project share:** In **Share project** on **Overview**, tick the splat files you want to publish (**Compact** and **Fine** are pre-selected when present; file sizes in MB are shown next to each). Any file larger than the hosting upload limit is locked with an explanation while smaller files still publish.
+- Shared viewers display a clear notice that the splat is a visualisation rather than survey data, and include a non-commercial notice if trained with **PERF-GS**. Unlike exported photos, splat `.spz` blobs are not pixel-blurred. See [Sharing by link and QR code](sharing.md) for setup, limits, and visitor controls.
+
+### Large projects
+
+- **Fine** automatically coarsens start spacing in large scenes (`auto_spacing_m`) and when estimated memory exceeds available VRAM, so a single project rarely crashes on GPU memory alone.
+- **By rooms or areas** breaks oversized buildings or outdoor blocks into pieces bounded at `10 million` splats per piece (`16 million` total), keeping indoor rooms sharp without exceeding GPU limits.
+- Keep **Compact** enabled whenever mobile viewing or fast QR sharing matters.
+
+### Problems and solutions
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| Splat skipped during pipeline / **Compute splat** disabled | No NVIDIA GPU, < `3.0 GB` free VRAM reserve, < `8.0 GB` free RAM, or selected trainer not installed | Check free GPU memory and RAM, close other GPU tasks, or run `setup_gsplat.bat` and click **Check again** on **Gaussian splat** (see [Trainer](#trainer)) |
+| Areas look foggy, doubled, or blank | You walked behind photographed views or outside the camera coverage (`3 m` indoor / `30 m` outdoor margin) | Switch back to **Eye level** or pick a viewpoint from **Place** |
+| **Outdated** banner on **Gaussian splat** | Dense cloud, camera alignment, photos, or selected trainer changed after the splat was built | Click **Compute again** to refresh the `.spz` |
+| Viewer stops on phone or WebGL error | Large **Fine** or **Rooms** `.spz` exceeds browser/mobile WebGL memory | Switch quality in the viewer to **Compact** |
+| **Share** dialog locks a splat checkbox | Individual `.spz` file exceeds the remote storage per-file size limit | Untick **Fine** / **Rooms** and share **Compact** instead |
+
+---
+
+## Technical reference
+
+```bash
 python -m samcloud.splat.run --project <project folder> [--quality fine|compact|rooms]
-python -m samcloud.splat.run --project <project folder> --start-views   # only find the floor and the start views again, one to two minutes
 ```
 
-Eye level is 1.6 m above the floor under the capture positions. Indoors that floor is even: beds, tables and carpets do not
-lift it. In a building with stairs the way the camera was carried tells which floor belongs to a capture: always the one
-right below it; storeys and landings are even, stairs are followed. The classes floor and stairs show where it is, without a
-classification the whole cloud. When a finished project is classified or filtered again, the pipeline keeps a splat that
-still belongs to the cameras, the photos and the dense cloud (`--keep-current`) and only finds the floor and the start views
-again; `--start-views` does the same alone. The button in the app computes the splat again from the new cloud.
+To rebuild only the floor height and start viewpoints in `splat_meta.json` without training the splat again (takes 1 to 2 minutes):
 
-A failed or missing splat never stops the processing of the project. A stopped run goes on after its last finished
-step. Laser scan projects have no photos and are refused.
+```bash
+python -m samcloud.splat.run --project <project folder> --start-views
+```
+
+The eye level, walkability paths, and start views are stored in `splat_meta.json`.
 
 ## Trainer
 
-`settings.splat.trainer` chooses the training program; the splat section and the project form have the same choice.
-Both need an NVIDIA graphics card and an own Python environment, so the main environment of SAMcloud stays unchanged.
+SAMcloud supports two trainers:
 
-| | `gsplat` (default) | `perf_gs` |
+| Option | Trainer | Commercial use |
 |---|---|---|
-| what it is | SAMcloud's own training (`samcloud/splat/gsplat_trainer.py`) on the `rasterization` function of [gsplat](https://github.com/nerfstudio-project/gsplat) 1.5.3 | the program [PERF-GS](https://github.com/electronicarts/perf-gs), commit `57daed2` |
-| licence | Apache-2.0 | its NOTICE names parts under the Inria licence: research and evaluation only |
-| commercial use | allowed | not allowed (ask the rights holders) |
-| found in | `SAMCLOUD_GSPLAT`, `gsplat_directory` in `config/splat.yaml`, `tools/gsplat` | `SAMCLOUD_PERF_GS`, `trainer_directory`, `tools/perf-gs` |
+| **gsplat (default)** | [gsplat](https://github.com/nerfstudio-project/gsplat) (v1.5.3) | Allowed (Apache-2.0); `plyfile` (GPL-3.0-or-later) sits next to AGPL-3.0 in SAMcloud |
+| **PERF-GS (optional)** | [PERF-GS](https://github.com/perf-gs/perf-gs) (commit `57daed2`) | Not allowed (Inria research and evaluation only) |
 
-**Setting up gsplat (Windows):** install Python 3.10 (64-bit) next to your other Python, then run `setup_gsplat.bat` in the
-SAMcloud folder once. It makes `tools/gsplat/.venv` from `requirements-gsplat.txt` (about 3 GB to download)
-and draws a small test picture at the end. Python 3.10 is
-needed because the ready-made gsplat for Windows exists for it only. `setup.bat` offers the same step. On Linux make
-`tools/gsplat/.venv` yourself with the packages of `requirements-gsplat.txt`, gsplat 1.5.3 from PyPI instead of the
-Windows file; it then compiles its CUDA part on first use (not tested by us). Without a trainer everything else works,
-and finished splats can still be viewed and shared.
+Switch under **Settings, Splat trainer** (`splat_trainer` in `config/defaults.yml`). Both read the same cameras and metric scale (`units_per_metre`), produce the same `.spz` files, and share the rest of the pipeline.
 
-Every run starts with the same test picture, before the hours of the masks. The app does it once per state of the environment
-and remembers the result (`projects/.samcloud_splat_check.json`), but of the failures only a broken installation. Then run
-`setup_gsplat.bat` again and press "Check again" on the splat page.
+### gsplat setup (Windows, default)
 
-**PERF-GS** is set up as its own documentation says, with its environment in `.venv`. SAMcloud never changes that folder.
-It makes a copy next to it (`perf-gs-samcloud-…`) with a few added lines: masks, photos read from disk instead of kept in
-RAM, start from given points.
+Run `setup_gsplat.bat` in the repository root. It installs PyTorch 2.7.1 with CUDA 12.6, Ninja, Visual Studio Build Tools if missing, `gsplat==1.5.3`, and `spz`, clones `gsplat` into `tools/gsplat` (configured order: `SAMCLOUD_GSPLAT`, `gsplat_directory` in [`config/splat.yaml`](../config/splat.yaml), `tools/gsplat`), builds the CUDA kernels once, and writes `.samcloud_splat_check.json`. Without a local installation, the splat step is skipped cleanly.
 
-**Quality of the two** (one 360 project of a flat, quality `fine`; photos that were not trained on, without persons; higher is better):
+On Linux, install `gsplat==1.5.3` and `spz` into your environment (or point `SAMCLOUD_GSPLAT` / `gsplat_directory` to your checkout). Ensure `nvcc` and a C++ compiler are on `PATH` on the first run so JIT kernel compilation succeeds.
 
-| Drawn with | Photos | gsplat, 4.8 million splats | PERF-GS, 8.6 million splats |
-|---|---|---|---|
-| the browser viewer of SAMcloud | 20 | 24.06 dB, SSIM 0.886 | 24.42 dB, SSIM 0.891 |
-| the same, brightness of each photo matched | 20 | 27.26 dB | 27.21 dB |
-| the trainer's own evaluation, before the export for the browser | 319 | 24.11 dB | 25.15 dB |
+### PERF-GS setup (optional, non-commercial)
 
-PERF-GS is about 1 dB ahead in its own evaluation, and about 0.4 dB in the browser. Close edges show somewhat more artefacts with gsplat.
-gsplat is the default because of its licence, not because of better pictures.
+To enable **PERF-GS** in **Settings**, clone the upstream repository (`git clone --recursive https://github.com/perf-gs/perf-gs tools/perf-gs`, commit `57daed2`) and build `diff-gaussian-rasterization`, `simple-knn`, and `fused-ssim`. Path resolution order: `SAMCLOUD_PERF_GS`, `trainer_directory` in [`config/splat.yaml`](../config/splat.yaml), `tools/perf-gs`. SAMcloud launches an isolated copy in its own temporary workspace (`diff_gaussian_rasterization` hooks for `gsplat`-style loss and depth regularization, plus `gsplat` SH pruning at export) and leaves `tools/perf-gs` untouched. Because PERF-GS uses Inria's non-commercial evaluation terms, enable it only for research or non-commercial evaluation.
 
-Choosing another trainer marks the finished splat as outdated; it is still shown and can be shared, and nothing is computed
-until you ask for it. A project from before this choice keeps its PERF-GS splat, also when it is processed again.
+### Quality comparison on one 360° test project (`fine`)
+
+Evaluated on 20 held-out browser-rendered views (319 images at half resolution on the same camera split):
+
+| Check | gsplat (default) | PERF-GS |
+|---|---|---|
+| Browser rendering (20 views) | 24.06 dB / SSIM 0.886 (4.8M splats) | 24.42 dB / SSIM 0.891 (8.6M splats) |
+| Browser rendering, brightness matched | 27.26 dB | 27.21 dB |
+| Trainer evaluation (319 photos) | 24.11 dB | 25.15 dB |
 
 ## Commercial use
 
-A splat may be used commercially only when all three parts allow it. SAMcloud checks this for every splat, writes it to
-`licence` in `splat_meta.json`, and shows it where a splat is created, viewed and shared.
-
-| Part | allows it | does not |
-|---|---|---|
-| Trainer | gsplat | PERF-GS |
-| Camera alignment | `products/dense/features.json` (before the dense cloud: `products/sparse/features.json`) says `"commercial": true` | SiftGPU; also every project without that file, because older versions always used SiftGPU |
-| Depths | COLMAP stereo, MoGe-2 (MIT), Depth Anything V2 Small (Apache-2.0) | Depth Anything V2 Large (CC-BY-NC-4.0) |
-
-If the depth step of the project used Depth Anything V2 Large, or nobody knows which model, gsplat does not touch those points:
-the run computes its own with MoGe-2 (step `depth`). Without MoGe-2 it starts from the COLMAP stereo points (`fused.ply`) alone; `licence` and `notes` in
-`splat_meta.json` name what was used. Whoever opens a shared splat that is not for commercial use sees a line that says so.
-
-What we read about the other software of this chain (technical check of 2026-12-26, no legal advice):
-
-- Packages in the gsplat environment: gsplat Apache-2.0; NumPy, PyTorch, Jinja2, networkx, sympy, psutil and others BSD; rich,
-  jaxtyping and others MIT; OpenCV, ninja, packaging Apache-2.0 or BSD; typing_extensions PSF-2.0 (Python licence, commercial use allowed). Source: the
-  `METADATA` files of the installed packages. The binary of gsplat contains GLM (MIT or "Happy Bunny", a modified MIT licence; the user
-  may choose): `gsplat/cuda/csrc/third_party/glm/copying.txt` in the installed package. gsplat's wrappers for the Inria rasterizer need a
-  package that is not installed, and SAMcloud does not call them. gsplat's densification strategies are not used either.
-- PyTorch for Windows contains NVIDIA's CUDA and cuDNN libraries. The PyTorch package brings no text of their licences.
-  NVIDIA's [CUDA EULA](https://docs.nvidia.com/cuda/eula/index.html) and
-  [cuDNN licence](https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html) allow installing and using them,
-  for applications on NVIDIA graphics cards; we found no restriction on the results. Passing the libraries on is allowed only
-  inside an application with functions of its own and under matching terms. SAMcloud does not contain or pass on these
-  files: `pip` loads them from PyTorch to your computer. Whoever ships a ready-made package with them has to meet those terms.
-- PyTorch also contains Intel's OpenMP library (`libiomp5md.dll`); we did not check its terms. The same holds: not passed on by SAMcloud.
-- MoGe-2 ViT-L Normal: the weights are MIT by their model card (`license: mit` in `models/moge2/vitl-normal/README.md`, the card of
-  [Ruicheng/moge-2-vitl-normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal)); the `moge` package 3.0.0 is MIT
-  (`licenses/LICENSE` in the installed package). What the weights were trained on was not checked.
-- Persons and pets are masked with SAM 3 (SAM License: commercial use allowed, some purposes excluded, such as military).
-- Patents were not checked.
+SAMcloud ships under AGPL-3.0, and **gsplat** uses Apache-2.0 (`plyfile` is GPL-3.0-or-later). The default photo-to-splat chain allows commercial use. **PERF-GS** carries the Inria research-and-evaluation licence and must not be used commercially. See [Licences](licences.md) for the complete dependency matrix.
 
 ## What the step does
 
-1. Persons and pets (outdoors also the sky) are found in the photos. Persons and pets are not trained on.
-2. Start points come from the classified and filtered cloud, coloured from the photos. What the filters took away comes back
-   from the dense cloud, and from the depth points if the project has them, only where the photos prove it: the view
-   through a window, thin parts, but no mirror images and no persons. The splat starts from the dense cloud alone, and says so in the log and in `notes`, when there is no
-   classified cloud, when it belongs to an older alignment or cannot be read, or when it holds depth points of a model that
-   forbids commercial use. `settings.splat.start_cloud: dense` in the project file asks for that. Outdoors, sky-coloured fringe points are dropped,
-   blank walls without points are filled where photos from three places agree, and the far background gets a shell of
-   its own, so that sky does not become fog inside the scene.
-3. A short reference training finds the exposure of every photo; the photos are brought to one common exposure.
-4. `compact` is trained (for phones), then the chosen quality.
-5. Every 8th photo is kept back. The splat is compared with these photos (PSNR, SSIM); it is not trained again with them.
-
-The size follows the project: one start point per 12 mm of captured surface, coarser where even the nearest photo is
-far away, and 45 training steps per photo. If that does not fit the graphics card, the points get coarser and `rooms`
-is recommended: one training per room of the project's IFC, or per area of equal size, joined afterwards.
-
-With gsplat a card with 8 GB should do for smaller projects (calculated, not tested). At least 3 GB of graphics memory and 8 GB of RAM stay free; otherwise the training stops with a message.
+1. **Plan & estimate (`plan.py`):** Computes target point count, adaptive spacing, split rooms/areas (when `rooms` is selected), VRAM/RAM headroom, and estimated runtime.
+2. **Prepare inputs & exposure (`source.py`, `run.py`):** Resolves camera scale (`dense_model`), masks moving persons/mirrors, builds a coarse reference splat to balance uneven camera exposure across photos (`write_even_photos`), removes sky fringe points and fills outdoor background holes when needed, and samples start points from the finished cloud (falling back to the dense cloud and optional `MoGe-2` depths if configured).
+3. **Train (`gsplat_trainer.py` or `trainer.py`):** Always builds **Compact** (`web/compact.spz`) alongside **Fine** (`web/fine.spz`) or **By rooms or areas** (`web/rooms.spz`), using depth/opacity regularization and spherical-harmonics pruning before packing `.spz` files.
+4. **Viewpoints, eye level & cleanup (`views.py`, `meta.py`, `cleanup.py`):** Picks up to 8 unobstructed start views and floor/stair paths into `splat_meta.json`, evaluates held-out view metrics, and removes intermediate training files under `products/splat/work/` (keeping `labels`, `mirrors`, `steps.json`, plans, and logs, or everything if `keep_processing_cache` is active).
 
 ## Pictures from given cameras
 
-`samcloud.splat.render_views.render_views(project_dir, cameras, out_dir)` draws the finished splat with gsplat and returns the
-PNG files. A camera is `{"name": "a", "camera": [width, height, fx, fy, cx, cy], "pose": <3 x 4 camera-from-world>}` in the
-coordinates of the dense model. Without a current splat, or without gsplat, the list is empty and the log
-says why; an unusable camera raises `ValueError`. The same as a command, in the
-Python of the trainer:
-
-```
-tools/gsplat/.venv/Scripts/python.exe samcloud/splat/render_views.py --project <project folder> --cameras cameras.json --out <folder>
-```
+`samcloud.splat.render_views.render_views` renders PNG images from any list of pinhole cameras and 3×4 poses using `gsplat` on the finished splat. The automatic **AI review** uses this internally (`splat_view` and indoor object dossiers) to inspect unclear openings or occluded objects from angles no photo camera captured, passing every rendered image through the same privacy-mask pipeline before it reaches a model.
 
 ## Files
 
-`products/splat/web/*.spz` (what the viewer loads), `splat_meta.json` (views, size, timings, quality), `splat_status.json`
-(progress) and `work/` (photos, masks and trainings; several GB while it works).
-
-After a successful run the large files in `work/` are removed. The SAM result, the size estimate, the logs and the record
-of finished results stay (a few MB): the same quality again, or going back to one already made, needs no training. A
-quality that was not made yet repeats the preparation (points, reference training, exposure, `compact`). A failed or
-cancelled run removes nothing, so that it can go on. The storage option `keep_processing_cache` of the project keeps
-everything. Files that the splat step did not write itself, and links, are never touched.
-
-The mirror masks of the classification stay in `products/dense/sam_mirror` until the splat step has copied the ones it needs
-to `work/mirrors`; the pipeline removes them after the step, also when it failed.
-
-If the run stops during the splat or later (crash, restart of the computer), the finished cloud is not computed again: the
-overview shows **Continue processing**, which goes on with the splat, the exports and the DXF/IFC, and **Continue without splat**,
-which switches the splat off first. On the command line `--resume-classification` does the same (`products/finished_cloud.json`
-notes the state); `--reclassify` classifies again.
-
-The note holds paths relative to the project and is only used while the cloud is whole and fits the cameras. If settings or classes of the
-cloud changed since, the overview says that they only apply after a new classification and offers to continue with the present cloud.
-While a DXF/IFC, surroundings or splat job of the stopped run is still at work, the project stays locked and continuing has to wait.
-
-A splat belongs to one dense reconstruction; new classes or filters do not make it outdated. After a new one `load_splat_meta` and `load_splat_status` return
-`outdated: true`: its coordinates no longer fit the point cloud, so it can still be looked at but is not the current
-result. A replaced photo (for example a person made unrecognisable) is found by the next run, which then trains again
-with the new photo: it compares the content of all photos, never their times, and does not use the undistorted copies of
-the dense step, which may still show the old picture. Pages do not look for it, because that would check every photo
-each time. If the photos are not there (disk not connected), a new run stops with a message and the existing splat
-stays; only a project whose photos no run has seen is trained from the copies of the dense step, and again from the
-photos as soon as they are there. For a 360 project the photos are the cube faces: after changing a panorama, the cube
-faces must be made again first, otherwise the splat still shows the old picture. Only one run per project works at a
-time (`work/run.lock`, released by the operating system when a run ends or dies).
+| File | Purpose |
+|---|---|
+| `products/splat/web/fine.spz` | Compressed `.spz` for **Fine** quality |
+| `products/splat/web/compact.spz` | Compact `.spz` (mobile & fast fallback; always built alongside **Fine** / **Rooms**) |
+| `products/splat/web/rooms.spz` | Merged multi-room / multi-area `.spz` |
+| `products/splat/splat_meta.json` | Trained quality status, `.spz` file map, start views, floor/eye-level data, bounds, trainer used, commercial-use flag, and source fingerprint |
+| `products/splat/splat_status.json` | Live progress, state (`running`, `done`, `failed`, `cancelled`, `skipped`), and step messages for the app |
+| `products/splat/work/` | Working folder (`steps.json`, logs, plans, `labels`, `mirrors`, and temporary training intermediates cleaned on completion unless `keep_processing_cache` is set) |
