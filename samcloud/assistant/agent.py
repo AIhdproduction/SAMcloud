@@ -74,7 +74,8 @@ from samcloud.assistant.tools import (
     tool_defs,
     tool_specs,
 )
-from samcloud.assistant.tool_budget import ToolBudget
+from samcloud.assistant.request_batch import RESULT_TOOL
+from samcloud.assistant.tool_budget import ABSOLUTE_MAX_CALLS, ToolBudget, base_name
 
 LOGGER = logging.getLogger(__name__)
 
@@ -134,6 +135,9 @@ PARAMETER_DESCRIPTION_CHARS: tuple[int, ...] = (
 )  # parameter description length per level (0 = left out)
 QA_CORRECTION_CALLS = (
     8  # review: tool calls the QA correction round gets on top of the ones used
+)
+REQUEST_CALLS_PER_ITEM = (
+    12  # collected requests: extra looking calls per additional open request in the turn
 )
 LIMIT_GRACE_CALLS = (
     4  # review: tool calls refused after the limit before the turn stops
@@ -1325,10 +1329,25 @@ def _attempt(
         )
     if review:  # the tool loop keeps room: shorter tool descriptions instead of a cut goal block
         _fit_static(conv, tools, budget)
-    max_calls = max(0, int(getattr(settings, "max_tool_calls", 20) or 0))
+    base_calls = max(0, int(getattr(settings, "max_tool_calls", 20) or 0))
+    if requests is not None:
+        open_requests = sum(1 for item in requests.items.values() if getattr(item, "outcome", "open") == "open")
+        max_calls = min(
+            ABSOLUTE_MAX_CALLS,
+            base_calls + REQUEST_CALLS_PER_ITEM * max(0, (open_requests or len(requests.items)) - 1),
+        )
+    else:
+        max_calls = base_calls
     timeout = float(getattr(settings, "request_timeout_s", 120.0) or 120.0)
-    # the review splits the calls into pools: exploration can never use up the edit / photo calls (tool_budget)
-    tool_budget = _review_budget(settings, max_calls, domain, tier, extra) if review else None
+    turn_started = time.monotonic()
+    agent_timeout = float(getattr(settings, "agent_timeout_s", 0) or 0) or timeout * AGENT_TIMEOUT_FACTOR
+    # review, collected requests and vision chat with evidence tools split calls into explore + edit pools
+    has_evidence_tools = any(spec.name in _CHAT_EVIDENCE_TOOLS for spec in tools)
+    tool_budget = (
+        _turn_budget(settings, max_calls, domain, tier, extra, review=review, requests=requests)
+        if (review or requests is not None or has_evidence_tools)
+        else None
+    )
     if tool_budget is not None:
         result.tool_budget = tool_budget.to_dict()
     if getattr(provider, "agentic", False):
@@ -1350,6 +1369,7 @@ def _attempt(
             base=base,
             max_calls=max_calls,
             timeout=timeout,
+            turn_started=turn_started,
             images_allowed=images_allowed,
             review=review,
             extra=extra,
@@ -1369,7 +1389,13 @@ def _attempt(
     while True:
         if not images_allowed:
             _strip_images(conv.messages())
-        tokens = _fit(conv, tools, budget)
+        try:
+            tokens = _fit(conv, tools, budget)
+        except _ContextFull:
+            if requests is not None and qa_corrections > 0:
+                result.reply = redact(reply, secrets)
+                return result
+            raise
         conv.note_state(result)
         result.prompt_tokens = max(result.prompt_tokens, tokens)
         messages = conv.messages()
@@ -1445,9 +1471,12 @@ def _attempt(
 
         if answer.tool_calls:
             images: list[bytes] = []
-            limit_hit = False
+            limit_hint = ""
             for call in answer.tool_calls:
-                if tool_budget is not None:
+                is_result_tool = requests is not None and base_name(call.name) == RESULT_TOOL
+                if is_result_tool:
+                    pass  # request_result is never refused by the budget
+                elif tool_budget is not None:
                     if not tool_budget.take(call.name):
                         refused += 1
                         result.tool_budget = tool_budget.to_dict()
@@ -1456,15 +1485,16 @@ def _attempt(
                                 t("assistant.agent.too_many_tools", count=tool_budget.hard_cap),
                                 "too_many_tools",
                             )
-                        limit_hit = True
+                        limit_hint = _budget_hint(tool_budget, review=review, requests=requests)
                         conv.loop.append(
                             ChatMessage(
                                 "tool",
-                                json.dumps({"error": "tool budget of this turn", "hint": tool_budget.hint()}),
+                                json.dumps({"error": "tool budget of this turn", "hint": limit_hint}),
                                 tool_call_id=call.id,
                             )
                         )
                         continue
+                    calls_used += 1
                 elif calls_used >= max_calls:
                     if not review or calls_used >= max_calls + LIMIT_GRACE_CALLS:
                         raise _Stop(
@@ -1473,7 +1503,7 @@ def _attempt(
                         )
                     # the review keeps what it did: the call is refused and the model is asked for its final answer
                     calls_used += 1
-                    limit_hit = True
+                    limit_hint = LIMIT_HINT
                     conv.loop.append(
                         ChatMessage(
                             "tool",
@@ -1484,7 +1514,8 @@ def _attempt(
                         )
                     )
                     continue
-                calls_used += 1
+                else:
+                    calls_used += 1
                 started = getattr(provider, "tool_started", None)
                 if callable(started):
                     started(call)
@@ -1507,15 +1538,15 @@ def _attempt(
                 )
                 if images_allowed:
                     images.extend(outcome.images)
-                if tool_budget is not None:
+                if tool_budget is not None and review:
                     tool_budget.note_result(call.name, not outcome.error)
                     result.tool_budget = tool_budget.to_dict()
             if images and images_allowed:
                 conv.loop.append(
                     ChatMessage("user", prompts.images_note(language), images=images)
                 )
-            if limit_hit:
-                conv.loop.append(ChatMessage("user", LIMIT_HINT))
+            if limit_hint:
+                conv.loop.append(ChatMessage("user", limit_hint))
             continue
 
         reply = (answer.content or "").strip()
@@ -1526,9 +1557,17 @@ def _attempt(
                 progress.touch("checks_change")
             correction = requests.settle()
             if correction and qa_corrections < MAX_QA_CORRECTIONS:
-                qa_corrections += 1
-                conv.loop.append(ChatMessage("user", correction))
-                continue
+                followup_chars = _prompt_chars([*conv.messages(), ChatMessage("user", correction)], tools)
+                if _can_followup(
+                    followup_chars, budget, settings, ledger, price, result.provider, model, turn_started, agent_timeout
+                ):
+                    qa_corrections += 1
+                    refused = 0
+                    if tool_budget is not None:
+                        tool_budget.extend(QA_CORRECTION_CALLS, pools=("edit",))
+                        result.tool_budget = tool_budget.to_dict()
+                    conv.loop.append(ChatMessage("user", correction))
+                    continue
             result.reply = redact(reply, secrets)
             return result
         # an empty answer is a context problem (fresh retry), except in the review when edits are already made: they go
@@ -1588,15 +1627,71 @@ def _attempt(
     return _finish(result, ctx, qa, reply, secrets)
 
 
-def _review_budget(settings: Any, max_calls: int, domain: Any, tier: str, extra: dict[str, Any] | None) -> ToolBudget:
-    """The tool budget of a review turn: ``max_calls`` for exploration plus the edit / photo reserves of the settings
-    (:class:`samcloud.assistant.tool_budget.ToolBudget`)."""
+def _budget_hint(tool_budget: ToolBudget, *, review: bool, requests: Any) -> str:
+    """Refusal hint matching the turn kind (review keeps its own, request/chat turns get plain instructions)."""
+    if review:
+        return LIMIT_HINT
+    if requests is not None:
+        if tool_budget.can_call("edit"):
+            return "No more looking: make the edits now and report every request with request_result."
+        return "The edit budget of this turn is used up: report every request with request_result and give your final answer now."
+    if tool_budget.can_call("edit"):
+        return "No more looking: make the edits now or give your final answer."
+    return "The tool-call budget of this turn is used up: call no more tools and give your final answer now."
+
+
+def _can_followup(
+    chars: int,
+    budget: ContextBudget,
+    settings: Any,
+    ledger: CostLedger,
+    price: Any,
+    provider_name: str,
+    model: str,
+    started_at: float,
+    time_limit_s: float,
+) -> bool:
+    """True when time and cost limits allow asking the model once more in the same conversation."""
+    if time_limit_s > 0 and (time.monotonic() - started_at) >= time_limit_s:
+        return False
+    estimate = estimate_request_cost(chars, budget.max_output, price)
+    return not check_limits(settings, estimate, ledger, provider=provider_name, model=model)
+
+
+def _turn_budget(
+    settings: Any,
+    explore_calls: int,
+    domain: Any,
+    tier: str,
+    extra: dict[str, Any] | None,
+    *,
+    review: bool = False,
+    requests: Any = None,
+) -> ToolBudget:
+    """Tool budget of a turn: ``explore_calls`` for looking plus the edit reserve (review also gets photo/attempt pools)."""
     try:
         edit_names = [tool.name for tool in tool_defs(domain, tier) if getattr(tool, "is_edit", False)]
     except Exception as error:  # noqa: BLE001 - without the list every call counts as exploration
         LOGGER.info("assistant: edit tool names unavailable (%s)", type(error).__name__)
         edit_names = []
-    return ToolBudget.for_turn(settings, max_calls, edit_names=edit_names, script_names=list(extra or {}))
+    if requests is not None:
+        edit_names.extend(getattr(requests, "edit_names", ()))
+    if review:
+        return ToolBudget.for_turn(settings, explore_calls, edit_names=edit_names, script_names=list(extra or {}))
+    return ToolBudget.for_turn(
+        settings,
+        explore_calls,
+        edit_names=edit_names,
+        script_names=list(extra or {}),
+        photo_reserve=0,
+        attempt_reserve=0,
+    )
+
+
+def _review_budget(settings: Any, max_calls: int, domain: Any, tier: str, extra: dict[str, Any] | None) -> ToolBudget:
+    """The tool budget of a review turn: ``max_calls`` for exploration plus the edit / photo reserves of the settings
+    (:class:`samcloud.assistant.tool_budget.ToolBudget`)."""
+    return _turn_budget(settings, max_calls, domain, tier, extra, review=True)
 
 
 def _call_has_splats(ctx: Any, call: ToolCall, result: ToolResult) -> bool:
@@ -1773,6 +1868,7 @@ def _attempt_agentic(
     base: Any,
     max_calls: int,
     timeout: float,
+    turn_started: float | None = None,
     images_allowed: bool = False,
     review: bool = False,
     extra: dict[str, Any] | None = None,
@@ -1810,14 +1906,28 @@ def _attempt_agentic(
         "rejected": False,
     }
 
+    started_at = time.monotonic() if turn_started is None else turn_started
+    agent_timeout = (
+        float(getattr(settings, "agent_timeout_s", 0) or 0)
+        or timeout * AGENT_TIMEOUT_FACTOR
+    )
+
     def handler(call: ToolCall) -> tuple[Any, bool]:
-        if tool_budget is not None:
+        if requests is not None and base_name(call.name) == RESULT_TOOL:
+            pass  # request_result is never refused by the budget
+        elif tool_budget is not None:
             if not tool_budget.take(call.name):
                 result.tool_budget = tool_budget.to_dict()
                 return (
-                    json.dumps({"error": "tool budget of this turn", "hint": tool_budget.hint()}),
+                    json.dumps(
+                        {
+                            "error": "tool budget of this turn",
+                            "hint": _budget_hint(tool_budget, review=review, requests=requests),
+                        }
+                    ),
                     True,
                 )
+            state["calls"] += 1
         elif state["calls"] >= max_calls:
             return (
                 json.dumps(
@@ -1828,7 +1938,8 @@ def _attempt_agentic(
                 ),
                 True,
             )
-        state["calls"] += 1
+        else:
+            state["calls"] += 1
         outcome = _dispatch(ctx, call, extra, requests)
         result.tool_log.append(
             {
@@ -1838,7 +1949,7 @@ def _attempt_agentic(
                 "error_key": outcome.error_key,
             }
         )
-        if tool_budget is not None:
+        if tool_budget is not None and review:
             tool_budget.note_result(call.name, not outcome.error)
             result.tool_budget = tool_budget.to_dict()
         images = list(outcome.images) if images_allowed else []
@@ -1852,8 +1963,15 @@ def _attempt_agentic(
                 progress.touch("checks_change")
             correction = requests.settle()
             if correction and state["corrections"] < MAX_QA_CORRECTIONS:
-                state["corrections"] += 1
-                return correction
+                followup_chars = int(result.prompt_tokens * budget.chars_per_token) + len(correction)
+                if _can_followup(
+                    followup_chars, budget, settings, ledger, price, result.provider, result.model, started_at, agent_timeout
+                ):
+                    state["corrections"] += 1
+                    if tool_budget is not None:
+                        tool_budget.extend(QA_CORRECTION_CALLS, pools=("edit",))
+                        result.tool_budget = tool_budget.to_dict()
+                    return correction
             return None
         if not ctx.proposal.summary():
             state["qa"] = None
@@ -1876,11 +1994,6 @@ def _attempt_agentic(
             return prompts.qa_feedback(qa.new_findings, language)
         state["rejected"] = True
         return None
-
-    agent_timeout = (
-        float(getattr(settings, "agent_timeout_s", 0) or 0)
-        or timeout * AGENT_TIMEOUT_FACTOR
-    )
     prefix = tool_prefix(provider)
     if prefix:
         conv.system.content = f"{conv.system.content}\n\n" + _PREFIX_NOTE.format(
@@ -1916,7 +2029,11 @@ def _attempt_agentic(
                 model=result.model,
                 max_tokens=budget.max_output,
                 timeout=agent_timeout,
-                max_turns=(tool_budget.hard_cap if tool_budget is not None else max_calls) + AGENT_EXTRA_TURNS,
+                max_turns=(
+                    (tool_budget.hard_cap if tool_budget is not None else max_calls)
+                    + AGENT_EXTRA_TURNS
+                    + (len(requests.items) if requests is not None else 0)
+                ),
                 followup=followup,
                 **effort_kwargs,
                 **resume_kwargs,

@@ -449,6 +449,7 @@ class RequestBatch:
         made: dict[str, tuple[int, str | None]] = {}  # id in the turn -> (request, id in the separated proposals)
         touched: dict[str, int] = {}  # element -> the last kept request that changed it
         feedback: list[str] = []
+        unreported: list[int] = []
         for number in order:
             item, ops = self.items[number], groups.get(number) or []
             if only_reported and item.report is None:
@@ -466,13 +467,26 @@ class RequestBatch:
             if findings is None:
                 running = item.proposal.plan
                 touched.update({element: number for element in item.proposal.changed_ids()})
+                if not item.reported:
+                    unreported.append(number)
             else:
                 feedback.append(f"Request {number}: {findings}")
-        if not feedback or only_reported:
+        if only_reported or (not feedback and not unreported):
             return None
+        if not feedback:
+            nums = ", ".join(str(number) for number in unreported)
+            return (
+                f"Report request(s) {nums} with {RESULT_TOOL} (status=\"done\" if finished, or not_done/question), "
+                "then end your answer."
+            )
+        extra = (
+            f"\nAlso report request(s) {', '.join(str(number) for number in unreported)} with {RESULT_TOOL}."
+            if unreported
+            else ""
+        )
         return ("These requests are not finished:\n" + "\n".join(feedback) + "\nThe other requests are kept, do not repeat "
                 f"them. Correct each listed request (edit tools with its {REQUEST_PARAM} number) or report it with "
-                f"{RESULT_TOOL} as not_done or question, then end your answer.")
+                f"{RESULT_TOOL} as not_done or question, then end your answer.{extra}")
 
     @staticmethod
     def _without_change(item: BatchItem) -> None:

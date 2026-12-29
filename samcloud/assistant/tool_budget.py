@@ -91,18 +91,22 @@ class ToolBudget:
     # ------------------------------------------------------------------------------------------------ factory
     @classmethod
     def for_turn(cls, settings: Any, explore: int, *, edit_names: Iterable[str] = (),
-                 script_names: Iterable[str] = ()) -> "ToolBudget":
-        """The budget of one review turn from the settings (code defaults when a key is missing)."""
+                 script_names: Iterable[str] = (), photo_reserve: int | None = None,
+                 attempt_reserve: int | None = None) -> "ToolBudget":
+        """The budget of one turn from the settings (code defaults when a key is missing)."""
         return cls(
             explore,
             _int(getattr(settings, "review_edit_reserve_calls", EDIT_RESERVE_CALLS), EDIT_RESERVE_CALLS),
-            _int(getattr(settings, "review_photo_reserve_calls", PHOTO_RESERVE_CALLS), PHOTO_RESERVE_CALLS),
+            _int(getattr(settings, "review_photo_reserve_calls", PHOTO_RESERVE_CALLS), PHOTO_RESERVE_CALLS)
+            if photo_reserve is None else _int(photo_reserve, 0),
             hard_cap=_int(getattr(settings, "review_tool_hard_cap", 0), 0),
             bonus=_int(getattr(settings, "review_budget_bonus", 0), 0),
             edit_names=edit_names,
             script_names=script_names,
-            attempt_reserve=_int(getattr(settings, "review_attempts_total", ATTEMPT_RESERVE_CALLS),
-                                 ATTEMPT_RESERVE_CALLS) if bool(getattr(settings, "review_attempts", True)) else 0,
+            attempt_reserve=(
+                _int(getattr(settings, "review_attempts_total", ATTEMPT_RESERVE_CALLS), ATTEMPT_RESERVE_CALLS)
+                if bool(getattr(settings, "review_attempts", True)) else 0
+            ) if attempt_reserve is None else _int(attempt_reserve, 0),
         )
 
     # --------------------------------------------------------------------------------------------- bookkeeping

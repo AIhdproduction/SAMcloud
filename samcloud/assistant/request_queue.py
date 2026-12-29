@@ -664,17 +664,18 @@ class RequestQueue:
 
     @staticmethod
     def _tool_calls(settings: Any, count: int) -> int:
-        from samcloud.assistant.review import MAX_TOOL_CALLS, TOOL_CALLS_PER_OBJECT
+        from samcloud.assistant.tool_budget import ABSOLUTE_MAX_CALLS
 
         single = max(1, int(getattr(settings, "max_tool_calls", 20) or 20))
-        return max(single, min(MAX_TOOL_CALLS, single + TOOL_CALLS_PER_OBJECT * (count - 1)))
+        return max(single, min(ABSOLUTE_MAX_CALLS, single + agent_module.REQUEST_CALLS_PER_ITEM * max(0, count - 1)))
 
     def _most_requests(self, settings: Any) -> int:
         """The largest packet whose requests all get their share of tool calls."""
-        from samcloud.assistant.review import MAX_TOOL_CALLS, TOOL_CALLS_PER_OBJECT
+        from samcloud.assistant.tool_budget import ABSOLUTE_MAX_CALLS
 
         single = max(1, int(getattr(settings, "max_tool_calls", 20) or 20))
-        return max(1, 1 + (MAX_TOOL_CALLS - single) // TOOL_CALLS_PER_OBJECT, single // (2 * TOOL_CALLS_PER_OBJECT))
+        step = agent_module.REQUEST_CALLS_PER_ITEM
+        return max(1, 1 + (ABSOLUTE_MAX_CALLS - single) // step, single // (2 * step))
 
     def packet_count(self) -> tuple[int, int]:
         """(chosen requests, packets they need) before sending; asks the provider for the model's context window."""
@@ -809,10 +810,10 @@ class RequestQueue:
 
         batch = RequestBatch(chosen, on_report=on_report if state is not None else None)
         settings = copy.copy(turn.settings)
-        settings.max_tool_calls = self._tool_calls(settings, len(chosen))
         if getattr(turn.provider, "agentic", False):  # one session works through the whole packet
+            total_calls = self._tool_calls(settings, len(chosen))
             settings.agent_timeout_s = float(settings.request_timeout_s or 120.0) * agent_module.AGENT_TIMEOUT_FACTOR * (
-                settings.max_tool_calls / max(1, int(turn.settings.max_tool_calls or 20)))
+                total_calls / max(1, int(turn.settings.max_tool_calls or 20)))
         result = run_turn(
             project=self.service.project, level_id=self.service.level_id,
             prompt="\n\n".join(self._request_text(item) for item in chosen),
@@ -891,7 +892,7 @@ class RequestQueue:
                 message = outcome.message
                 if outcome.outcome == "proposed" and not outcome.reported:
                     message = t("assistant.queue.not_confirmed")
-                elif outcome.outcome == "proposed" and outcome.findings:
+                if outcome.outcome == "proposed" and outcome.findings:
                     note = findings_message(outcome.findings)
                     message = f"{message}\n{note}".strip() if message else note
                 manual = bool(outcome.refused and outcome.outcome == "question")
