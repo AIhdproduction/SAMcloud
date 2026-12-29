@@ -639,6 +639,12 @@
     "builds_on": "Builds on request {number}. Accept that one first.",
     "builds_on_gone": "Builds on request {number}, whose change is gone. Please send this request again.",
     "qa_failed": "The quality check found problems:\n{findings}",
+    "check_remaining": "Please check: {details}.",
+    "check_wall_overlap": "wall {wall} overlaps {other}",
+    "check_wall_gap": "gap of {gap_m} m between wall {wall} and {other}",
+    "check_room_gap": "room {room} no longer touches wall {wall}",
+    "check_room_gap_area": "a gap of {area_m2} m² remains next to room {room}",
+    "check_opening_outside": "opening {opening} reaches beyond wall {wall}",
     "status": {
       "draft": "Draft",
       "sending": "Being sent",

@@ -22,6 +22,7 @@ in a fresh context (no chat history, short element list, no tool history); ``Tur
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -632,6 +633,62 @@ def _fit_static(
     return conv.tool_level
 
 
+_CHAT_PHOTO_TOOLS = frozenset({
+    "element_photos", "photos_at", "splat_view", "best_photos",
+    "photo_overlay", "mismatch_hotspots", "compare_to_photos",
+    "scene_overview", "facade_elevation",
+})
+_CHAT_EVIDENCE_TOOLS = frozenset({
+    "element_photos", "photos_at", "splat_view", "wall_continuation", "wall_behind",
+})
+
+
+def _extra_from_tool_def(tool_def: Any) -> Any:
+    """Wrap an existing read-only ``ToolDef`` as an ``ExtraTool`` without duplicating its handler."""
+    from samcloud.assistant.review_learning import ExtraTool
+
+    spec = ToolSpec(tool_def.name, tool_def.description, copy.deepcopy(tool_def.parameters))
+
+    def handler(ctx: Any, call: Any) -> Any:
+        args = dict(call.arguments) if isinstance(call.arguments, dict) else {}
+        return tool_def.handler(ctx, call, args)
+
+    return ExtraTool(spec, handler)
+
+
+def _chat_evidence_tools(domain: Any, project: Path | None) -> list[Any]:
+    """Read-only evidence tools reused from the automatic review for vision chat / request turns."""
+    kind = str(getattr(domain, "kind", "") or "indoor")
+    tools: list[Any] = []
+    if kind == "outdoor":
+        try:
+            from samcloud.assistant.review_tools_outdoor import outdoor_review_read_tools
+
+            for tool_def in outdoor_review_read_tools():
+                if tool_def.name == "element_photos":
+                    tools.append(_extra_from_tool_def(tool_def))
+        except Exception as error:  # noqa: BLE001 - optional evidence tools
+            LOGGER.info("assistant: outdoor evidence tools unavailable (%s)", type(error).__name__)
+    else:
+        try:
+            from samcloud.assistant.review_tools import review_read_tools
+
+            for tool_def in review_read_tools():
+                if tool_def.name in ("element_photos", "photos_at", "wall_continuation", "wall_behind"):
+                    tools.append(_extra_from_tool_def(tool_def))
+        except Exception as error:  # noqa: BLE001 - optional evidence tools
+            LOGGER.info("assistant: indoor evidence tools unavailable (%s)", type(error).__name__)
+    if project is not None:
+        try:
+            from samcloud.assistant import splat_view
+
+            if not splat_view.unavailable(project):
+                tools.append(splat_view.tool())
+        except Exception as error:  # noqa: BLE001 - optional splat_view
+            LOGGER.info("assistant: splat_view unavailable (%s)", type(error).__name__)
+    return tools
+
+
 def turn_tools(
     domain: Any,
     tier: str,
@@ -640,16 +697,27 @@ def turn_tools(
     review: bool,
     window: int,
     extra_tools: list[Any] | None = None,
+    project: Path | str | None = None,
 ) -> tuple[list[ToolSpec], dict[str, Any]]:
     """(tool specs, {name: extra tool}) of a turn: the domain tools (a review with a small window gets the lean set,
-    :data:`LEAN_REVIEW_WINDOW`) plus the run's own tools that do not clash with them."""
+    :data:`LEAN_REVIEW_WINDOW`), evidence tools for vision chat/request turns when the window allows, plus the run's
+    own tools that do not clash with them."""
+    small_window = int(window) < LEAN_REVIEW_WINDOW
     tools = tool_specs(
         domain,
         tier,
         images_allowed=images_allowed,
         review=review,
-        lean=review and int(window) < LEAN_REVIEW_WINDOW,
+        lean=review and small_window,
     )
+    if not review:
+        if not images_allowed:
+            tools = [spec for spec in tools if spec.name not in _CHAT_PHOTO_TOOLS]
+        if small_window:
+            tools = [spec for spec in tools if spec.name not in _CHAT_EVIDENCE_TOOLS]
+        elif images_allowed:
+            resolved_project = Path(project) if project is not None else getattr(domain, "project", None)
+            extra_tools = [*(extra_tools or []), *_chat_evidence_tools(domain, resolved_project)]
     known = {spec.name for spec in tools}
     extra = {
         tool.spec.name: tool
@@ -1027,10 +1095,12 @@ def _run(
         info = ModelInfo(id=model)
     if info.supports_tools is False:
         raise _Stop(t("assistant.agent.no_tools", model=model), "no_tools")
-    from samcloud.assistant.settings import images_allowed as _images_allowed
+    from samcloud.assistant.settings import images_allowed as _images_allowed, photos_wanted
 
     # text_only auto (default) / false: a model that sees images gets them; explicit text_only true: never
-    images_allowed = _images_allowed(settings, info.supports_images)
+    images_allowed = _images_allowed(settings, info.supports_images) and (
+        review or photos_wanted(settings, "chat_photos")
+    )
     price = price_for(info, settings)
     if not review and result.provider == "anthropic" and price is None:
         LOGGER.warning("Price unknown for %s. The cost limit does not apply.", model)
@@ -1206,6 +1276,7 @@ def _attempt(
         review=review,
         window=budget.window,
         extra_tools=extra_tools,
+        project=project,
     )
     if requests is not None:
         tools = [*tools, *requests.own_type_tools(domain, tier)]
@@ -1587,13 +1658,13 @@ def _dispatch(ctx: Any, call: ToolCall, extra: dict[str, Any] | None, requests: 
 
 
 def _dispatch_call(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> ToolResult:
-    if getattr(ctx, "require_reason", False) and ctx.images_allowed:
+    if ctx.images_allowed:
         from samcloud.assistant.review_profiles import images_left
 
         allowed, _ = images_left(ctx)
         used = ctx.stats.get("images", 0)
         result = _run_tool(ctx, call, extra)
-        if result.images and _call_has_splats(ctx, call, result):
+        if result.images:
             before = len(result.images)
             result.images = result.images[:allowed]
             ctx.stats["images"] = used + len(result.images)
@@ -1642,6 +1713,8 @@ def _run_tool(ctx: Any, call: ToolCall, extra: dict[str, Any] | None) -> ToolRes
         recovery_hint(result, tool.spec)
         ctx.stats["errors"] = ctx.stats.get("errors", 0) + 1
         ctx.last_error_key = result.error_key
+    if result.images and not ctx.images_allowed:
+        result.images = []
     return result
 
 

@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from samcloud.app.i18n import current_language, t, translate_or
-from samcloud.assistant import user_photos
+from samcloud.assistant import prompts, user_photos
 from samcloud.assistant.agent import TurnResult, run_turn
 from samcloud.assistant.chat_store import ChatStore
 from samcloud.assistant.domains.base import (
@@ -662,6 +662,7 @@ class AssistantService:
                 history_messages=previous,
                 domain=domain,
                 tier=tier,
+                system_extra=prompts.working_order(current_language()),
                 session=session,
                 progress=progress,
                 **extra,

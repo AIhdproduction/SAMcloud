@@ -573,16 +573,19 @@ def _thickness_scale(before_walls: dict[str, PlanWall], wall: PlanWall) -> float
     return max(1.0, float(wall.thickness_m) / float(old.thickness_m))
 
 
-def _check_remaining_overlaps(
-    ctx: _Context,
+def _find_wall_overlaps(
     before: BuildingPlan,
+    after: BuildingPlan,
     edited_ids: set[str],
-) -> None:
-    """Refuse any newly created wall overlap beyond an ordinary corner / T junction (skipped on replay)."""
-    plan, upm = ctx.plan, ctx.upm
+    *,
+    apply_thickness_margin: bool = True,
+) -> list[dict[str, Any]]:
+    """Return newly created wall overlaps beyond an ordinary corner / T junction."""
+    upm = after.units_per_metre or 1.0
     before_walls = {w.id: w for w in before.walls}
-    geoms = {w.id: _wall_geom_m(w, upm) for w in plan.walls}
-    walls = list(plan.walls)
+    geoms = {w.id: _wall_geom_m(w, upm) for w in after.walls}
+    walls = list(after.walls)
+    overlaps: list[dict[str, Any]] = []
 
     for index, wall_a in enumerate(walls):
         geom_a = geoms.get(wall_a.id)
@@ -599,14 +602,14 @@ def _check_remaining_overlaps(
             if area <= MIN_OVERLAP_M2:
                 continue
             area_before = _before_overlap_area(before_walls, wall_a.id, wall_b.id, upm)
-            scale = _thickness_scale(before_walls, wall_a) * _thickness_scale(before_walls, wall_b)
+            scale = (_thickness_scale(before_walls, wall_a) * _thickness_scale(before_walls, wall_b)
+                     if apply_thickness_margin else 1.0)
             margin = THICKNESS_OVERLAP_MARGIN if scale > 1.0 + 1e-9 else 1.0
             if area <= area_before * scale * margin + OVERLAP_GROWTH_TOL_M2:
                 continue
             if _is_ordinary_junction(geom_a, wall_a, geom_b, wall_b, inter):
                 continue
 
-            # Present the edited wall first in the error message.
             first, g_first, second, g_second = (
                 (wall_a, geom_a, wall_b, geom_b) if wall_a.id in edited_ids else (wall_b, geom_b, wall_a, geom_a)
             )
@@ -614,35 +617,61 @@ def _check_remaining_overlaps(
             span = _station_span(inter, g_first[0], g_first[2])
             overlap_len = (span[1] - span[0]) if span is not None else 0.0
             share = 100.0 * area / max(min(g_first[4].area, g_second[4].area), 1e-9)
-            if angle <= ABSORB_MAX_ANGLE_DEG:
-                suggestion = (
-                    "Use delete_wall to remove the duplicate, merge_walls to combine collinear walls, "
-                    "extend_wall with negative start_m/end_m to shorten it, or move_wall with another distance."
-                )
-            else:
-                suggestion = (
-                    "Use extend_wall with negative start_m/end_m to shorten it to the junction, "
-                    "delete_wall, merge_walls, or move_wall with another distance."
-                )
-            message = (
-                f"Wall {first.id} would overlap wall {second.id} by {area:.2f} m2 ({share:.0f} %, "
-                f"{overlap_len:.2f} m along wall, angle {angle:.1f} deg). {suggestion}"
+            overlaps.append({
+                "id": first.id,
+                "other": second.id,
+                "area": area,
+                "area_m2": round(area, 3),
+                "share_pct": int(round(share)),
+                "angle_deg": round(angle, 1),
+                "overlap_len": overlap_len,
+            })
+    return overlaps
+
+
+def wall_overlap_findings(before: BuildingPlan, after: BuildingPlan, wall_ids: set[str]) -> list[dict[str, Any]]:
+    """New wall overlaps involving ``wall_ids`` beyond ordinary junctions (for post-request control)."""
+    if not wall_ids:
+        return []
+    return _find_wall_overlaps(before, after, wall_ids, apply_thickness_margin=True)
+
+
+def _check_remaining_overlaps(
+    ctx: _Context,
+    before: BuildingPlan,
+    edited_ids: set[str],
+) -> None:
+    """Refuse any newly created wall overlap beyond an ordinary corner / T junction (skipped on replay)."""
+    for item in _find_wall_overlaps(before, ctx.plan, edited_ids, apply_thickness_margin=True):
+        if item["angle_deg"] <= ABSORB_MAX_ANGLE_DEG:
+            suggestion = (
+                "Use delete_wall to remove the duplicate, merge_walls to combine collinear walls, "
+                "extend_wall with negative start_m/end_m to shorten it, or move_wall with another distance."
             )
-            if ctx.replay:
-                ctx.notes.append(f"warning: {message}")
-                continue
-            raise EditError(
-                message,
-                key="assistant.edit.wall_overlap",
-                params={
-                    "id": first.id,
-                    "other": second.id,
-                    "area_m2": round(area, 3),
-                    "share_pct": int(round(share)),
-                    "angle_deg": round(angle, 1),
-                    "suggestion": suggestion,
-                },
+        else:
+            suggestion = (
+                "Use extend_wall with negative start_m/end_m to shorten it to the junction, "
+                "delete_wall, merge_walls, or move_wall with another distance."
             )
+        message = (
+            f"Wall {item['id']} would overlap wall {item['other']} by {item['area']:.2f} m2 ({item['share_pct']} %, "
+            f"{item['overlap_len']:.2f} m along wall, angle {item['angle_deg']:.1f} deg). {suggestion}"
+        )
+        if ctx.replay:
+            ctx.notes.append(f"warning: {message}")
+            continue
+        raise EditError(
+            message,
+            key="assistant.edit.wall_overlap",
+            params={
+                "id": item["id"],
+                "other": item["other"],
+                "area_m2": item["area_m2"],
+                "share_pct": item["share_pct"],
+                "angle_deg": item["angle_deg"],
+                "suggestion": suggestion,
+            },
+        )
 
 
 def _report_wall_collisions(ctx: _Context, before: BuildingPlan, edited_ids: set[str]) -> None:
@@ -724,4 +753,5 @@ __all__ = [
     "ABSORB_MIN_COVER",
     "MIN_JUNCTION_ANGLE_DEG",
     "check_wall_edit",
+    "wall_overlap_findings",
 ]

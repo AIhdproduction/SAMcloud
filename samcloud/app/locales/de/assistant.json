@@ -639,6 +639,12 @@
     "builds_on": "Baut auf Auftrag {number} auf. Bitte zuerst diesen übernehmen.",
     "builds_on_gone": "Baut auf Auftrag {number} auf, dessen Änderung weg ist. Bitte diesen Auftrag nochmals senden.",
     "qa_failed": "Die Qualitätsprüfung hat Probleme gefunden:\n{findings}",
+    "check_remaining": "Bitte prüfen: {details}.",
+    "check_wall_overlap": "Wand {wall} überlappt {other}",
+    "check_wall_gap": "Lücke von {gap_m} m zwischen Wand {wall} und {other}",
+    "check_room_gap": "Raum {room} berührt Wand {wall} nicht mehr",
+    "check_room_gap_area": "eine Lücke von {area_m2} m² bleibt neben Raum {room}",
+    "check_opening_outside": "Öffnung {opening} ragt über Wand {wall} hinaus",
     "status": {
       "draft": "Entwurf",
       "sending": "Wird gesendet",
