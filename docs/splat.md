@@ -71,9 +71,23 @@ You can also switch **Splat trainer** between **gsplat (default, commercial use 
 
 - **In the full pipeline:** SAMcloud runs the splat automatically right after **Improve & filter** and before **DXF/IFC export**, so the AI review can use it. If no supported GPU or trainer is installed, SAMcloud skips the splat with a note and continues the rest of the pipeline.
 - **Manually:** Open **Gaussian splat**, pick **Quality**, read the estimate line (**About X splats, Y MB, takes around Z** — calibrated against an RTX 4090), and click **Compute splat**.
-- **Reference timings in the repository:**
-  - Computing only start viewpoints (`--start-views`) takes about **1 to 2 minutes**.
-  - Fine training runs 45 steps per photo per piece (bounded between `8,000` and `35,000` steps), followed by spherical-harmonics pruning and `.spz` packing. Exact wall-clock times depend on GPU speed, photo count, and quality choice, so use the live UI estimate before starting.
+- **Start views only:** Rebuilding only the floor and start viewpoints (`--start-views`) takes about **1 to 2 minutes**.
+- **Steps per training:** Fine training runs 45 steps per training photo (bounded between `30,000` and `200,000` steps), followed by spherical-harmonics pruning and `.spz` packing.
+
+Measured runs on an RTX 4090 (24 GB):
+
+| Project | Photos | Trainer, quality | Splats fine / compact | Find people, pets, sky | Train fine | Train compact | Everything else | Total |
+|---|---|---|---|---|---|---|---|---|
+| Playground (360, 1232 px faces) | 1,230 | PERF-GS, fine | 6.1 M / 2.2 M | 6 min | 11 min | 2 min | 9 min | 28 min |
+| Apartment (360, 1920 px faces) | 4,560 | gsplat, fine | 1.7 M / 0.7 M | 2 h 3 min | 37 min | 8 min | 16 min | 3 h 4 min |
+| Home (360, 1232 px faces) | 2,550 | PERF-GS, fine | 8.6 M / - | 16 min | 26 min | not timed | 4 min, start points not timed | 46 min |
+
+What decides the time:
+
+- **Find people, pets, sky:** Runs once per photo and grows with the picture size (1232 px faces are read in one piece: about 0.3 s per photo; 1920 px faces in nine tiles: about 1.6 s), so on projects with many large photos it takes longer than the training.
+- **Training:** Grows with the number of photos (steps) and splats. **By rooms or areas** trains every piece and then all together, so plan more; it has not been timed.
+- **Rule of thumb:** On the same card, expect roughly 1 to 3 s per photo in total. Slower cards take longer; the estimate line in the app is the number for your own project.
+- **Second run of the same project:** After a run finishes, `cleanup.py` removes temporary training files unless `keep_processing_cache` is active, but keeps `products/splat/work/labels/` (as well as `mirrors/`, `steps.json`, `plan_*.json`, `survey*.json`, and `logs/`). A second run (for example for another quality) therefore reuses the finished search for people, pets, and sky as long as `products/splat/work/` was kept and the photos and indoor/outdoor setting did not change.
 
 ### Looking at it (viewer and navigation)
 
