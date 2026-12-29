@@ -17,7 +17,7 @@ import json
 import logging
 import math
 import os
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -380,12 +380,21 @@ class BuildingPlan:
         """The walls were read from a laser scan face by face."""
         return any(wall.evidence in ("two-sided", "one-sided") for wall in self.walls)
 
-    def to_dict(self) -> dict[str, Any]:
+    def with_final_furniture(self) -> "BuildingPlan":
+        """Read-only view of the furniture as exported with the current walls."""
         furniture = self.furniture
         if any((item.fit or {}).get("table_cells") for item in furniture):
             from samcloud.ortho.vector.office_furniture import resolve_table_overlaps
 
             furniture = resolve_table_overlaps(furniture, self.floor_z, self.units_per_metre)
+        if any((item.fit or {}).get("pending_front") for item in furniture):
+            records = [item.to_dict() for item in furniture]
+            _kitchen_at_final_walls(records, self.walls, self.units_per_metre)
+            furniture = [PlanFurniture.from_dict(record) for record in records]
+        return self if furniture is self.furniture else replace(self, furniture=furniture)
+
+    def to_dict(self) -> dict[str, Any]:
+        furniture = self.with_final_furniture().furniture
         data = {
             "schema_version": self.schema_version,
             "project_name": self.project_name,
@@ -406,7 +415,6 @@ class BuildingPlan:
             "stairs": self.stairs,
             "ceiling_objects": self.ceiling_objects,
         }
-        _kitchen_at_final_walls(data["furniture"], self.walls, self.units_per_metre)
         if self.terraces:
             data["terraces"] = self.terraces
         if self.plane_shell is not None:

@@ -514,7 +514,8 @@ def test_final_kitchen_return_respects_tall_unit_and_joins_neighbour() -> None:
     saved = moved.to_dict()
     assert saved == moved.to_dict()
     assert saved["furniture"][1]["footprint"] == moved.furniture[1].footprint
-    assert Polygon(saved["furniture"][1]["footprint"]).bounds == pytest.approx((1.4, .58, 1.97, 3.03))
+    # The edit moves the joined outline that was visible in the exported plan.
+    assert Polygon(saved["furniture"][1]["footprint"]).bounds == pytest.approx((1.4, .63, 2, 3.03))
 
 
 @pytest.mark.parametrize("gap", [False, True])

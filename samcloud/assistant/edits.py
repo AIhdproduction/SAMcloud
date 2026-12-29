@@ -28,7 +28,7 @@ import logging
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 import numpy as np
@@ -320,12 +320,16 @@ SAME_END_M = 0.10  # the end of a wall an edit moves has not moved itself
 LOOSE_OPS = frozenset({"rename_room", "rename_rooms_bulk", "rename_element", "set_room_heights", "set_wall_height", "set_furniture_class"})
 
 
-def signature_of(plan: BuildingPlan, element_id: str) -> dict[str, Any] | None:
+def signature_of(plan: BuildingPlan, element_id: str, *, raw: bool = False) -> dict[str, Any] | None:
     """Kind + geometry of an element (plan metres), used to find it again after a pipeline recompute renumbered the ids."""
     found = find_element(plan, element_id)
     if found is None:
         return None
     kind, element = found
+    if kind == "furniture" and not raw:
+        aligned = plan.with_final_furniture()
+        if aligned is not plan:
+            return signature_of(aligned, element_id, raw=True) or signature_of(plan, element_id, raw=True)
     upm = plan.units_per_metre or 1.0
     if kind == "wall":
         p0, p1 = np.asarray(element.centreline[0], float) / upm, np.asarray(element.centreline[-1], float) / upm
@@ -367,7 +371,8 @@ def _shared_floor(sig: dict[str, Any], current: dict[str, Any]) -> float | None:
 def same_geometry(plan: BuildingPlan, element_id: str, sig: dict[str, Any]) -> bool:
     """The element found for ``sig`` still has its place and size: an edit may change its geometry or delete it."""
     found = find_element(plan, element_id)
-    if found is None or found[0] != sig.get("kind") or _signature_score(plan, found[0], found[1], sig) is None:
+    aligned = plan.with_final_furniture() if sig.get("kind") == "furniture" else plan
+    if found is None or found[0] != sig.get("kind") or _signature_score(plan, found[0], found[1], sig, aligned=aligned) is None:
         return False
     shared = _shared_floor(sig, signature_of(plan, element_id) or {}) if found[0] == "room" else None
     return shared is None or shared >= SIGNATURE_ROOM_SAME
@@ -390,9 +395,13 @@ def still_fits(plan: BuildingPlan, element_id: str, sig: dict[str, Any], op: dic
                 and abs(float(sig["thickness_m"]) - float(now["thickness_m"])) <= 0.05)
 
 
-def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str, Any], size_tolerance: float = SIGNATURE_SIZE_TOLERANCE) -> float | None:
-    """Distance score (lower is better) when ``element`` matches ``sig`` within the tolerances, else None."""
-    current = signature_of(plan, _element_id(element))
+def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str, Any],
+                     size_tolerance: float = SIGNATURE_SIZE_TOLERANCE, *, aligned: BuildingPlan | None = None) -> float | None:
+    """Score each id once, accepting both the exported shape and older pre-alignment signatures."""
+    if aligned is not None and aligned is not plan:
+        scores = (_signature_score(view, kind, element, sig, size_tolerance) for view in (aligned, plan))
+        return min((score for score in scores if score is not None), default=None)
+    current = signature_of(plan, _element_id(element), raw=True)
     if current is None or current.get("kind") != sig.get("kind"):
         return None
     pos = SIGNATURE_POSITION_TOLERANCE_M
@@ -461,14 +470,15 @@ def resolve_signature(plan: BuildingPlan, sig: dict[str, Any] | None, preferred_
     if not sig or sig.get("kind") not in ELEMENT_KINDS:
         return None
     kind = str(sig["kind"])
+    aligned = plan.with_final_furniture() if kind == "furniture" else plan
     if not strict:
         if preferred_id is not None:
             found = find_element(plan, preferred_id)
-            if found is not None and found[0] == kind and _signature_score(plan, kind, found[1], sig) is not None:
+            if found is not None and found[0] == kind and _signature_score(plan, kind, found[1], sig, aligned=aligned) is not None:
                 return str(preferred_id)
         best: tuple[float, str] | None = None
         for element in _collection(plan, kind):
-            score = _signature_score(plan, kind, element, sig)
+            score = _signature_score(plan, kind, element, sig, aligned=aligned)
             if score is not None and (best is None or score < best[0]):
                 best = (score, _element_id(element))
         return None if best is None else best[1]
@@ -476,7 +486,7 @@ def resolve_signature(plan: BuildingPlan, sig: dict[str, Any] | None, preferred_
     for tolerance in (SIGNATURE_SIZE_TOLERANCE, SIGNATURE_LOOSE_SIZE):
         scored = scored or sorted(
             (score, _element_id(element)) for element in _collection(plan, kind)
-            if (score := _signature_score(plan, kind, element, sig, tolerance)) is not None
+            if (score := _signature_score(plan, kind, element, sig, tolerance, aligned=aligned)) is not None
         )
     if not scored:
         return None
@@ -1733,10 +1743,21 @@ class Proposal:
         if not replay:
             check_element_name_policy(op)
         work = copy.deepcopy(self.plan)
+        base = self.base
+        if spec.target_kind == "furniture":
+            # Replay against the same geometry the user saw after earlier wall edits.
+            base = replace(self.base, walls=work.walls).with_final_furniture()
+            aligned = work.with_final_furniture()
+            # An explicit edit may rescue a table rejected by automatic overlap removal.
+            if op.target and find_element(aligned, op.target) is None:
+                target = find_element(work, op.target)
+                if target and target[0] == "furniture":
+                    aligned.furniture.insert(work.furniture.index(target[1]), target[1])
+            work = aligned
         ctx = _Context(work, cloud, replay=replay, scan=self.visible_cloud)
         signature = None
         if op.target and op.target not in self.created:
-            signature = signature_of(self.base, op.target) or signature_of(work, op.target)
+            signature = signature_of(base, op.target) or signature_of(work, op.target)
         changes = spec.handler(ctx, op)
         # Scan evidence is tied to the original placement. Protect every edited
         # piece, including indirect changes and additions replayed from history.

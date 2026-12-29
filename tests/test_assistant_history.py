@@ -118,6 +118,48 @@ def _recompute(project, shift=(0.012, -0.008)):
     return recomputed
 
 
+@pytest.mark.parametrize("dx, dy", [(0.15, 0.0), (0.3, 0.3)])
+def test_kitchen_move_survives_wall_edit_rebuild_and_unrelated_undo(tmp_path, dx, dy):
+    from samcloud.assistant.edits import signature_of
+    from samcloud.assistant.history import reapply_edit
+
+    project = make_project(tmp_path, with_cloud=False)
+    base = _plan(project)
+    item = base.furniture[0]
+    item.catalogue_kind, item.semantic_label, item.z_source = "kitchen_base", "kitchen cabinet", "points"
+    item.footprint = [[4.52, 1], [5.16, 1], [5.16, 2.12], [4.52, 2.12]]
+    item.fit = {"pending_front": [[5, 1], [5, 3]]}
+    save_plan_model(base, result_cache_dir(project, LEVEL_ID))
+    wall = EditOp("move_wall", "W005", {"offset_m": 0.3})
+    _accept(project, wall)
+    aligned = _plan(project).furniture[0].footprint
+    assert max(y for x, y in aligned) == pytest.approx(3)
+    rename = _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))
+    move = EditOp("move_furniture", item.id, {"dx_m": dx, "dy_m": dy})
+    moved = _accept(project, move)
+    expected = [[x + dx, y + dy] for x, y in aligned]
+    assert _plan(project).furniture[0].footprint == expected
+
+    save_plan_model(base, result_cache_dir(project, LEVEL_ID))
+    report = ensure_applied(project, LEVEL_ID)
+    assert not report.stale and moved in report.applied
+    assert _plan(project).furniture[0].footprint == expected
+    assert not History.load(project, LEVEL_ID).undo(rename).stale
+    assert _plan(project).furniture[0].footprint == expected
+
+    # Older edits identified the unaligned outline. Both signature versions
+    # should move the same aligned piece, without modifying the source plan.
+    proposal = Proposal(base)
+    proposal.apply(wall)
+    raw = proposal.plan
+    record = History.load(project, LEVEL_ID).edit(moved)
+    record["signatures"][item.id] = signature_of(base, item.id)
+    replayed = reapply_edit(raw, record)
+    assert replayed.furniture[0].footprint == expected
+    assert raw.furniture[0].footprint == item.footprint
+    assert replayed.to_dict() == replayed.to_dict()
+
+
 def test_undo_after_recompute_keeps_the_new_automatic_plan(tmp_path) -> None:
     project = make_project(tmp_path, with_cloud=False)
     first = _accept(project, EditOp("move_wall", "W005", {"offset_m": 0.3}))
