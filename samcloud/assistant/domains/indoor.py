@@ -45,9 +45,7 @@ _VOCABULARY: dict[str, dict[str, Any]] = {
                         "\"wurde geändert\", \"ist jetzt\" oder \"habe geändert\".",
             "full": "Am Ende beschreibst du in ein bis drei Sätzen, was nach bestandener QA direkt angewendet wird (was vorher, "
                     "was nachher), oder\nstellst deine Rückfrage. Bei Sammeländerungen nennst du die Anzahl der Elemente. "
-                    "Verstehe zuerst, wie der fertige Plan aussehen soll; wenn dort schon eine andere Wand verläuft, "
-                    "lieber löschen, zusammenführen oder kürzen statt verschieben, und das Ergebnis vor der Meldung "
-                    "prüfen. Behaupte nie, etwas sei angewendet,\nwenn kein Bearbeitungs-Werkzeug erfolgreich war.",
+                    "Behaupte nie, etwas sei angewendet,\nwenn kein Bearbeitungs-Werkzeug erfolgreich war.",
         },
     },
     "en": {
@@ -74,9 +72,7 @@ _VOCABULARY: dict[str, dict[str, Any]] = {
                         "0.90 m to 0.80 m. After you accept it,\nit will be 0.80 m wide.\" Never write \"was changed\", "
                         "\"is now\" or \"I changed\".",
             "full": "At the end describe in one to three sentences what will be applied directly after a passed QA (before "
-                    "and after), or ask\nyour question. For bulk changes name the number of elements. First understand "
-                    "what the finished plan should look like; when another wall already runs there, prefer deleting, "
-                    "merging or shortening over shifting, and check the result before reporting. Never claim that "
+                    "and after), or ask\nyour question. For bulk changes name the number of elements. Never claim that "
                     "anything is applied when no edit tool\nsucceeded.",
         },
     },
