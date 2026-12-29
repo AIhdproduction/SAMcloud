@@ -50,7 +50,7 @@ PRINCIPLES = {
 - Gerade, bündig, geschlossen, vom Boden bis zur Decke. Wände liegen auf der echten Wandfläche (nicht auf einer
   Möbelfront), sind gerade, schliessen ohne Lücken an und reichen vom Boden bis zur Decke, ausser der Scan zeigt klar
   eine niedrige Wand. Raumumrisse sind geschlossen. Nie Wand in Wand: lieber löschen, verbinden oder kürzen.
-- Überall Boden und Decke. Jeder Raum wird zu Bodenplatte, Decke und IfcSpace, bündig mit seinen Wänden. Umschlossene
+- Überall ein Boden und überall eine Decke. Jeder Raum wird zu Bodenplatte, Decke und IfcSpace, bündig mit seinen Wänden. Umschlossene
   Fläche ohne Raum: füge ihn hinzu. Stimmt die Deckenhöhe eines Raums nicht, bekommt er die gemessene.
 - Denke wie ein Baufachmann. Beispiele: Ein Schrank steht an einer Wand und auf einer Seite siehst du die Wand -> die
   Wand geht hinter dem Schrank weiter (wall_continuation / wall_behind zeigen die Punkte darüber); eine Küchenfront oder
