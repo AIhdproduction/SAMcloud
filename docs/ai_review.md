@@ -278,9 +278,7 @@ Persons, faces, screens and licence plates are pixelated in **every** image that
 OpenRouter, "Other") and in every image saved into `<project>/reports/ai_dossiers`. This is a fixed safety rule, not a
 UI switch: `privacy_blur: false` in a yaml file is ignored with a warning.
 
-- **Masks.** A separate pre-step runs SAM3 on the photos the review needs (worst elements first) and caches small masks
-  under `<project>/processing_cache/privacy_masks/`; screen outlines that an earlier classification already recorded
-  (`products/classified/screen_masks.json.gz`) are reused. A changed photo or prompt set rebuilds the mask.
+- **Masks.** The **Pixelate photos** pipeline step right after SAM3 classification (and the privacy step on laser scans) finds people, screens and licence plates in all aligned photos and caches small masks under `<project>/processing_cache/privacy_masks/` without changing the original photos, so the AI review normally finds them ready. Nothing new is computed for valid masks and interrupted runs continue. If that step failed or a mask is still missing or stale, a separate pre-step runs SAM3 on the photos the review needs (worst elements first); screen outlines that an earlier classification already recorded (`products/classified/screen_masks.json.gz`) are reused. A changed photo or prompt set rebuilds the mask.
 - **Fail-closed.** A photo whose mask is missing or stale is withheld (`photo withheld: privacy mask missing`); it is
   neither sent nor saved unblurred, and only its text stays.
 - **GPU.** With less than `privacy_min_gpu_gb` (default 6) free GPU memory SAM is not loaded and the photos are withheld,

@@ -86,7 +86,7 @@ import must not use relative imports.
 
 ## Data flow of a run
 
-A photo or 360 run follows these steps (laser scans follow the E57 branch in `samcloud.scan.run`: precheck, station indoor/outdoor detection, tiled classification, full-resolution LAZ, and `samcloud/scan_cad/` plans/IFC):
+A photo or 360 run follows these steps (laser scans follow the E57 branch in `samcloud.scan.run`: precheck, station indoor/outdoor detection, tiled classification, privacy masks, full-resolution LAZ, and `samcloud/scan_cad/` plans/IFC):
 
 1. **Alignment.** COLMAP features, matching, and sparse mapping (pose-prior
    mapper for drone GPS/RTK), tie point filtering, GPS alignment. When
@@ -105,7 +105,20 @@ A photo or 360 run follows these steps (laser scans follow the E57 branch in `sa
    `products/dense/fused.ply` with a visibility file.
 4. **Classification.** SAM3 (or FlurSeg for outdoor) per image, weighted 3D
    voting, and, when enabled, instance association and fine terms.
-5. **Step 6 (improve and filter) and optional splat.** Depth prior, mirror
+5. **Pixelate photos (`photo_masks`).** Right after SAM3 classification,
+   `samcloud.assistant.visual.privacy_masks` finds people, screens, and licence
+   plates in all aligned photos and stores the masks in
+   `processing_cache/privacy_masks/` without changing the original photos, so
+   sharing and the AI review find them ready. Photos that already have a valid
+   mask are skipped, interrupted runs continue, and if the step fails the run
+   goes on and missing masks are made when needed. It does not run with the
+   FlurSeg engine (masks are made when sharing); laser scans run their own
+   privacy step. The step is included in the pre-run estimate and remaining
+   time at about 0.35 s per 1008 px SAM tile on an RTX 4090 (1232 px cube face,
+   1 tile: ~0.3 s, ~15 min for 2,550 faces; 1920 px face, 9 tiles: ~3.3 s, ~4 h
+   for 4,560 faces; 5280 × 3956 px drone photo, 35 tiles: ~11 s, ~2.5 h for
+   800 photos).
+6. **Step 6 (improve and filter) and optional splat.** Depth prior, mirror
    detection, surface fusion or depth fill, horizontal floor/ceiling fill
    (`level_fill.py`), floating point removal, superpoint vote; then the
    geometric refinement writes `classified.ply` (it runs for georeferenced
@@ -117,7 +130,7 @@ A photo or 360 run follows these steps (laser scans follow the E57 branch in `sa
    indoor and outdoor zones (`interior.ply`, `outdoor.ply`). `samcloud.lines3d`
    maps 3D lines from the photos for the later CAD snap, and `samcloud.splat`
    optionally trains a Gaussian splat from the classified cloud.
-6. **Exports.** LAS export runs from the DXF page or dashboard (with progress
+7. **Exports.** LAS export runs from the DXF page or dashboard (with progress
    and **Show in Explorer**). `auto_dxf.py` can generate DXF and IFC
    automatically at the end of a run, or the DXF page runs them as background
    jobs. The indoor DXF is drawn from the same plan model as the IFC
@@ -138,7 +151,7 @@ and is stored in an undoable edit history.
 | `domains/` | one adapter per project type: indoor plan, outdoor site (edits, QA, rebuild of a building) |
 | `review*.py`, `review_tools*.py`, `prompts_*.py` | the automatic review: batches over every element, tools, indoor and outdoor prompt contexts, time and token budgets, review profiles per context window |
 | `dossier/` | object dossiers: IFC attributes, DXF depiction, cloud views, 3D lines and photos per element |
-| `visual/` | scene overviews, photo realism measurement, overlays and the privacy masks that blur persons, faces and screens in every image sent to a model |
+| `visual/` | scene overviews, photo realism measurement, overlays and the privacy masks that blur persons, faces, screens and licence plates in every image sent to a model |
 | `quality/` | quality score (checks, goal, ledger) of an indoor storey or an outdoor site |
 | `score_guard.py`, `gate_repair.py`, `check_edit.py`, `attempts.py`, `export_consistency.py` | guards: score regression, end-gate repair, dry run of edits, variant attempts, DXF = IFC comparison |
 | `knowledge/`, `knowledge_base/`, `learned_tools.py`, `learned_repo.py` | lessons learned from reviews and accepted chat wishes, shipped lessons and rules, learned object types |

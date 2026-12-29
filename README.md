@@ -92,7 +92,7 @@ SAMcloud provides a guided local workflow from raw imagery or registered laser s
 2. **Align cameras** *(photo projects only)*: reconstruct camera poses with COLMAP (including automatic **Indoor** / **Outdoor** / **Indoor and outdoor** scene detection, AprilTag scaling indoors, and gravity levelling).
 3. **Add control points** *(optional, photo projects only)*: georeference manually or automatically from surveyed targets.
 4. **Build dense cloud** *(photo projects only)*: compute dense stereo and fused 3D points.
-5. **Classify:** assign semantic LAS classes and per-point object instance IDs with SAM3 or FlurSeg (outdoor).
+5. **Classify & pixelate photos:** assign semantic LAS classes and per-point object instance IDs with SAM3 or FlurSeg (outdoor); for SAM3 projects, **Pixelate photos** then caches privacy masks for people, screens, and licence plates (`processing_cache/privacy_masks/`).
 6. **Improve & filter** *(for scans: **Prepare point cloud & images**)*: fill textureless indoor gaps, remove mirror phantoms and stray points, refine geometry and classes, map 3D lines, and build viewer previews.
 7. **Gaussian splat** *(optional, on by default for SAM3 photo projects)*: train a photo-like 3D walkthrough view after filtering and before CAD/BIM export.
 8. **Export:** export classified LAS 1.4 (and full-resolution LAZ per station/scan for E57), plus 2D/3D DXF plans and IFC4 models (created automatically after processing by default, or manually on **DXF/IFC**).
@@ -124,6 +124,7 @@ The pipeline (`samcloud/engine/pipeline.py` for photo projects; `samcloud/scan/r
 | 3 | Scale & control points | GPS/RTK alignment, AprilTags (`tag36h11`), or manual/automatic control points | *Skipped* (true-to-scale; optional check points on **Settings**) |
 | 4 | Dense reconstruction | Undistortion, COLMAP PatchMatch stereo & fusion (`products/dense/fused.ply`) | *Skipped* |
 | 5 | Classification | SAM3 (SegEarth-OV3) or FlurSeg (outdoor), multi-view voting, `instance_id` & fine terms | SAM3 projected to scan stations/panoramas, multi-view voting, `instance_id` |
+| | Pixelate photos | Finds people, screens, and licence plates in all aligned photos into `processing_cache/privacy_masks/` (originals untouched, resumable, non-blocking; ~0.35 s/tile on RTX 4090, part of ETA; FlurSeg builds masks on share) | Own privacy step (see stage 6) |
 | 6 | Improve & filter | Depth prior, mirror filter, surface fusion / depth fill, floating-point removal, superpoint vote, geometric refinement, indoor cleanup, level fill, window filter, class refinement, 3D lines | Viewer cloud preparation, privacy masks, check points, 3D lines |
 | 7 | Gaussian splat *(optional)* | Trains `compact` and selected quality (`gsplat` / `perf_gs`) after filtering | *Not supported* (no photo set) |
 | 8 | LAS / PLY export | Manual **Export LAS manually** (LAS 1.4, CRS WKT, Cyclone codes, `fine_term`, `instance_id`) | Thinned LAS/PLY + automatic full-resolution LAZ per station/scan (`scan_full/`) |
