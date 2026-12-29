@@ -460,6 +460,75 @@ def test_pipeline_measures_the_worktop_height_of_a_kitchen_run() -> None:
     assert sink.solids[0]["part_source"] == "prior"
 
 
+def test_kitchen_return_uses_wall_added_after_measurement() -> None:
+    from shapely.geometry import LineString
+
+    from samcloud.bim.plan_model import PlanWall
+
+    rng = np.random.default_rng(37)
+    top = _rect(rng, np.array([0, 0, .94]), np.array([2, 0, 0]), np.array([0, .6, 0]), 2000)
+    front = _rect(rng, np.array([0, .6, 0]), np.array([1.4, 0, 0]), np.array([0, 0, .9]), 2000)
+    shape = Polygon([(0, 0), (2, 0), (2, .6), (0, .48)])
+    items = [_item(str(i), kind, kind, shape, catalogue_kind=kind) for i, kind in enumerate(("kitchen_base", "worktop"))]
+    items.append(_item("2", "base", "kitchen cabinet", shapely_box(1.4, .6, 2, 2), catalogue_kind="kitchen_base"))
+    cross = [[2, 0], [2, 2]]
+    reconstruct_items(items, _cloud((np.vstack([front, top]), "kitchen cabinet")), units_per_metre=1, floor_z=0,
+                      ceiling_z=2.7, wall_lines=[LineString(cross)])
+    plan = BuildingPlan("", "", "", 1, {}, 0, 2.7, furniture=items)
+    first = plan.to_dict()
+    assert first["furniture"][0]["fit"]["pending_front"]
+    back = [[0, 0], [2, 0]]
+    plan.walls.append(PlanWall("wall", back, .2, face_a=back))
+    final = plan.to_dict()
+    assert final == plan.to_dict() == BuildingPlan.from_dict(final).to_dict()
+    assert final["furniture"][0]["footprint"] == final["furniture"][1]["footprint"]
+    for entry in final["furniture"][:2]:
+        ring = entry["footprint"]
+        assert ring == entry["solids"][0]["outline"]
+        assert Polygon(ring).bounds == pytest.approx((0, 0, 2, .6), abs=.03)
+        assert Polygon(ring).area == pytest.approx(1.2, abs=.03)
+    assert items[0].footprint == first["furniture"][0]["footprint"]
+    assert items[0].solids == first["furniture"][0]["solids"]
+
+
+def test_final_kitchen_return_respects_tall_unit_and_joins_neighbour() -> None:
+    from samcloud.bim.plan_model import PlanWall
+
+    back = [[0, 0], [2, 0]]
+    cross = [[2, 0], [2, 3]]
+    walls = [PlanWall("back", back, .2, face_a=back), PlanWall("cross", cross, .2, face_a=cross)]
+    base = _item("base", "base", "kitchen cabinet", shapely_box(0, 0, 2, .5), catalogue_kind="kitchen_base",
+                 fit={"pending_front": [[0, .6], [1.97, .6]]}, z_source="points")
+    other = _item("other", "base", "kitchen cabinet", shapely_box(1.4, .55, 1.97, 3),
+                  catalogue_kind="kitchen_base", fit={"aligned_front": True}, z_source="points")
+    tall = _item("tall", "cabinet", "tall unit", shapely_box(-.4, 0, .2, .7))
+    plan = BuildingPlan("", "", "", 1, {}, 0, 2.7, walls=walls, furniture=[base, other, tall])
+    first, second, cupboard = [Polygon(x["footprint"]) for x in plan.to_dict()["furniture"]]
+    assert first.bounds == pytest.approx((.2, 0, 2, .6))
+    assert second.bounds == pytest.approx((1.4, .6, 2, 3))
+    assert first.touches(second) and first.touches(cupboard)
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_kitchen_run_bridges_wall_joint_only_on_continuous_top(gap: bool) -> None:
+    from shapely.geometry import LineString
+
+    from samcloud.bim.furniture_recon.geometry import ItemFrame
+    from samcloud.bim.furniture_recon.pipeline import _worktop_ends
+
+    rng = np.random.default_rng(38)
+    top = _rect(rng, np.array([0, 0, .94]), np.array([3, 0, 0]), np.array([0, .6, 0]), 2000)
+    if gap:
+        top = top[(top[:, 0] < 1.6) | (top[:, 0] > 1.9)]
+    front = _rect(rng, np.array([0, .6, 0]), np.array([3, 0, 0]), np.array([0, 0, .9]), 2000)
+    cloud = _cloud((np.vstack([front, top]), "kitchen cabinet"))
+    walls = [LineString([(0, 0), (1.5, 0)]), LineString([(1.5, 0), (3, 0)])]
+    frame = ItemFrame((0, 0), 0, 1, 0)
+    left, right = _worktop_ends(frame, cloud, walls, walls[0], 1, .6, .1, 1.4, .94)
+    assert left == pytest.approx(0, abs=.04)
+    assert right == pytest.approx(1.6 if gap else 3, abs=.08)
+
+
 def test_pipeline_keeps_the_footprint_body_without_evidence() -> None:
     rng = np.random.default_rng(16)
     stray = scan(rng, box_points(rng, 0.0, 0.05, 0.0, 0.05, 0.3, 0.32, density=500))

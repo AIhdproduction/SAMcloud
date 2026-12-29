@@ -217,6 +217,124 @@ class PlanFurniture:
         return _from_dict(cls, data)
 
 
+def _set_kitchen_ring(item: dict, ring: list[list[float]]) -> None:
+    item["footprint"] = ring
+    item["solids"] = [
+        {**solid, "outline": ring} if solid["role"] in ("base", "worktop") else solid
+        for solid in item["solids"]
+    ]
+
+
+def _join_kitchen_return(item: dict, ring: list[list[float]], items: list[dict], walls: list[PlanWall], upm: float) -> None:
+    """Butt the adjoining leg against the measured return, without a wedge or overlap."""
+    a, b, c, d = np.asarray(ring)
+    along = (b - a) / np.linalg.norm(b - a)
+    across = (d - a) / np.linalg.norm(d - a)
+    for other in items:
+        if other["catalogue_kind"] != item["catalogue_kind"] or not (other.get("fit") or {}).get("aligned_front"):
+            continue
+        points = np.asarray(other["footprint"])
+        if len(points) != 4 or other["z_source"] != "points":
+            continue
+        # The two back corners must already agree within scan tolerance.
+        at_start = np.linalg.norm(points - d, axis=1).min() < np.linalg.norm(points - c, axis=1).min()
+        origin = d if at_start else c
+        if np.linalg.norm(points - origin, axis=1).min() > 0.10 * upm:
+            continue
+        inward = along if at_start else -along
+        length = float(((points - origin) @ across).max())
+        front = float(np.sort((points - origin) @ inward)[-2:].mean())
+        if length > 0.5 * upm and 0.4 * upm < front < 0.75 * upm:
+            # The cross wall can have moved as well. Use its room-side face,
+            # keeping the entire back edge on the room side of the wall.
+            offsets = []
+            for wall in walls:
+                for face in (wall.face_a, wall.face_b):
+                    if not face or len(face) < 2 or LineString(face).distance(Point(origin)) > 0.08 * upm:
+                        continue
+                    delta = np.subtract(face[-1], face[0])
+                    if abs(delta @ inward) > 0.03 * abs(delta @ across) or abs(delta @ across) < 0.3 * upm:
+                        continue
+                    slope = (delta @ inward) / (delta @ across)
+                    off = np.subtract(face[0], origin) @ (inward - slope * across)
+                    offsets.append(max(off, off + length * slope))
+            if offsets:
+                offset = min(offsets, key=abs)
+                origin = origin + offset * inward
+                front -= offset
+                outer, inner = (0, 3) if at_start else (1, 2)
+                ring[outer] = (np.asarray(ring[outer]) + offset * inward).tolist()
+                ring[inner] = origin.tolist()
+            end = origin + length * across
+            _set_kitchen_ring(other, np.array([origin, end, end + front * inward, origin + front * inward]).tolist())
+
+
+def _kitchen_at_final_walls(items: list[dict], walls: list[PlanWall], upm: float) -> None:
+    """Resolve a measured return when its wall first becomes available in the final plan.
+
+    Work on the exported records only. Both the plan hash and the file then describe
+    the same geometry, without changing the source measurements or any wall.
+    """
+    for item in items:
+        fit = item.get("fit") or {}
+        front = fit.get("pending_front")
+        if not front or item["z_source"] != "points" or item["catalogue_kind"] not in ("kitchen_base", "worktop"):
+            continue
+        if len(item["footprint"]) < 3 or len(front) != 2:
+            continue
+        shape = Polygon(item["footprint"]).buffer(0)
+        if shape.is_empty:
+            continue
+        segment = LineString(front)
+        candidates = []
+        for wall in walls:
+            for face in (wall.face_a, wall.face_b):
+                if not face or len(face) < 2:
+                    continue
+                line = LineString(face)
+                if line.length < 0.5 * upm or segment.distance(line) > 0.68 * upm:
+                    continue
+                axis = np.subtract(face[-1], face[0]) / line.length
+                normal = np.array([-axis[1], axis[0]])
+                xy = np.subtract(front, face[0])
+                offsets = xy @ normal
+                depth = float(offsets.mean())
+                if not 0.45 * upm <= abs(depth) <= 0.68 * upm or np.ptp(offsets) > 0.06 * segment.length:
+                    continue
+                left, right = sorted(xy @ axis)
+                if left < -0.05 * upm or right > line.length + 0.05 * upm:
+                    continue
+                # A tall unit may have been placed across the end of the run.
+                # Stop the whole rectangle at its front, without cutting a notch.
+                for other in items:
+                    if other["catalogue_kind"] not in ("tall_unit", "oven_tower") and other["semantic_label"] != "tall unit":
+                        continue
+                    if len(other["footprint"]) < 3:
+                        continue
+                    corners = np.subtract(other["footprint"], face[0])
+                    across = (corners @ normal) / depth
+                    if across.max() <= 0 or across.min() >= 1:
+                        continue
+                    lo, hi = (corners @ axis).min(), (corners @ axis).max()
+                    if lo <= left < hi:
+                        left = hi
+                    elif lo < right <= hi:
+                        right = lo
+                if right - left < max(0.5 * upm, 0.7 * segment.length):
+                    continue
+                a, b = face[0] + left * axis, face[0] + right * axis
+                ring = np.array([a, b, b + normal * depth, a + normal * depth]).tolist()
+                rect = Polygon(ring)
+                if rect.intersection(shape).area > 0.3 * rect.area:
+                    candidates.append((abs(depth), ring))
+        if candidates:
+            _, ring = min(candidates, key=lambda pair: pair[0])
+            _join_kitchen_return(item, ring, items, walls, upm)
+            _set_kitchen_ring(item, ring)
+            item["fit"] = {**fit, "aligned_front": True}
+            item["fit"].pop("pending_front")
+
+
 @dataclass(slots=True)
 class BuildingPlan:
     project_name: str
@@ -273,6 +391,7 @@ class BuildingPlan:
             "stairs": self.stairs,
             "ceiling_objects": self.ceiling_objects,
         }
+        _kitchen_at_final_walls(data["furniture"], self.walls, self.units_per_metre)
         if self.terraces:
             data["terraces"] = self.terraces
         if self.plane_shell is not None:

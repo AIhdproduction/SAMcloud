@@ -48,6 +48,7 @@ class _Work:
     model_label: str = ""
     measured_top: bool = False
     aligned_front: bool = False
+    pending_front: list[list[float]] | None = None
 
 
 def _polygon(points: list[list[float]]) -> Polygon | None:
@@ -212,9 +213,86 @@ def _instance_rectangle(work: _Work, cloud: SceneCloud, upm: float) -> tuple[Pol
     return rect, ids
 
 
+def _cross_front(work: _Work, cloud: SceneCloud, walls: list[LineString]) -> list[list[float]] | None:
+    """Measure the front of a return whose backing wall is still missing."""
+    upm = work.frame.upm
+    cross = [line for line in walls if line.length >= 0.6 * upm and line.distance(work.polygon) < 0.1 * upm]
+    if not cross:
+        return None
+    line = min(cross, key=work.polygon.centroid.distance)
+    dx, dy = np.subtract(line.coords[-1], line.coords[0])
+    angle = math.atan2(dy, dx) - math.pi / 2
+    frame = replace(work.frame, angle=angle)
+    x0, y0, x1, y1 = frame.polygon_to_item(work.polygon).bounds
+    ids = select_indices(cloud, work.polygon, 0.42 * upm)
+    x, y, z = frame.to_item(cloud.xyz[ids]).T
+    near = (x > x0 - 0.2) & (x < x1 + 0.2) & (abs(y - (y0 + y1) / 2) < 0.36)
+    front = near & (z > 0.12) & (z < 0.76)
+    if front.sum() < 80:
+        return None
+    # Count occupied stations, so a dense perpendicular end face gets only one vote.
+    stations = np.floor(x[front] / 0.05).astype(int)
+    levels = np.arange(y[front].min(), y[front].max() + 0.02, 0.02)
+    offset = max(levels, key=lambda v: len(np.unique(stations[abs(y[front] - v) < 0.05])))
+    strip = front & (abs(y - offset) < 0.07)
+    if strip.sum() < 80:
+        return None
+    left, right = np.percentile(x[strip], [1, 99])
+    if right - left < 0.5 or len(np.unique(np.floor(x[strip] / 0.05))) * 0.05 < 0.8 * (right - left):
+        return None
+    offset = float(np.median(y[strip]))
+    surface = (x >= left) & (x <= right) & (z > 0.80) & (z < 1.07) & (abs(y - offset) < 0.65)
+    if surface.sum() < 60 or np.ptp(y[surface]) < 0.25:
+        return None
+    # There is no visible front in the inside corner. Only carry the return
+    # through to the cross wall if the worktop itself continues all the way.
+    stop = frame.to_item(np.asarray(line.coords))[0, 0]
+    level = np.median(z[surface])
+    end = left if abs(left - stop) < abs(right - stop) else right
+    if 0.05 < abs(stop - end) < 0.70:
+        top = (abs(z - level) < 0.055) & (abs(y - offset) < 0.45)
+        edges = np.linspace(min(end, stop), max(end, stop), 1 + math.ceil(abs(stop - end) / 0.10))
+        if np.histogram(x[top], edges)[0].min() >= 8:
+            left, right = min(left, stop), max(right, stop)
+    return frame.xy_to_local([[left, offset], [right, offset]]).tolist()
+
+
+def _worktop_ends(frame: ItemFrame, cloud: SceneCloud, walls: list[LineString], wall: LineString,
+                  sign: int, depth: float, left: float, right: float, level: float) -> tuple[float, float]:
+    """Continue a measured top across wall joints, stopping at the first unsupported station."""
+    start, end = 0.0, wall.length / frame.upm
+    spans = []
+    for line in walls:
+        x, y = frame.to_item(np.asarray(line.coords))[:, :2].T
+        if max(abs(y)) < 0.07 and np.ptp(x) > 0.25:
+            spans.append((x.min(), x.max()))
+    for a, b in sorted(spans, key=lambda span: max(-span[1], span[0] - end, 0.0)):
+        if a <= end + 0.10 and b >= start - 0.10:
+            start, end = min(a, start), max(b, end)
+    strip = Polygon(frame.xy_to_local([[start, 0], [end, 0], [end, sign*depth], [start, sign*depth]]))
+    ids = select_indices(cloud, strip, 0.04 * frame.upm)
+    x, y, z = frame.to_item(cloud.xyz[ids]).T
+    y *= sign
+    top = (abs(z - level) < 0.045) & (y > 0) & (y < depth + 0.035)
+    front = (z > 0.12) & (z < 0.76) & (abs(y - depth) < 0.065)
+
+    def extend(edge: float, direction: int, limit: float) -> float:
+        step = 0.08
+        for station in np.arange(edge, limit, direction * step):
+            band = ((x - station) * direction >= 0) & ((x - station) * direction < step)
+            across = y[top & band]
+            if len(across) < 8 or np.ptp(across) < 0.16 or (front & band).sum() < 5:
+                break
+            edge = station + direction * step
+        return max(edge, limit) if direction < 0 else min(edge, limit)
+
+    return extend(left, -1, start), extend(right, 1, end)
+
+
 def _align_kitchen(works, cloud, walls, upm, floor_z):
     """Refit each misaligned leg to its own wall and the vertical strip of cabinet fronts."""
     corrected = {}
+    pending = {}
     for work in works:
         if work.family != "kitchen_base":
             continue
@@ -229,6 +307,9 @@ def _align_kitchen(works, cloud, walls, upm, floor_z):
                 continue
             candidates.append((work.polygon.centroid.distance(line), angle, line))
         if not candidates:
+            if any(other is not work and other.family == "kitchen_base"
+                   and other.polygon.distance(work.polygon) < 0.05 * upm for other in works):
+                pending[work.key] = _cross_front(work, cloud, walls)
             continue
         _, angle, wall = min(candidates, key=lambda t: t[0])
         if abs(math.sin(angle-work.frame.angle)) < math.sin(math.radians(5)):
@@ -251,11 +332,15 @@ def _align_kitchen(works, cloud, walls, upm, floor_z):
         surface = near & (z > 0.80) & (z < 1.07) & (y > 0) & (y < depth)
         if right-left < 0.5 or surface.sum() < 60 or np.ptp(y[surface]) < 0.25:
             continue
+        left, right = _worktop_ends(frame, cloud, walls, wall, sign, depth, left, right, float(np.median(z[surface])))
         rectangle = Polygon(frame.xy_to_local([[left, 0], [right, 0], [right, sign*depth], [left, sign*depth]]))
         if rectangle.intersection(work.polygon).area > 0.3 * work.polygon.area:
             corrected[work.key] = rectangle
     for work in works:
-        if work.key in corrected and work.family in ("kitchen_base", "worktop"):
+        if work.family not in ("kitchen_base", "worktop"):
+            continue
+        work.pending_front = pending.get(work.key)
+        if work.key in corrected:
             work.polygon = corrected[work.key]
             work.aligned_front = True
             work.frame = frame_for_footprint(work.polygon, upm, floor_z)
@@ -334,6 +419,8 @@ def _apply(work: _Work, model: str, solids: list[Solid], mesh: Mesh | None, fit:
         # the outline it started from: the 2D DXF redraws exactly that polyline (samcloud.bim.furniture_recon.dxf_outline)
         fit["plan_footprint"] = (item.fit or {}).get("plan_footprint") or [[round(float(x), 4), round(float(y), 4)] for x, y in item.footprint]
         # a kitchen piece that the simplification would move keeps its exact outline: abutting pieces must not overlap
+        if work.pending_front:
+            fit["pending_front"] = work.pending_front
         if work.aligned_front:
             fit["aligned_front"] = True
             item.footprint = outline_to_plan(frame.polygon_to_item(work.polygon), frame)
