@@ -38,11 +38,11 @@ IDs printed outside the app are not known to the project.
 ## Switching it on
 
 The project dialog has the switch **Detect AprilTags (scale)**. It is on by
-default for the Indoor class set (including 360 projects, which default to
-Indoor) and off for Outdoor, and can be set either way. The stored setting is
-`settings.apriltags.enabled`. The pipeline runs the tag step (`--apriltags`) only
-when the project is not georeferenced by GPS and no automatic control point
-model is in use.
+default for non-GPS camera and 360 captures (both Indoor and Outdoor class sets)
+and off by default for drone GPS and laser scan projects, and can be switched
+either way. The stored setting is `settings.apriltags.enabled`. The pipeline runs
+the tag step (`--apriltags`) only when the project is not georeferenced by GPS
+and no automatic control point model is in use.
 
 ## What the pipeline does
 
@@ -67,7 +67,7 @@ The tag step runs after alignment and before undistortion.
 4. **Georeference (optional).** If `control_points/apriltags.csv` exists and at
    least three non-collinear tags with role `pass` have surveyed centres, the
    tags act as control points: they are fed into the same GCP adjustment as
-   drone control points and the model is transformed into the project CRS (or
+   drone control points (see [control_points.md](control_points.md)) and the model is transformed into the project CRS (or
    into the local survey frame, see below). If that is not possible the step
    falls back to the scale-only result and adds the warning "Fewer than 3
    surveyed AprilTags – scale only". If the adjustment's quality gate
@@ -115,7 +115,7 @@ sheet must match the ID in the file.
 
 - The Control points page shows the tag table and the report with size before
   and after, deviation, and status.
-- The sparse viewer labels tags like control points, and the review workspace
+- The sparse viewer labels tags like [control points](control_points.md), and the review workspace
   lists them with their 3D error.
 - The dense viewer draws each tag as its square (endpoint
   `/api/apriltags/markers`). A click on a tag highlights it and shows its
