@@ -245,3 +245,29 @@ def test_unreadable_history_falls_back_to_default_cleanup(monkeypatch, tmp_path)
     edits_path.write_text("{broken json", encoding="utf-8")
     result = _finish(monkeypatch, _facade(), project=tmp_path)
     assert len(result.walls) == 1
+
+
+def test_recomputed_renumbered_wall_is_protected_by_signature_without_locks(monkeypatch, tmp_path):
+    plan = _plan(
+        PlanWall("W038", [[-2, 0], [0, 0]], 0.2, "exterior"),
+        PlanWall("W051", [[0, 0], [1, 0.2]], 0.2, "exterior"),
+        PlanWall("W099", [[3, 0], [1, 0]], 0.2, "exterior"),
+        PlanWall("W042", [[10, 0.06], [11, 0.06]], 0.2),
+        PlanWall("W100", [[9, 0], [13, 0]], 0.2),
+    )
+    edits_path = _write_edits(tmp_path, "level", [{
+        "id": "E1",
+        "status": "active",
+        "ops": [{"op": "extend_wall", "target": "W042", "params": {"end_m": 0.2}}],
+        "signatures": {
+            "W042": {"kind": "wall", "p0": [3.0, 0.0], "p1": [1.0, 0.0], "thickness_m": 0.2, "length_m": 2.0},
+        },
+        "changes": [{"element_id": "W042", "kind": "wall", "change": "modified"}],
+    }])
+    before_mtime = edits_path.stat().st_mtime_ns
+    result = _finish(monkeypatch, plan, project=tmp_path)
+    ids = {w.id for w in result.walls}
+    assert {"W038", "W051", "W099", "W100"} <= ids
+    assert "W042" not in ids
+    assert edits_path.stat().st_mtime_ns == before_mtime
+    assert not edits_path.with_name(".lock").exists()

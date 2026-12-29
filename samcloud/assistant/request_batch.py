@@ -33,6 +33,7 @@ RESULTS = ("done", "not_done", "question", "answered")
 REASON_CHARS = 400
 MAX_QA_ATTEMPTS = 3
 MAX_PREFIX_ATTEMPTS = 4
+_UNSET = object()
 _ELEMENT_ID_RE = re.compile(r"(?<!#)\b(?!(?:IFC|LN|LV)\d)[A-Z]{1,3}\d{1,5}\b")
 _OUTDOOR_ID_RE = re.compile(r"\b(?:tree|manhole|fence|site_wall|curb|pavement|building|shrub|wall|stair|marking)_[A-Za-z0-9_-]+\b")
 RULES = (
@@ -653,42 +654,155 @@ class RequestBatch:
         item.wish = {"tool": short, "names": names} if item.refused and names else None
         return result
 
-    def _proposal_state_key(self) -> tuple[Any, ...]:
-        proposal = self.ctx.proposal
+    def _proposal_state_key(self, proposal: Any = None) -> tuple[Any, ...]:
+        proposal = self.ctx.proposal if proposal is None else proposal
         ops = tuple(
             (
                 getattr(op, "op", ""),
                 getattr(op, "target", None),
-                json.dumps(getattr(op, "params", None), sort_keys=True, default=str),
+                json.dumps(
+                    {k: v for k, v in params.items() if k != "_created_ids"}
+                    if isinstance((params := getattr(op, "params", None)), dict)
+                    else params,
+                    sort_keys=True,
+                    default=str,
+                ),
             )
             for op in (getattr(proposal, "ops", None) or ())
         )
-        return (id(getattr(proposal, "plan", None)), len(getattr(proposal, "changes", None) or ()), ops)
+        return (id(self.base), len(getattr(proposal, "changes", None) or ()), ops)
 
-    def _has_real_change(self) -> bool:
+    def _has_real_change(self, proposal: Any = None) -> bool:
+        proposal = self.ctx.proposal if proposal is None else proposal
         return any(
             entry["change"] in ("added", "removed") or entry.get("before") != entry.get("after")
-            for entry in (self.ctx.proposal.summary() or ())
+            for entry in (proposal.summary() or ())
         )
 
-    def _qa_check(self, item: BatchItem) -> list[dict[str, Any]]:
-        if self.ctx is None or self.domain is None or self.work_dir is None:
+    def _replay_paired(
+        self,
+        paired_ops: list[tuple[int, Any]],
+        *,
+        track_number: int | None = None,
+    ) -> tuple[Any, set[tuple[str, str]], bool]:
+        """Replay ``paired_ops`` on ``self.base``; returns ``(proposal, touched_ids_for_track, ok)``."""
+        trial = self.domain.new_proposal(self.base)
+        cloud = getattr(self.ctx, "cloud", None)
+        made: dict[str, str] = {}
+        touched: set[tuple[str, str]] = set()
+        for owner, raw_op in paired_ops:
+            op = raw_op.copy()
+            created = [str(new) for new in op.params.pop("_created_ids", None) or []]
+            op.target = made.get(op.target, op.target)
+            op.params = map_ids(op.params, made)
+            try:
+                changes = trial.apply(op, cloud=cloud, replay=True)
+            except Exception:  # noqa: BLE001 - caller decides how to fall back
+                return trial, touched, False
+            for old, change in zip(created, [c for c in changes if c.change == "added"]):
+                made[old] = change.element_id
+            if owner == track_number:
+                for change in changes:
+                    touched.add((str(change.kind), str(change.element_id)))
+        return trial, touched, True
+
+    def _isolated_proposals(self, item: BatchItem) -> tuple[Any, Any, set[tuple[str, str]]]:
+        """Return ``(without_item, with_item, touched_ids)`` so QA/control only judges what ``item`` causes."""
+        if self.ctx is None or self.domain is None:
+            return None, None, set(item.touched_ids)
+        paired = list(zip(self.owners, self.ctx.proposal.ops))
+        if all(owner == item.number for owner, _op in paired):
+            return None, self.ctx.proposal, set(item.touched_ids)
+        active = [
+            (owner, op)
+            for owner, op in paired
+            if owner == item.number or self.items[owner].report not in ("not_done", "question")
+        ]
+        if all(owner == item.number for owner, _op in active):
+            with_prop, touched, ok = self._replay_paired(active, track_number=item.number)
+            return None, (with_prop if ok else self.ctx.proposal), (touched if ok else set(item.touched_ids))
+        order: list[int] = []
+        for owner, _op in active:
+            if owner not in order:
+                order.append(owner)
+        prior_owners = set(order[: order.index(item.number)]) if item.number in order else set(order)
+        prior_ops = [(owner, op) for owner, op in active if owner in prior_owners]
+        item_ops = [(owner, op) for owner, op in active if owner == item.number]
+        if prior_ops:
+            without_prop, _unused, ok_without = self._replay_paired(prior_ops)
+        else:
+            without_prop, ok_without = None, True
+        if ok_without:
+            if (
+                len(prior_ops) + len(item_ops) == len(paired)
+                and [owner for owner, _op in (*prior_ops, *item_ops)] == self.owners
+            ):
+                return without_prop, self.ctx.proposal, set(item.touched_ids)
+            with_prop, touched, ok_with = self._replay_paired([*prior_ops, *item_ops], track_number=item.number)
+            if ok_with:
+                return without_prop, with_prop, touched
+        kept_without: list[tuple[int, Any]] = []
+        for owner, op in active:
+            if owner == item.number:
+                continue
+            _trial, _t, ok_step = self._replay_paired([*kept_without, (owner, op)])
+            if ok_step:
+                kept_without.append((owner, op))
+        without_prop = self._replay_paired(kept_without)[0] if kept_without else None
+        if len(active) == len(paired):
+            return without_prop, self.ctx.proposal, set(item.touched_ids)
+        with_prop, touched, ok_with = self._replay_paired(active, track_number=item.number)
+        return without_prop, (with_prop if ok_with else self.ctx.proposal), (touched if ok_with else set(item.touched_ids))
+
+    def _qa_raw(self, proposal: Any, item_number: int) -> list[dict[str, Any]]:
+        if proposal is None or not self._has_real_change(proposal):
             return []
-        if not item.changed or not self._has_real_change():
-            return []
-        state_key = self._proposal_state_key()
+        state_key = self._proposal_state_key(proposal)
         if state_key in self._qa_cache:
             return list(self._qa_cache[state_key])
         from samcloud.assistant.agent import _domain_qa
 
         try:
-            check = _domain_qa(self.domain, self.ctx.proposal, self.base, self.work_dir)
+            check = _domain_qa(self.domain, proposal, self.base, self.work_dir)
         except Exception as error:  # noqa: BLE001 - QA check must never block or crash the batch
-            LOGGER.warning("assistant: QA check of request %s failed (%s)", item.number, type(error).__name__)
+            LOGGER.warning("assistant: QA check of request %s failed (%s)", item_number, type(error).__name__)
             return []
         findings = [] if check.ok else [dict(row, blocking=True) for row in (check.new_findings or [])]
         self._qa_cache[state_key] = findings
         return list(findings)
+
+    def _qa_check(
+        self,
+        item: BatchItem,
+        *,
+        without_proposal: Any = _UNSET,
+        with_proposal: Any = _UNSET,
+    ) -> list[dict[str, Any]]:
+        if self.ctx is None or self.domain is None or self.work_dir is None:
+            return []
+        if not item.changed:
+            return []
+        if without_proposal is _UNSET or with_proposal is _UNSET:
+            without_proposal, with_proposal, _touched = self._isolated_proposals(item)
+        if with_proposal is None or not self._has_real_change(with_proposal):
+            return []
+        with_findings = self._qa_raw(with_proposal, item.number)
+        if not with_findings or without_proposal is None:
+            return with_findings
+        without_findings = self._qa_raw(without_proposal, item.number)
+        if not without_findings:
+            return with_findings
+        from collections import Counter
+
+        available = Counter(f"{row.get('check')}|{row.get('subject')}" for row in without_findings)
+        caused: list[dict[str, Any]] = []
+        for row in with_findings:
+            key = f"{row.get('check')}|{row.get('subject')}"
+            if available[key] > 0:
+                available[key] -= 1
+            else:
+                caused.append(row)
+        return caused
 
     def _close_context(self, extra_ops: Iterable[Any] = ()) -> dict[str, Any]:
         backend_kind = str(getattr(self.domain, "kind", "") or "indoor")
@@ -720,18 +834,20 @@ class RequestBatch:
     def _check_item(self, item: BatchItem) -> list[dict[str, Any]]:
         if self.ctx is None:
             return []
+        without_proposal, with_proposal, touched_ids = self._isolated_proposals(item)
         soft: list[dict[str, Any]] = []
-        if item.before_plan is not None:
+        if item.before_plan is not None and with_proposal is not None:
+            before_plan = self.base if without_proposal is None else without_proposal.plan
             try:
                 soft = check_request_changes(
-                    item.before_plan,
-                    self.ctx.proposal.plan,
-                    item.touched_ids,
-                    **self._close_context(self.ctx.proposal.ops),
+                    before_plan,
+                    with_proposal.plan,
+                    touched_ids,
+                    **self._close_context(with_proposal.ops),
                 )
             except Exception as error:  # noqa: BLE001 - control must never block or crash the batch
                 LOGGER.warning("assistant: control check of request %s failed (%s)", item.number, type(error).__name__)
-        return [*soft, *self._qa_check(item)]
+        return [*soft, *self._qa_check(item, without_proposal=without_proposal, with_proposal=with_proposal)]
 
     def _report(self, item: BatchItem, arguments: dict[str, Any]) -> Any:
         from samcloud.assistant.tools import ToolResult
@@ -824,7 +940,7 @@ class RequestBatch:
                 running = item.proposal.plan
                 kept_ops.extend(item.proposal.ops)
                 touched.update({element: number for element in item.proposal.changed_ids()})
-                if not item.reported and item.qa_attempts == 0:
+                if not item.reported and item.report != "done" and item.qa_attempts == 0:
                     unreported.append(number)
             else:
                 feedback.append(f"Request {number}: {findings}")
@@ -933,6 +1049,7 @@ class RequestBatch:
             return problem
 
         partial_note = ""
+        salvaged = False
         if check.ok:
             made.update(next_made)
         else:
@@ -940,7 +1057,6 @@ class RequestBatch:
             LOGGER.info("assistant: QA failed for request %s: %s", item.number, format_findings(raw_findings))
             qa_plain = qa_findings_message(raw_findings)
             qa_prompt = "; ".join(_format_qa_finding(row) for row in raw_findings) or qa_plain
-            salvaged = False
             if len(ops) > 1:
                 min_len = max(1, len(ops) - MAX_PREFIX_ATTEMPTS)
                 for prefix_len in range(len(ops) - 1, min_len - 1, -1):
@@ -969,7 +1085,7 @@ class RequestBatch:
 
         for name, signature in references.items():  # also the elements an op only names (a host wall)
             trial.signatures.setdefault(name, signature)
-        item.outcome, item.proposal, item.reported = "proposed", trial, item.report == "done"
+        item.outcome, item.proposal, item.reported = "proposed", trial, item.report == "done" and not salvaged
         item.message = partial_note
         item.builds_on = builds_on
         try:

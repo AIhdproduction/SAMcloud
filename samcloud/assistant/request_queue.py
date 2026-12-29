@@ -892,7 +892,7 @@ class RequestQueue:
                     continue
                 outcome = rows[uid]
                 message = outcome.message
-                if outcome.outcome == "proposed" and not outcome.reported and outcome.qa_attempts == 0:
+                if outcome.outcome == "proposed" and not outcome.reported and outcome.report != "done" and outcome.qa_attempts == 0:
                     not_confirmed = t("assistant.queue.not_confirmed")
                     message = f"{not_confirmed}\n{message}".strip() if message else not_confirmed
                 if outcome.outcome == "proposed" and outcome.findings:

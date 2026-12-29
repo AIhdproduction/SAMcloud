@@ -1206,3 +1206,159 @@ def test_qa_findings_message_covers_all_qa_checks(lang: str) -> None:
         )
     finally:
         set_language("en")
+
+
+# ----------------------------------------------------------------------- 7. review fixes: prefix, QA isolation & budget
+
+
+def test_rescued_prefix_never_auto_applied_even_when_reported_done(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = ai_settings.load_settings()
+    settings.apply_mode = "yes"
+    ai_settings.save_settings(settings)
+    w006 = _add_wall_w006(service)
+    _patch_window_qa(monkeypatch)
+    add(service, w006, "Trim W005 and extend W006.")
+
+    use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (1, "extend_wall", {"target": "W005", "start_m": -0.1}),
+                    (1, "extend_wall", {"target": "W006", "end_m": 0.40}),
+                    (1, "done", "try 1"),
+                ),
+                answer((1, "done", "try 2")),
+                answer((1, "done", "try 3")),
+                answer((1, "done", "try 4")),
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    report = service.queue.send()
+    assert report.error is None and report.sent == 1
+    assert report.applied == 0
+    assert service.edits() == []
+    item = by_number(service, 1)
+    assert item["status"] == "proposed"
+    assert len(item["change"]["ops"]) == 1 and item["change"]["ops"][0]["target"] == "W005"
+    expected_reason = qa_findings_message(
+        [{"check": "opening_span", "subject": "window|O002|W006", "detail": {"overlap_m": 0.02}}]
+    )
+    assert item["message"] == t("assistant.queue.partial_proposal", reason=expected_reason)
+
+
+def test_qa_isolated_per_request_ignores_foreign_bad_or_not_done_and_keeps_dependents(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w006 = _add_wall_w006(service)
+    _patch_window_qa(monkeypatch)
+
+    # 1. A bad op from request 1 that ended not_done does not block request 2
+    add(service, w006, "Extend W006.")
+    add(service, DOOR, "Make door 80 cm.")
+    p1 = use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (1, "extend_wall", {"target": "W006", "end_m": 0.40}),
+                    (1, "not_done", "would cover window"),
+                    (2, "set_opening", {"target": "O001", "width_m": 0.8}),
+                    (2, "done", "widened"),
+                ),
+                say("done"),
+            ],
+            window=200_000,
+        ),
+    )
+    r1 = service.queue.send()
+    assert r1.error is None and len(p1.requests) == 2
+    assert _tool_error(p1.requests[1]) is None
+    assert status(service) == {1: "not_done", 2: "proposed"}
+    assert by_number(service, 2)["message"] == ""
+
+    # Clean up and test active bad request 1 alongside valid request 2 + dependent request 3
+    uid2 = by_number(service, 2)["uid"]
+    service.queue.reject(uid2)
+    service.queue.remove(by_number(service, 1)["uid"])
+    service.queue.remove(uid2)
+    add(service, w006, "Extend W006.")
+    add(service, {"type": "point", "x": 5.5, "y": 2.3}, "Add a chair.")
+    add(service, {"type": "point", "x": 5.5, "y": 2.3}, "Rotate the added chair.")
+    p2 = use(
+        monkeypatch,
+        Model(
+            [
+                answer(
+                    (3, "extend_wall", {"target": "W006", "end_m": 0.40}),
+                    (3, "done", "extended"),
+                    (4, "add_furniture", {"box": CHAIR, "kind": "chair"}),
+                    (4, "done", "added"),
+                    (5, "rotate_furniture", {"target": "F002", "angle_deg": 45}),
+                    (5, "done", "rotated"),
+                ),
+                say("done"),
+                say("cannot fix W006"),
+            ],
+            window=200_000,
+        ),
+    )
+    r2 = service.queue.send()
+    assert r2.error is None
+    # Request 3 got its own QA error; requests 4 and 5 got {"ok": true} without seeing W006
+    req_by_call = {
+        tc.id: tc.arguments.get("request")
+        for msg in p2.requests[1]
+        if msg.role == "assistant"
+        for tc in msg.tool_calls
+        if tc.name == "request_result"
+    }
+    res_by_req = {
+        req_by_call[msg.tool_call_id]: json.loads(msg.content)
+        for msg in p2.requests[1]
+        if msg.role == "tool" and msg.tool_call_id in req_by_call
+    }
+    assert "W006" in res_by_req[3]["error"]
+    assert res_by_req[4] == {"ok": True} and res_by_req[5] == {"ok": True}
+    assert status(service) == {3: "failed", 4: "proposed", 5: "proposed"}
+    assert by_number(service, 5)["change"]["depends"] == [by_number(service, 4)["uid"]]
+
+
+def test_repeated_request_result_done_without_edit_is_bounded_and_ends_cleanly(
+    service: AssistantService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid1 = add(service, DOOR, "Make door 80 cm.")
+    p1 = use(
+        monkeypatch,
+        Model([answer((1, "done", ""))] * 25, window=200_000),
+    )
+    r1 = service.queue.send()
+    assert r1.error is None
+    assert len(p1.requests) == agent_module.MAX_RESULT_CALLS_PER_REQUEST + 2
+    assert status(service) == {1: "failed"}
+    assert by_number(service, 1)["message"] == t("assistant.queue.not_answered")
+    service.queue.remove(uid1)
+
+    add(service, DOOR, "Make door 80 cm.")
+    p2 = use(
+        monkeypatch,
+        Model(
+            [
+                answer((2, "set_opening", {"target": "O001", "width_m": 0.8})),
+                *[answer((2, "answered", "widened")) for _ in range(25)],
+            ],
+            window=200_000,
+        ),
+    )
+    r2 = service.queue.send()
+    assert r2.error is None
+    assert len(p2.requests) == agent_module.MAX_RESULT_CALLS_PER_REQUEST + 3
+    assert status(service) == {2: "proposed"}
+    assert by_number(service, 2)["message"] == t("assistant.queue.not_confirmed")

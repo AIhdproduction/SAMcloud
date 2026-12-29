@@ -73,35 +73,60 @@ def _wall_ids_in_params(params: dict[str, Any]) -> set[str]:
     return ids
 
 
-def _edited_walls(project: Path, level: str | None) -> set[str]:
+def _resolve_wall_id(backend: Any, plan: BuildingPlan | None, element_id: str, sig: Any) -> str | None:
+    if plan is None or not isinstance(sig, dict) or sig.get("kind") != "wall":
+        return None
+    try:
+        return backend.resolve_signature(plan, sig, preferred_id=element_id, strict=True)
+    except (EditError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _edited_walls(project: Path, level: str | None, plan: BuildingPlan | None = None) -> set[str]:
     """Walls touched by an active stored edit of this level (read-only, never locks or writes)."""
     if not project or not level:
         return set()
-    from samcloud.assistant.history import History
+    from samcloud.assistant.history import History, indoor_backend
 
     try:
         edits = History.load(project, level).active_edits()
     except Exception:  # noqa: BLE001 - missing or unreadable history must not block cleanup
         return set()
+    backend = indoor_backend()
     walls: set[str] = set()
     for edit in edits:
         if not isinstance(edit, dict):
             continue
-        for op in edit.get("ops") or ():
-            if not isinstance(op, dict):
-                continue
-            if op.get("target"):
-                walls.add(str(op["target"]))
-            if isinstance(op.get("params"), dict):
-                walls.update(_wall_ids_in_params(op["params"]))
+        raw_ids: set[str] = set()
+        resolved: dict[str, str] = {}
         sigs = edit.get("signatures")
         if isinstance(sigs, dict):
             for element_id, sig in sigs.items():
                 if not isinstance(sig, dict) or sig.get("kind") in (None, "wall"):
-                    walls.add(str(element_id))
+                    key = str(element_id)
+                    raw_ids.add(key)
+                    target = _resolve_wall_id(backend, plan, key, sig)
+                    if target is not None:
+                        resolved[key] = target
+        for op in edit.get("ops") or ():
+            if not isinstance(op, dict):
+                continue
+            if op.get("target"):
+                raw_ids.add(str(op["target"]))
+            if isinstance(op.get("params"), dict):
+                raw_ids.update(_wall_ids_in_params(op["params"]))
+                refs = op["params"].get("_refs")
+                if isinstance(refs, dict):
+                    for element_id, sig in refs.items():
+                        if not isinstance(sig, dict) or sig.get("kind") in (None, "wall"):
+                            key = str(element_id)
+                            target = _resolve_wall_id(backend, plan, key, sig)
+                            if target is not None:
+                                resolved.setdefault(key, target)
         for change in edit.get("changes") or ():
             if isinstance(change, dict) and change.get("element_id") and change.get("kind") in (None, "wall"):
-                walls.add(str(change["element_id"]))
+                raw_ids.add(str(change["element_id"]))
+        walls.update(resolved.get(element_id, element_id) for element_id in raw_ids)
     return walls
 
 
@@ -366,7 +391,7 @@ def _measurements(project, plan, runs):
 
 
 def finish_walls(project: Path, plan: BuildingPlan, level: str | None = None) -> BuildingPlan:
-    protected = _edited_walls(project, level if level is not None else getattr(plan, "level_id", None))
+    protected = _edited_walls(project, level if level is not None else getattr(plan, "level_id", None), plan)
     runs = list(_straight_runs(plan, protected))
     if runs:
         raw, lines = _measurements(project, plan, runs)
