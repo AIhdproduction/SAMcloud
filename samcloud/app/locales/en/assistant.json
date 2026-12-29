@@ -156,6 +156,7 @@
     "geometry": "The geometry of {id} does not allow this change.",
     "manual_not_allowed": "Without evidence in the point cloud an object is only placed after you confirm it.",
     "overlap": "{id} would overlap {other}.",
+    "wall_overlap": "Wall {id} would overlap wall {other} by {area_m2} m2 ({share_pct} %; angle {angle_deg} deg). {suggestion}",
     "blocks_opening": "The new wall {id} would block opening {opening}.",
     "split_failed": "The line does not split room {id} into two parts.",
     "not_adjacent": "Rooms {id} and {other} do not touch (delete the wall between them first).",

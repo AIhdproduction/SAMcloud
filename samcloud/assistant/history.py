@@ -982,7 +982,15 @@ def _with_new_ids(params: dict[str, Any], mapping: dict[str, str], fresh: set[st
     """The parameters with the ids of the current plan.  An id stored with its own signature (``_refs``) stays: the op finds it by
     that, and its new id could be the old id of another element of the same op."""
     refs = params.get("_refs") if isinstance(params.get("_refs"), dict) else {}
-    return map_ids(params, {old: new for old, new in mapping.items() if old in fresh or old not in refs})
+    id_map = {old: new for old, new in mapping.items() if old in fresh or old not in refs}
+    mapped = map_ids(params, id_map)
+    if "_joins" in params:
+        joins = params["_joins"]
+        if isinstance(joins, str):
+            mapped["_joins"] = id_map.get(joins, joins)
+        elif isinstance(joins, dict):
+            mapped["_joins"] = {mapping.get(str(k), str(k)): id_map.get(str(v), str(v)) for k, v in joins.items()}
+    return mapped
 
 
 def _names_of(ops: list[Any]) -> set[str]:

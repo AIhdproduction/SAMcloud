@@ -48,6 +48,7 @@ THICKNESS_RANGE_M = (0.03, 1.0)
 OPENING_WIDTH_RANGE_M = (0.3, 6.0)
 SILL_RANGE_M = (0.0, 2.5)
 MIN_OPENING_HEIGHT_M = 0.10  # head must be at least this much above the sill
+MAX_WALL_EXTEND_M = 8.0  # also through a span hidden behind furniture (wall_continuation measures it)
 MAX_WALL_MOVE_M = 3.0
 MAX_OPENING_SHIFT_M = 6.0
 MAX_FURNITURE_MOVE_M = 30.0
@@ -1039,6 +1040,54 @@ def _shift_wall(ctx: _Context, wall: PlanWall, *, delta_a: float, delta_c: float
 
 # --------------------------------------------------------------------------------------------------------- op handlers
 
+def _op_extend_wall(ctx: _Context, op: EditOp) -> list[Change]:
+    plan, upm = ctx.plan, ctx.upm
+    wall = _require(plan, op.target, "wall")
+    start = _number(op.params, "start_m") or 0.0
+    end = _number(op.params, "end_m") or 0.0
+    if abs(start) < 1e-4 and abs(end) < 1e-4:
+        raise EditError("extend_wall needs start_m and / or end_m (metres, + longer, - shorter).",
+                        key="assistant.edit.bad_params", params={"param": "start_m"})
+    from samcloud.assistant.review_tools_rooms import CONTINUATION_MAX_REACH_M, measure_continuation
+
+    for name, value in (("start", start), ("end", end)):
+        _in_range(name, value, -MAX_WALL_EXTEND_M, CONTINUATION_MAX_REACH_M)
+        if value <= MAX_WALL_EXTEND_M:
+            continue
+        proof = [wall.centreline, upm, float(wall.thickness_m), value]
+        key = f"_measured_{name}"
+        if ctx.cloud is None and op.params.get(key) == proof:
+            continue  # History replay on the same wall. New edits cannot supply internal parameters.
+        if ctx.cloud is None:
+            raise EditError("Long extensions need classified wall points.", key="assistant.edit.cloud_required")
+        evidence = measure_continuation(plan, wall, ctx.cloud, value)[name]
+        obstacle = evidence.get("next_wall", {}).get("gap_m", value)
+        if min(evidence["continues_m"], evidence["continues_above_furniture_m"], obstacle) + 0.005 < value:
+            raise EditError("Wall points must continue above furniture up to the proposed end without crossing a wall.",
+                            key="assistant.edit.no_evidence", params={"kind": "wall"})
+        ctx.resolved[key] = proof
+    side = _face_a_side(wall)
+    p0, p1, u, length = _wall_axis(wall)
+    if length / upm + start + end < MIN_WALL_LENGTH_M:
+        raise EditError(f"The edit would shrink wall {wall.id} below {MIN_WALL_LENGTH_M} m.",
+                        key="assistant.edit.wall_too_short", params={"id": wall.id})
+    overhang_before = {o.id: opening_overhang_m(plan, o) or 0.0 for o in plan.openings if o.host_wall_id == wall.id}
+    before = snapshot(plan, "wall", wall)
+    old_band = wall_band(wall, upm)
+    points = np.asarray(wall.centreline, dtype=float)
+    points[0] = p0 - u * start * upm
+    points[-1] = p1 + u * end * upm
+    wall.centreline = [[float(x), float(y)] for x, y in points]
+    _rebuild_faces(wall, upm, side)
+    for opening in plan.openings:
+        if opening.host_wall_id == wall.id:
+            _check_in_host(plan, opening, overhang_before.get(opening.id, 0.0))
+    _update_bodies(ctx, old_band, wall_band(wall, upm), wall.id)
+    ctx.notes.append(f"wall {wall.id}: start {start:+.2f} m, end {end:+.2f} m")
+    return [Change(wall.id, "wall", "modified", before, snapshot(plan, "wall", wall),
+                   f"extended start {start:+.2f} m, end {end:+.2f} m")]
+
+
 def _op_move_wall(ctx: _Context, op: EditOp) -> list[Change]:
     wall = _require(ctx.plan, op.target, "wall")
     offset = _number(op.params, "offset_m")
@@ -1628,6 +1677,11 @@ OPS: dict[str, OpSpec] = {
         "dy_m": {"type": "number", "description": "Shift in plan y (metres)."},
         "chain": {"type": "boolean", "description": "Also move the collinear pieces of the same straight wall (default true)."},
     }, ["target"]), "Move a wall; hosted openings, joining walls and room edges follow.", "wall"),
+    "extend_wall": OpSpec(_op_extend_wall, _schema({
+        "target": _TARGET,
+        "start_m": {"type": "number", "description": "Metres added at the start (negative = shorter)."},
+        "end_m": {"type": "number", "description": "Metres added at the end (negative = shorter)."},
+    }, ["target"]), "Lengthen or shorten a wall along its axis. Negative start_m or end_m cuts back an overshoot.", "wall"),
     "set_wall_thickness": OpSpec(_op_set_wall_thickness, _schema({
         "target": _TARGET, "thickness_m": {"type": "number", "minimum": THICKNESS_RANGE_M[0], "maximum": THICKNESS_RANGE_M[1]},
         "anchor": {"type": "string", "enum": ["centre", "face_a", "face_b"], "description": "What stays in place (default centre)."},
@@ -1797,6 +1851,10 @@ class Proposal:
             if recut:
                 _recut_rooms_after_wall_edit(ctx, self.plan, changes)
                 ctx.resolved["_recut_rooms"] = True
+        if any(change.kind == "wall" and change.change != "removed" for change in changes):
+            from samcloud.assistant.wall_joints import check_wall_edit
+
+            check_wall_edit(ctx, self.plan, changes, op_name=op.op, op=op)
         waits = self.visible_wait and replay and bool(op.target) and not any(change.change == "removed" for change in changes)
         if self.visible_cloud is not None and waits:
             self._visible_since.setdefault(str(op.target), self.plan)

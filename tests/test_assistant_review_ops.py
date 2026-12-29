@@ -24,7 +24,7 @@ def _apply(plan, op: str, target: str | None, **params):
 
 def test_review_ops_are_full_tier_tools() -> None:
     names = {tool.name for tool in full_edit_tools()}
-    assert {"set_wall_height", "extend_wall", "convert_wall_to_furniture", "resize_furniture"} <= names <= set(FULL_OPS) | names
+    assert {"set_wall_height", "convert_wall_to_furniture", "resize_furniture"} <= names <= set(FULL_OPS) | names
 
 
 def test_set_wall_height_and_back_to_ceiling() -> None:

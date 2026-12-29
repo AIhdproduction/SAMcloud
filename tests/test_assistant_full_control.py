@@ -24,7 +24,7 @@ from samcloud.assistant.tools import tool_names, tool_specs
 from samcloud.bim.plan_model import load_plan_model, save_plan_model
 from test_assistant_agent import settings_for
 
-PHASE1_EDIT_TOOLS = ["move_wall", "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture",
+ELEMENT_EDIT_TOOLS = ["move_wall", "extend_wall", "set_wall_thickness", "delete_wall", "set_opening", "delete_opening", "add_furniture",
                      "move_furniture", "rotate_furniture", "delete_furniture", "set_furniture_class", "rename_room"]
 READ_TOOLS = ["list_elements", "element_details", "points_in_box", "section", "fit_surface"]
 
@@ -94,9 +94,9 @@ def test_indoor_tiers_and_tool_lists(tmp_path: Path) -> None:
     assert resolve_tier(domain, settings_for("ollama")) == TIER_ELEMENTS
     assert resolve_tier(domain, settings_for("ollama", full_control=True)) == TIER_FULL
     assert resolve_tier(domain, settings_for("anthropic", full_control=False)) == TIER_ELEMENTS
-    # elements tier: exactly the phase 1 tools; full tier: the same plus the full-control operations
-    assert [s.name for s in tool_specs(domain, TIER_ELEMENTS)] == READ_TOOLS + PHASE1_EDIT_TOOLS
-    assert tool_names() == READ_TOOLS + PHASE1_EDIT_TOOLS
+    # elements tier: exactly the element tools; full tier: the same plus the full-control operations
+    assert [s.name for s in tool_specs(domain, TIER_ELEMENTS)] == READ_TOOLS + ELEMENT_EDIT_TOOLS
+    assert tool_names() == READ_TOOLS + ELEMENT_EDIT_TOOLS
     # accuracy metric + photo evidence of the review, then its storey-level read tools (full tier)
     review_tools = ["element_fit", "element_photos", "room_check", "wall_continuation", "wall_behind", "photos_at",
                     # weak point clouds: cloud quality map + photo evidence (samcloud.assistant.review_tools_photo)
@@ -107,12 +107,12 @@ def test_indoor_tiers_and_tool_lists(tmp_path: Path) -> None:
                     "scene_overview", "photo_overlay", "mismatch_hotspots", "rerender_check", "compare_to_photos",
                     # TRELLIS shape probe of one unclean furniture item (optional helper)
                     "furniture_shape_probe"]
-    assert [s.name for s in tool_specs(domain, TIER_FULL)] == READ_TOOLS + review_tools + PHASE1_EDIT_TOOLS + list(FULL_OP_NAMES)
+    assert [s.name for s in tool_specs(domain, TIER_FULL)] == READ_TOOLS + review_tools + ELEMENT_EDIT_TOOLS + list(FULL_OP_NAMES)
     assert set(FULL_OP_NAMES) == {"add_wall", "set_room_polygon", "split_room", "merge_rooms", "move_opening_to_wall",
                                   "move_ceiling_object", "delete_ceiling_object", "set_ceiling_object_height", "apply_to_kind",
                                   "rename_rooms_bulk",
                                   # review ops (samcloud.assistant.edits_review)
-                                  "set_wall_height", "extend_wall", "convert_wall_to_furniture", "resize_furniture",
+                                  "set_wall_height", "convert_wall_to_furniture", "resize_furniture",
                                   "resize_ceiling_object", "merge_walls", "split_wall",
                                   # round 2: rooms, floors / ceilings, furniture heights (edits_review_rooms)
                                   "add_room", "set_room_heights", "set_furniture_z", "add_opening", "set_opening_kind",
