@@ -344,6 +344,9 @@ def signature_of(plan: BuildingPlan, element_id: str, *, raw: bool = False) -> d
             return {"kind": kind, "label": element.label, "center": None, "size_m": [0.0, 0.0]}
         long_side, short_side, _angle = _rect_size(polygon)
         instance = {} if element.instance_id is None else {"instance_id": element.instance_id}
+        fit = element.fit or {}
+        if fit.get("measured_front") and not fit.get("plan_edited"):
+            instance["measured_front_m"] = (np.asarray(fit["measured_front"]) / upm).tolist()
         return {"kind": kind, "label": element.label, "semantic_label": element.semantic_label,
                 "center": [_r(polygon.centroid.x / upm), _r(polygon.centroid.y / upm)], "size_m": [_r(long_side / upm), _r(short_side / upm)], **instance}
     if kind == "room":
@@ -433,6 +436,11 @@ def _signature_score(plan: BuildingPlan, kind: str, element: Any, sig: dict[str,
             return None
         return distance
     if kind == "furniture":
+        # A wall undo can reveal the raw outline of the very same measured run.
+        front = (element.fit or {}).get("pending_front")
+        if (front and sig.get("measured_front_m") and current.get("semantic_label") == sig.get("semantic_label")
+                and np.allclose(np.asarray(front) / plan.units_per_metre, sig["measured_front_m"], rtol=0, atol=1e-4)):
+            return 0.0
         if sig.get("center") is None or current.get("center") is None:
             return None
         distance = math.dist(sig["center"], current["center"])
@@ -1354,6 +1362,17 @@ def _op_move_furniture(ctx: _Context, op: EditOp) -> list[Change]:
     before = snapshot(ctx.plan, "furniture", item)
     offset = np.asarray((dx, dy), dtype=float) * ctx.upm
     _transform_furniture(item, lambda points: points + offset)
+    fit = item.fit or {}
+    if item.catalogue_kind in ("kitchen_base", "worktop") and not fit.get("plan_edited"):
+        # Keep the moved rectangle even if undo removes the wall that defined it.
+        saved = op.params.get("_moved_outline_m")
+        if ctx.replay and saved and fit.get("pending_front"):
+            item.footprint = (np.asarray(saved) * ctx.upm).tolist()
+            for solid in item.solids:
+                if solid["role"] in ("base", "worktop"):
+                    solid["outline"] = item.footprint
+        elif fit.get("aligned_front") and len(item.footprint) == 4:
+            ctx.resolved["_moved_outline_m"] = (np.asarray(item.footprint) / ctx.upm).tolist()
     _check_back_wall(ctx.plan, item, ctx.notes)
     return [Change(item.id, "furniture", "moved", before, snapshot(ctx.plan, "furniture", item))]
 
@@ -1765,6 +1784,10 @@ class Proposal:
         if edited:
             for item in work.furniture:
                 if item.id in edited:
+                    if op.op == "resize_furniture" and ctx.scan and item.semantic_label in ("sofa", "armchair"):
+                        from samcloud.bim.furniture_recon.pipeline import orient_seat_back
+
+                        orient_seat_back(item, ctx.scan(), ctx.upm)
                     item.fit = {**(item.fit or {}), "plan_edited": True}
                     item.fit.pop("table_cells", None)
                     item.fit.pop("pending_front", None)

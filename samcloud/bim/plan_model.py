@@ -341,7 +341,7 @@ def _kitchen_at_final_walls(items: list[dict], walls: list[PlanWall], upm: float
             _, ring = min(candidates, key=lambda pair: pair[0])
             _join_kitchen_return(item, ring, items, walls, upm)
             _set_kitchen_ring(item, ring)
-            item["fit"] = {**fit, "aligned_front": True}
+            item["fit"] = {**fit, "aligned_front": True, "measured_front": front}
             item["fit"].pop("pending_front")
 
 

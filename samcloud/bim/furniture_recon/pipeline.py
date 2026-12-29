@@ -24,7 +24,7 @@ from samcloud.bim.furniture_recon.cloud import (
 )
 from samcloud.bim.furniture_recon.families import STANDING_FAMILIES, WINDOW_KEY, allows_tall_gaps, family_of, is_low_piece, may_hang
 from samcloud.bim.furniture_recon.geometry import (
-    ItemFrame, Mesh, Solid, extrusion, frame_for_footprint, mesh_to_plan, outline_to_plan, projected_outline, robust_union, solid_to_plan,
+    ItemFrame, Mesh, Solid, box, extrusion, frame_for_footprint, mesh_to_plan, outline_to_plan, projected_outline, robust_union, solid_to_plan,
 )
 from samcloud.bim.furniture_recon.mesh import fit_mesh
 from samcloud.bim.furniture_recon.metrics import FitMetrics, evaluate
@@ -165,7 +165,7 @@ def _fit_family(
         if solids:
             return "sofa", solids, None
     elif family == "bed":
-        solids = parametric.fit_bed(points, footprint, settings, window)
+        solids = parametric.fit_bed(points, footprint, settings, window, original=work.frame.polygon_to_item(work.polygon))
         if solids:
             return "bed", solids, None
     elif family in ("mesh", "carton") and not work.fitter:
@@ -498,6 +498,46 @@ def _choose_growth(plain: tuple, grown: tuple, own_points: np.ndarray, settings:
     return "grown"
 
 
+def orient_seat_back(item: Any, cloud: SceneCloud | None, upm: float) -> None:
+    """Only a clear majority of high seat points overrides the wall or table direction."""
+    backs = [s for s in item.solids if s["role"] == "back"]
+    if cloud is None or len(backs) != 1 or backs[0]["type"] != "box":
+        return
+    back = backs[0]
+    shape = Polygon(item.footprint)
+    if shape.area < 0.98 * shape.minimum_rotated_rectangle.area or shape.area <= 0:
+        return
+    frame = frame_for_footprint(shape, upm, back["z_min"])
+    ids = select_indices(cloud, shape, 0.02 * upm)
+    labels = {"chair", "armchair", "sofa", "stool", "couch", "bench", "cushion"}
+    if cloud.fine_names:
+        eligible = np.array([False] + [name in labels for name in cloud.fine_names])
+        ids = ids[eligible[cloud.fine[ids]]]
+    points = frame.to_item(cloud.xyz[ids])
+    height = (back["z_max"] - back["z_min"]) / upm
+    high = points[(points[:, 2] > 0.12) & (points[:, 2] < height + 0.06)]
+    if len(high) < 40:
+        return
+    half = np.ptp(frame.to_item(np.asarray(item.footprint))[:, :2], axis=0) / 2
+
+    def sides(xy: np.ndarray) -> np.ndarray:
+        scaled = xy / half
+        return np.column_stack((scaled, -scaled)).argmax(axis=1)
+
+    counts = np.bincount(sides(high[:, :2]), minlength=4)
+    side = int(counts.argmax())
+    if counts[side] < 0.60 * len(high) or side == sides(frame.to_item(np.array([back["center"]]))[:, :2])[0]:
+        return
+    direction = frame.angle + side * math.pi / 2
+    width, depth = half[1 - side % 2], half[side % 2]
+    thickness = min(*back["dims_m"][:2], depth)
+    if any(s["role"] == "base" for s in item.solids):
+        width = min(width, max(back["dims_m"][:2]) / 2)
+    solid = box("back", -width, width, depth - thickness, depth, 0.0, height)
+    back.update(solid_to_plan(solid, replace(frame, angle=direction - math.pi / 2)))
+    item.facing_deg = (math.degrees(direction) + 180) % 360
+
+
 def reconstruct_items(
     items: list[Any], cloud: SceneCloud | None, *, units_per_metre: float, floor_z: float, ceiling_z: float | None,
     settings: ReconSettings | None = None, fallback_height_m: float = 0.8,
@@ -546,8 +586,8 @@ def reconstruct_items(
         measured_elsewhere = getattr(item, "mounting", None) or (item.fit or {}).get("measured_by") == "office_furniture"
         replace_mesh = item.shape_source == "mesh" and work.family in ("chair", "bed", "carton")
         if measured_elsewhere and not work.fitter and not replace_mesh:
-            # measured by samcloud.bim.room_objects (wall shelf, screen) or ortho.vector.office_furniture (table, chair):
-            # it only keeps its points from the other items
+            if work.family == "chair" and not (item.fit or {}).get("plan_edited"):
+                orient_seat_back(item, cloud, upm)
             report["items"] += 1
             family_report = report["by_family"].setdefault(work.family, {"items": 0, "parametric": 0, "mesh": 0, "footprint": 0})
             family_report["items"] += 1

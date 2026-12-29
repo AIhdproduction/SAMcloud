@@ -298,6 +298,19 @@ def test_bed_with_headboard() -> None:
     assert head[0].sx == pytest.approx(1.6, abs=0.08)
 
 
+@pytest.mark.parametrize("full_width", [False, True])
+def test_bed_growth_requires_mattress_height_across_the_edge(full_width):
+    rng = np.random.default_rng(18)
+    bed = shapely_box(-1, -.8, 1, .8)
+    extra = shapely_box(-1.25, -.8 if full_width else .5, -1, .8)
+    top = _rect(rng, np.array([-1, -.8, .65]), np.array([2, 0, 0]), np.array([0, 1.6, 0]), 1500)
+    growth = _rect(rng, np.array([-1.25, extra.bounds[1], .65]), np.array([.25, 0, 0]),
+                   np.array([0, .8 - extra.bounds[1], 0]), 1500)
+    points = np.vstack([top, growth, growth - [0, 0, .26]])
+    solids = fit_bed(points, bed.union(extra), SETTINGS, (0, 1.6), original=bed)
+    assert solids[0].outline().equals(bed.union(extra) if full_width else bed)
+
+
 def test_bed_outline_swallowing_a_low_neighbour_is_cut_back_to_the_sleeping_surface() -> None:
     # The plan outline of the bed also holds a 0.45 m high bench along its long side (it joined the mask): 0.5 m deeper than the bed.
     rng = np.random.default_rng(11)
@@ -394,6 +407,27 @@ def test_one_thing_is_one_piece_and_neighbours_stay() -> None:
     assert items == [table, beside, chair, screen, above]
     desk, shelf = _item("F007", "Schreibtisch", "desk", shapely_box(0.1, 0, 2, 1), **high), _item("F008", "Regal", "shelf", shapely_box(0, 0, 2, 0.95), **high)
     assert same_piece(desk, table, 1.0) and same_piece(shelf, table, 1.0) and not same_piece(chair, table, 1.0)
+
+
+@pytest.mark.parametrize("width,old,opposite", [(0.5, [0, 1], 0), (1.9, [-1, 0], 0), (0.5, [0, 1], 90)])
+def test_high_seat_points_override_only_an_unambiguous_back(width, old, opposite):
+    from samcloud.bim.furniture_recon.pipeline import orient_seat_back
+    from samcloud.ortho.vector.office_furniture import measured_item
+
+    item = _item("seat", "seat", "sofa" if width > 1 else "chair", shapely_box(-width / 2, -.25, width / 2, .25))
+    measured_item(item, dict(kind="chair", shape="rect", top=.85, seat=.45, back=old, points=100), 0, 1)
+    points = np.column_stack((np.linspace(-.15, .15, 100), np.full(100, -.22), np.full(100, .75)))
+    other = points * [1, -1, 1]
+    cloud = _cloud((points, "chair"), (other[:opposite], "chair"), (np.tile(other, (3, 1)), "table"))
+    previous = item.facing_deg
+    if width > 1:
+        orient_seat_back(item, cloud, 1)
+    else:
+        reconstruct_items([item], cloud, units_per_metre=1, floor_z=0, ceiling_z=2.6)
+    assert item.facing_deg == pytest.approx(previous if opposite else 90)
+    if not opposite:
+        back = next(s for s in item.solids if s["role"] == "back")
+        assert back["center"][1] < -.20 and back["dims_m"][0] == pytest.approx(width)
 
 
 def test_pipeline_table_and_chair_under_it_keep_their_own_points() -> None:

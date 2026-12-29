@@ -501,11 +501,26 @@ def _trim_to_sleeping_surface(points: np.ndarray, footprint: Polygon, top: float
     return footprint
 
 
-def fit_bed(points: np.ndarray, footprint: Polygon, settings: ReconSettings, window: tuple[float, float]) -> list[Solid] | None:
+def fit_bed(points: np.ndarray, footprint: Polygon, settings: ReconSettings, window: tuple[float, float],
+            *, original: Polygon | None = None) -> list[Solid] | None:
     level = surface_level(points, 0.20, min(0.90, window[1]))
     if not _real_surface(points, level, footprint):
         return None
     top = level.top
+    if (original is not None and footprint.area > original.area + 1e-6
+            and original.area >= 0.99 * original.minimum_rotated_rectangle.area):
+        # A hanging blanket can join the bed mask. Grow a rectangular bed only
+        # when raised points continue across at least half of a measured edge.
+        xy = points[points[:, 2] >= top - 0.05, :2]
+        low, high = np.asarray(original.bounds).reshape(2, 2)
+
+        def supported(axis: int, sign: int, edge: float) -> bool:
+            along = 1 - axis
+            beyond = xy[sign * (xy[:, axis] - edge) > 0.04, along]
+            return len(np.unique(np.floor(beyond / 0.05))) * 0.05 >= 0.5 * (high[along] - low[along])
+
+        if not any(supported(i, -1, low[i]) or supported(i, 1, high[i]) for i in (0, 1)):
+            footprint = original
     footprint = _trim_to_sleeping_surface(points, footprint, top, settings)
     solids = [extrusion("base_mattress", footprint, 0.0, top)]
     high = points[points[:, 2] > top + 0.12]

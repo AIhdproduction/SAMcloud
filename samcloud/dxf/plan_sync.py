@@ -1010,6 +1010,12 @@ class _Sync:
                 if (item.fit or {}).get("evidence") == "manual":
                     entity["_evidence"] = "manual"
                 kept[layer].append(entity)
+                if _names(item) & (CHAIR_KINDS | {"sofa", "couch"}):
+                    for solid in item.solids:
+                        if solid.get("role") == "back" and solid.get("outline"):
+                            kept.setdefault(DETAIL_LAYER, []).append({
+                                "type": "polyline", "points": solid["outline"], "closed": True, **tags,
+                            })
                 if layer == UPPER_LAYER:
                     kept[layer].extend(self._cross(outline, tags))
                 if mesh and _names(item) & DISPLAY_KINDS:

@@ -131,7 +131,7 @@ def test_kitchen_move_survives_wall_edit_rebuild_and_unrelated_undo(tmp_path, dx
     item.fit = {"pending_front": [[5, 1], [5, 3]]}
     save_plan_model(base, result_cache_dir(project, LEVEL_ID))
     wall = EditOp("move_wall", "W005", {"offset_m": 0.3})
-    _accept(project, wall)
+    wall_edit = _accept(project, wall)
     aligned = _plan(project).furniture[0].footprint
     assert max(y for x, y in aligned) == pytest.approx(3)
     rename = _accept(project, EditOp("rename_room", "R002", {"name": "Gast", "name_en": "Guest room"}))
@@ -158,6 +158,10 @@ def test_kitchen_move_survives_wall_edit_rebuild_and_unrelated_undo(tmp_path, dx
     assert replayed.furniture[0].footprint == expected
     assert raw.furniture[0].footprint == item.footprint
     assert replayed.to_dict() == replayed.to_dict()
+
+    undone = History.load(project, LEVEL_ID).undo(wall_edit)
+    assert not undone.stale and moved in undone.applied
+    assert _plan(project).furniture[0].footprint == expected
 
 
 def test_undo_after_recompute_keeps_the_new_automatic_plan(tmp_path) -> None:
