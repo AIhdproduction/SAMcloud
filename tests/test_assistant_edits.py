@@ -192,6 +192,67 @@ def test_moving_a_wall_shorter_than_its_door_fails() -> None:
     assert proposal.plan.to_dict() == plan.to_dict()
 
 
+@pytest.mark.parametrize("action", ["move table", "move desk", "add desk"])
+def test_furniture_patch_keeps_the_table_at_its_planned_position(action):
+    from samcloud.ortho.vector.office_furniture import measured_item
+
+    plan = make_plan()
+    table = plan.furniture[0]
+    table.fit = {"table_cells": [[x, y, 75] for x in range(85, 95) for y in range(55, 65)]}
+    desk = copy.deepcopy(table)
+    desk.id, desk.semantic_label = "F002", "desk"
+    desk.footprint = [[x + 0.5, y] for x, y in desk.footprint]
+    measured_item(desk, {"kind": "desk", "shape": "rect", "top": 0.75, "points": 500}, plan.floor_z, 1.0)
+    plan.furniture.append(desk)
+    assert len(plan.to_dict()["furniture"]) == 1  # competing automatic fits
+    if action == "add desk":
+        plan.furniture.pop()
+        proposal = Proposal(plan)
+        proposal.apply(EditOp("add_furniture", None, {"kind": "desk", "box": {"x": [1.5, 2.7], "y": [1, 1.8]},
+                                                       "_item": desk.to_dict(), "_beside": True}), replay=True)
+    else:
+        if action == "move desk":
+            desk.footprint = [[x + 0.5, y] for x, y in desk.footprint]
+            assert len(plan.to_dict()["furniture"]) == 2
+        target, dx = ("F001", 0.5) if action == "move table" else ("F002", -0.5)
+        proposal = apply_ops(plan, [EditOp("move_furniture", target, {"dx_m": dx})])
+    data = proposal.plan.to_dict()
+    assert data == proposal.plan.to_dict() == type(plan).from_dict(data).to_dict()
+    saved, peer = data["furniture"]
+    assert saved["id"] == "F001"
+    assert Polygon(saved["footprint"]).centroid.x == pytest.approx(2.1 if action == "move table" else 1.6)
+    changed = saved if action == "move table" else peer
+    assert changed["fit"]["plan_edited"] and "table_cells" not in changed["fit"]
+    assert "table_cells" in table.fit
+
+
+@pytest.mark.parametrize("op, params", [
+    ("move_furniture", {"dy_m": 0.15}), ("rotate_furniture", {"angle_deg": 15}),
+    ("resize_furniture", {"width_m": 1.8}), ("resize_furniture", {"height_m": 0.85}),
+    ("set_furniture_class", {"kind": "desk"}),
+])
+def test_kitchen_patch_invalidates_the_measured_front(op, params):
+    from samcloud.bim.plan_model import PlanWall
+
+    plan = make_plan()
+    back = [[0, 0], [2, 0]]
+    plan.walls = [PlanWall("W001", back, 0.2, face_a=back)]
+    base = plan.furniture[0]
+    base.catalogue_kind, base.z_source = "kitchen_base", "points"
+    base.footprint = [[0, 0], [2, 0], [2, 0.5], [0, 0.5]]
+    base.fit = {"pending_front": [[0, 0.6], [2, 0.6]], "table_cells": [[1, 2, 75]]}
+    automatic = plan.to_dict()
+    assert automatic == plan.to_dict()
+    assert Polygon(automatic["furniture"][0]["footprint"]).bounds == pytest.approx((0, 0, 2, 0.6))
+    edited = apply_ops(plan, [EditOp(op, base.id, params)]).plan
+    data = edited.to_dict()
+    assert data == edited.to_dict() == type(plan).from_dict(data).to_dict()
+    saved = data["furniture"][0]
+    assert saved["footprint"] == edited.furniture[0].footprint
+    assert saved["fit"]["plan_edited"] and not {"table_cells", "pending_front"}.intersection(saved["fit"])
+    assert "pending_front" in base.fit
+
+
 def test_furniture_ops() -> None:
     proposal = Proposal(make_plan())
     proposal.apply(EditOp("move_furniture", "F001", {"dx_m": 0.5, "dy_m": 1.0}))

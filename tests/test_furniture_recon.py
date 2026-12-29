@@ -508,6 +508,14 @@ def test_final_kitchen_return_respects_tall_unit_and_joins_neighbour() -> None:
     assert second.bounds == pytest.approx((1.4, .6, 2, 3))
     assert first.touches(second) and first.touches(cupboard)
 
+    from samcloud.assistant.edits import EditOp, apply_ops
+
+    moved = apply_ops(plan, [EditOp("move_furniture", other.id, {"dy_m": 0.03})]).plan
+    saved = moved.to_dict()
+    assert saved == moved.to_dict()
+    assert saved["furniture"][1]["footprint"] == moved.furniture[1].footprint
+    assert Polygon(saved["furniture"][1]["footprint"]).bounds == pytest.approx((1.4, .58, 1.97, 3.03))
+
 
 @pytest.mark.parametrize("gap", [False, True])
 def test_kitchen_run_bridges_wall_joint_only_on_continuous_top(gap: bool) -> None:

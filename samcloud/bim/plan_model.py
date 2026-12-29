@@ -217,6 +217,12 @@ class PlanFurniture:
         return _from_dict(cls, data)
 
 
+def furniture_was_edited(fit: dict | None, z_source: str) -> bool:
+    """Also recognise additions saved before the edit marker was introduced."""
+    fit = fit or {}
+    return bool(fit.get("plan_edited") or fit.get("added") in ("assistant", "user") or z_source in ("assistant", "user"))
+
+
 def _set_kitchen_ring(item: dict, ring: list[list[float]]) -> None:
     item["footprint"] = ring
     item["solids"] = [
@@ -231,6 +237,8 @@ def _join_kitchen_return(item: dict, ring: list[list[float]], items: list[dict],
     along = (b - a) / np.linalg.norm(b - a)
     across = (d - a) / np.linalg.norm(d - a)
     for other in items:
+        if furniture_was_edited(other.get("fit"), other["z_source"]):
+            continue
         if other["catalogue_kind"] != item["catalogue_kind"] or not (other.get("fit") or {}).get("aligned_front"):
             continue
         points = np.asarray(other["footprint"])
@@ -277,6 +285,8 @@ def _kitchen_at_final_walls(items: list[dict], walls: list[PlanWall], upm: float
     """
     for item in items:
         fit = item.get("fit") or {}
+        if furniture_was_edited(fit, item["z_source"]):
+            continue
         front = fit.get("pending_front")
         if not front or item["z_source"] != "points" or item["catalogue_kind"] not in ("kitchen_base", "worktop"):
             continue

@@ -1052,10 +1052,12 @@ def _remaining_top(points: np.ndarray) -> tuple[Polygon, float, int] | None:
 
 def resolve_table_overlaps(items: list[Any], floor_z: float, upm: float) -> list[Any]:
     """Resolve failed automatic table fits against the final, possibly edited furniture."""
+    from samcloud.bim.plan_model import furniture_was_edited
+
     kept = []
     for item in items:
         cells = (item.fit or {}).get("table_cells")
-        if (not cells or item.shape_source != "footprint" or item.z_source in ("assistant", "user")
+        if (not cells or item.shape_source != "footprint" or furniture_was_edited(item.fit, item.z_source)
                 or item.semantic_label not in _TABLE_NAMES or item.mounting in ("wall", "resting")):
             kept.append(item)
             continue
@@ -1066,7 +1068,8 @@ def resolve_table_overlaps(items: list[Any], floor_z: float, upm: float) -> list
         points = np.asarray(cells) / [50, 50, 100]
         claimed = np.zeros(len(points), bool)
         for peer in items:
-            if (peer.shape_source != "parametric" or peer.mounting in ("wall", "resting")
+            if (peer.shape_source != "parametric" or furniture_was_edited(peer.fit, peer.z_source)
+                    or peer.mounting in ("wall", "resting")
                     or (peer.semantic_label not in _TABLE_NAMES and peer.semantic_label not in _STORAGE)
                     or peer.z_min is None or peer.z_max is None or peer.z_min > floor_z + 0.15 * upm
                     or (peer.z_source == "default" and not (peer.fit or {}).get("points"))):

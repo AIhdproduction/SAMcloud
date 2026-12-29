@@ -1738,6 +1738,15 @@ class Proposal:
         if op.target and op.target not in self.created:
             signature = signature_of(self.base, op.target) or signature_of(work, op.target)
         changes = spec.handler(ctx, op)
+        # Scan evidence is tied to the original placement. Protect every edited
+        # piece, including indirect changes and additions replayed from history.
+        edited = {c.element_id for c in changes if c.kind == "furniture" and c.change != "removed"}
+        if edited:
+            for item in work.furniture:
+                if item.id in edited:
+                    item.fit = {**(item.fit or {}), "plan_edited": True}
+                    item.fit.pop("table_cells", None)
+                    item.fit.pop("pending_front", None)
         if op.op in {"move_wall", "extend_wall", "align_walls_to_line"}:
             # Keep legacy edits and explicit opt-outs reproducible when the default changes.
             recut = op.params.get("_recut_rooms", False) if replay else _recut_rooms_after_wall_edit_enabled()
