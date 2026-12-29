@@ -13,7 +13,7 @@ import re
 STEP_NAMES = {"3D line mapping": "3D lines", "Depth-Anything fill": "Depth fill", "Compact depth evidence": "Depth evidence",
               "Class profiles": "Class refinement"}
 _STEPS = ("Indoor cleanup|Window filter|Class refinement|Point cleaning|Surface fusion|Plane filling|Superpoint voting|Ghost-layer "
-          "cleanup|Mirror detection|Level fill|Depth prior|" + "|".join(STEP_NAMES))
+          "cleanup|Mirror detection|Level fill|Depth prior|Photo pixelation|" + "|".join(STEP_NAMES))
 
 _PATTERNS = [(key, re.compile(pattern, re.DOTALL)) for key, pattern in (
     # steps of the run

@@ -55,8 +55,8 @@ def command(cmd, *, summary=None, stage=None, **options):
 pipeline.run = command
 pipeline._use_scene = lambda args, *a, **k: (note("scene"), setattr(args, "class_set", "indoor"), pipeline._AUTO_DXF_REQUEST.update(class_set="indoor"))
 pipeline._refine_after_classification = lambda *a, **k: note("refine")
-for name in ("_attach_fine_terms", "_attach_instances", "_snapshot_instances_safely", "_indoor_cleanup_stage",
-             "_window_filter_stage", "_class_refine_stage", "_lines3d_stage"):
+for name in ("_attach_fine_terms", "_attach_instances", "_snapshot_instances_safely", "_privacy_masks_stage",
+             "_indoor_cleanup_stage", "_window_filter_stage", "_class_refine_stage", "_lines3d_stage"):
     setattr(pipeline, name, lambda *a, **k: None)
 pipeline._level_fill_stage = lambda args, scores, cloud, summary, *a: summary.settings.update(level_fill={"added": 7})
 pipeline._compact_completed_project = lambda outdir, summary: (note("compact"), summary.settings.update(storage={}))

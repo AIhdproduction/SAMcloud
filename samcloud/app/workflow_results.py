@@ -26,7 +26,7 @@ PHASE_STAGES = {
     "alignment": ("feature_extraction", "matching", "mapping", "tiepoint_filtering"),
     "control_points": ("control_points",),
     "dense_cloud": ("undistortion", "dense_stereo", "dense_fusion"),
-    "classification": ("classification",),
+    "classification": ("classification", "photo_masks"),
     "refinement": ("depth_prior", "point_cleaning", "depth_fill", "surface_fusion", "plane_fill",
                    "superpoint_vote", "geometry_refinement", "scan_cloud", "scan_images", "scan_full"),
     "splat": ("splat",),

@@ -25,6 +25,7 @@ DEFAULT_RATES: dict[str, float] = {
     "dense_fusion": 1.45,          # per image
     "splat": 2.0,                  # per image (optional; masks and trainings)
     "classification": 4.6,         # per image
+    "photo_masks": 0.35,           # per SAM tile of 1008 px (RTX 4090: 0.31 to 0.37)
     "depth_prior": 0.6,            # per image (depth model, indoor only)
     "point_cleaning": 0.4,         # per image (free-space check over all views)
     "plane_fill": 0.2,             # per image (indoor only)
@@ -42,6 +43,7 @@ PHOTO_RATES: dict[str, float] = {
     "dense_stereo": 18.5,
     "splat": 2.8,
     "classification": 37.0,        # per photo of 12 SAM tiles (3.1 s per tile)
+    "photo_masks": 0.35,           # per SAM tile of 1008 px (RTX 4090: 0.31 to 0.37)
     "point_cleaning": 1.6,
     "depth_fill": 0.7,
     "superpoint_vote": 0.75,
@@ -65,6 +67,7 @@ PANORAMA_RATES: dict[str, float] = {
     "dense_fusion": 0.31,          # per face of 1232 px
     "splat": 2.8,                  # one run
     "classification": 2.4,         # per SAM tile; a face up to 2016 px is one tile
+    "photo_masks": 0.35,           # per SAM tile of 1008 px (RTX 4090: 0.31 to 0.37)
     "depth_prior": 0.65,           # MoGe-2, four predictions per view (Depth-Anything: 0.15)
     "point_cleaning": 0.7,         # outdoors, with the ghost-layer clean-up
     "plane_fill": 0.05,
@@ -103,7 +106,7 @@ CAPTURE_DEFAULT_RATES: dict[str, dict[str, float]] = {
 UNSTEADY = frozenset({"mapping", "tiepoint_filtering", "control_points", "splat"})
 # How far the projects lie from the estimate (four of five within this factor), 1.5 where nothing is listed.
 SPREAD: dict[str, float] = {
-    "dense_stereo": 1.35, "classification": 1.35, "matching": 1.8, "mapping": 4.0, "tiepoint_filtering": 2.5, "dense_fusion": 2.2,
+    "dense_stereo": 1.35, "classification": 1.35, "photo_masks": 1.5, "matching": 1.8, "mapping": 4.0, "tiepoint_filtering": 2.5, "dense_fusion": 2.2,
     "splat": 1.8, "point_cleaning": 2.0, "surface_fusion": 2.5, "superpoint_vote": 2.0, "scan_import": 2.0, "scan_images": 2.5,
     "dxf_ifc": 5.0, "ai_review": 2.5,
 }
@@ -120,6 +123,7 @@ STAGE_LABELS: dict[str, str] = {
     "dense_fusion": "Dichte Punktwolke fusionieren",
     "splat": "Splat erstellen",
     "classification": "SAM-Klassifizierung",
+    "photo_masks": "Fotos verpixeln",
     "depth_prior": "Tiefenschätzung",
     "point_cleaning": "Streupunkte entfernen",
     "plane_fill": "Flächen auffüllen",
@@ -147,6 +151,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "dense_fusion": re.compile(r"Fusing image \[(\d+)/(\d+)\]"),
     "splat": re.compile(r"\[splat\] \w+ (\d+)/(\d+)"),
     "classification": re.compile(r"images:\s+\d+%\|.*?\|\s*(\d+)/(\d+)"),
+    "photo_masks": re.compile(r"\[masks\] (\d+)/(\d+)"),
 }
 
 
@@ -220,6 +225,15 @@ def classification_units(images: int, size: int, capture_type: str | None, class
     square = capture_type == "panorama_360"
     tiles = len(list(iter_tiles(size, size if square else round(size * .75), tile, overlap)))
     return images * tiles / (1 if square else 12)
+
+
+def mask_units(images: int, size: int, capture_type: str | None) -> float:
+    """SAM tiles per photo of ``size`` px as ``SemanticLabeler._label_image_bgr`` splits it."""
+    square = capture_type == "panorama_360"
+    width, height = size, size if square else round(size * .75)
+    tile = effective_tile_size(width, height, 1008)
+    tiles = len(list(iter_tiles(width, height, tile, 0.2)))
+    return float(images * tiles)
 
 
 def _photo_share(path: Path, capture_type: str) -> float | None:
@@ -505,6 +519,9 @@ class ProgressEstimator:
                 number += 1
             self._classified = number, done
             self.update((number - 1) * total + done, self.passes * total)
+            return True
+        if stage.name == "photo_masks" and (match := _PATTERNS["photo_masks"].search(line)):
+            self.update(int(match.group(1)), int(match.group(2)))
             return True
         return False
 

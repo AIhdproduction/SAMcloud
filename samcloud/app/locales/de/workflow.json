@@ -41,6 +41,7 @@
     "dense_fusion": "Dichte Punktwolke fusionieren",
     "splat": "Splat erstellen",
     "classification": "SAM-Klassifizierung",
+    "photo_masks": "Fotos verpixeln",
     "depth_prior": "Tiefenschätzung",
     "point_cleaning": "Streupunkte entfernen",
     "plane_fill": "Flächen auffüllen",

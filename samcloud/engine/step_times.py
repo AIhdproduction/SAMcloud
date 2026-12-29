@@ -44,7 +44,7 @@ GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("Dichte Punktwolke", "dense", ("Preparing dense reconstruction", "Dense stereo", "Dense fusion")),
     ("Klassifizierung", "classification", ("Preparing classification", "Preparing images for reclassification", "Inside or outside",
                                            "SAM3 classification", "SAM3 classification (legacy log)", "SAM3 classification (outside)",
-                                           "Georeference", "Scan classification")),
+                                           "Photo pixelation", "Georeference", "Scan classification")),
     ("Verbessern & filtern", "refinement", ("Depth prior", "Mirror detection", "Point cleaning", "Depth fill", "Surface fusion", "Plane filling",
                                             "Ghost-layer cleanup", "Superpoint voting", "Class profiles", "Depth evidence", "Geometric refinement",
                                             "Indoor cleanup", "Level fill", "Window filter", "Class refinement", "3D lines", "Inside and outside")),

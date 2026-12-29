@@ -102,6 +102,7 @@ def test_build_estimator_plan_for_automatic_full_run() -> None:
         "dense_stereo",
         "dense_fusion",
         "classification",
+        "photo_masks",
         "point_cleaning",
         "geometry_refinement",
     ]
@@ -114,6 +115,7 @@ def test_build_estimator_plan_for_automatic_full_run() -> None:
         "dense_stereo",
         "dense_fusion",
         "classification",
+        "photo_masks",
         "point_cleaning",
         "geometry_refinement",
     ]

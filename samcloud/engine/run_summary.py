@@ -270,6 +270,8 @@ def _step_warnings(settings: dict[str, Any]) -> list[str]:
     fusion = settings.get("surface_fusion")
     if isinstance(fusion, dict) and fusion.get("mirror_report_error"):
         lines.append(f"WARNING: Mirror report failed (cloud was still fused): {fusion['mirror_report_error']}")
+    if settings.get("photo_pixelation") == "failed":
+        lines.append("WARNING: Photo pixelation failed (missing masks are still made when needed)")
     return lines
 
 

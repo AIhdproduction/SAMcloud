@@ -88,7 +88,7 @@ from samcloud.pointcloud.georeference import (
     georeference_is_control_point_based, load_georeference, read_gps_ref, save_georeference,
 )
 from samcloud.engine import alignment_switch, step_times
-from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, review_units, stage_units, time_range
+from samcloud.engine.eta import ProgressEstimator, RateStore, classification_units, mask_units, review_units, stage_units, time_range
 from samcloud.core.project_manager import LOCAL_CRS_GPS_MESSAGE
 
 
@@ -297,6 +297,67 @@ def _photo_count(outdir: Path) -> int:
         return sum(1 for line in (Path(outdir) / "image_list.txt").read_text(encoding="utf-8").splitlines() if line.strip())
     except OSError:
         return 0
+
+
+def _mask_photo_size(args, fallback: int = 3200, *, resume: bool = True) -> int:
+    """Photo long side for privacy masks: original input size when known, else the undistorted photos."""
+    size = _expected_input_long_side(args)
+    if size is not None:
+        return size
+    return _photo_size(args, fallback) if resume else fallback
+
+
+def _privacy_masks_stage(args, outdir: Path, summary: RunSummary, progress: ProgressTracker | None) -> None:
+    """Build missing photo privacy masks right after SAM3 classification, as an optional process of its own."""
+    if not outdir:
+        return
+    estimator = progress.estimator if progress else None
+    if _classification_engine(args) == "flurseg":
+        if estimator is not None:
+            estimator.skip_stage("photo_masks")
+        return
+    total = _photo_count(outdir)
+    if total <= 0:
+        if estimator is not None:
+            estimator.skip_stage("photo_masks")
+        return
+    project = Path(outdir).resolve().parent
+    try:
+        from samcloud.assistant.visual.privacy_masks import pending_masks
+
+        pending = int(pending_masks(project))
+        if pending <= 0:
+            summary.settings["photo_pixelation"] = "kept"
+            if estimator is not None:
+                estimator.skip_stage("photo_masks")
+            return
+        planned = estimator is not None and estimator.planned("photo_masks")
+        complete_build = pending == total
+        units: float | None = None
+        if not complete_build or not planned:
+            units = mask_units(pending, _mask_photo_size(args), getattr(args, "capture_type", None))
+        if planned and units is not None:
+            estimator.set_units("photo_masks", units)
+            units = None
+        if progress:
+            progress.begin("photo_masks", units)
+            progress.update(90, "Pixelate photos")
+        result = run([sys.executable, "-m", "samcloud.assistant.visual.privacy_masks", "--project", str(project)],
+                     summary=summary, stage="Photo pixelation", allow_failure=True, cwd=PROJECT_ROOT)
+        ok = getattr(result, "returncode", 0) == 0
+        summary.settings["photo_pixelation"] = "completed" if ok else "failed"
+        if not ok:
+            print("WARNING: Photo pixelation failed: some masks could not be built (missing masks are still made when needed).")
+            if estimator is not None:
+                estimator.fail_stage()
+        elif estimator is not None:
+            estimator.finish_stage(learn=complete_build)
+    except Exception as error:  # noqa: BLE001 - optional step
+        print(f"WARNING: Photo pixelation failed: {error}")
+        if isinstance(getattr(summary, "settings", None), dict):
+            summary.settings["photo_pixelation"] = "failed"
+        if estimator is not None and estimator.current is not None and estimator.current.name == "photo_masks":
+            estimator.fail_stage()
 
 
 def _splat_stage(args, summary: RunSummary, progress: ProgressTracker | None, dense_dir: Path | None = None) -> None:
@@ -511,6 +572,8 @@ def _build_estimator(
                                           "both" if combined else getattr(args, "class_set", None),
                                           int(getattr(args, "sam_tile_size", 1008)),
                                           float(getattr(args, "sam_tile_min_overlap", 0.2)))))
+        if not flurseg:
+            plan.append(("photo_masks", mask_units(num_images, _mask_photo_size(args, size, resume=resume), capture_type)))
         if _depth_prior_settings(args) is not None:
             plan.append(("depth_prior", num_images))
         if _depth_fill_settings(args) is not None:
@@ -4621,6 +4684,7 @@ def _classify_and_finish(
 
         if mark_reclassified(outdir.parent):
             print("The processing cache still holds the previous classes; step 6 cannot be recomputed from it any more.")
+    _privacy_masks_stage(args, outdir, summary, progress)
     _refine_after_classification(args, dense_dir, classified_raw, classified_scores, summary, progress,
                                  report_dir=report_dir, keep_caches=keep_caches)
     _finish_classification(args, outdir, report_dir, summary, progress, classified_raw, classified_scores,
@@ -5790,6 +5854,7 @@ def main():
     _classify_outside(args, dense_dir, dense_sparse_txt, classified_output, summary)
     _snapshot_instances_safely(args, classified_raw)
     _cache_after_sam(args, dense_dir, classified_raw, classified_scores)
+    _privacy_masks_stage(args, outdir, summary, progress)
     _refine_after_classification(args, dense_dir, classified_raw, classified_scores, summary, progress,
                                  report_dir=report_dir)
     if progress:

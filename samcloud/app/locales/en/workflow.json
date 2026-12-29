@@ -41,6 +41,7 @@
     "dense_fusion": "Dense fusion",
     "splat": "Create splat",
     "classification": "SAM classification",
+    "photo_masks": "Pixelate photos",
     "depth_prior": "Depth estimation",
     "point_cleaning": "Removing stray points",
     "plane_fill": "Plane filling",

@@ -449,6 +449,7 @@
   "splat": "Gaussian Splat",
   "preparing_classification": "Klassifikation vorbereiten",
   "sam3_classification": "SAM3-Klassifikation",
+  "photo_pixelation": "Fotos verpixeln",
   "point_cleaning": "Punktbereinigung",
   "geometric_refinement": "Geometrie-Verfeinerung",
   "gps_alignment": "GPS-Ausrichtung",
